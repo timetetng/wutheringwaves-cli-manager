@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 from ww_manager.cli import app
 from ww_manager.config import SERVER_CONFIGS
 from ww_manager.core import WGameManager
-from ww_manager.menu import MenuOption
+from ww_manager.ui.menu import MenuOption
 
 
 class CommandMenuTests(unittest.TestCase):
@@ -21,8 +21,8 @@ class CommandMenuTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.manager = Mock(spec=WGameManager)
         self.factory = self.start_patch("ww_manager.cli.WGameManager", return_value=self.manager)
-        self.menu = self.start_patch("ww_manager.cli.build_selection_menu")
-        self.terminal = self.start_patch("ww_manager.cli._interactive_terminal", return_value=True)
+        self.menu = self.start_patch("ww_manager.commands.interactive.build_selection_menu")
+        self.terminal = self.start_patch("ww_manager.commands.interactive.interactive_terminal", return_value=True)
         self.start_patch("ww_manager.cli._auto_install_completion")
         self.start_patch("ww_manager.cli.setup_logging")
         self.start_patch("ww_manager.cli.check_pypi_version_silent")

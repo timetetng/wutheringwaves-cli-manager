@@ -9,9 +9,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from ww_manager import verify
-from ww_manager.chunk_repair import repair_file
-from ww_manager.core import MD5Cache
+from ww_manager.base import verify
+from ww_manager.base.chunk_repair import repair_file
+from ww_manager.game.hashes import MD5Cache
 
 CHUNK = 1024
 
@@ -343,7 +343,7 @@ class MD5CacheTests(unittest.TestCase):
         path = self.root / "a.bin"
         path.write_bytes(data)
         self.cache.set(path, md5(data).upper())
-        with patch("ww_manager.core.safe_file_md5", side_effect=AssertionError("不应重算")):
+        with patch("ww_manager.game.hashes.safe_file_md5", side_effect=AssertionError("不应重算")):
             self.assertEqual(self.cache.get(path), md5(data))
 
     def test_touched_file_misses_cache(self):

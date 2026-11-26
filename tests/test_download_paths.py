@@ -15,7 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from ww_manager import download
+from ww_manager.base import download
+from ww_manager.base.errors import NetworkError
 from ww_manager.core import WGameManager
 from ww_manager.incremental import IncrementalManager
 
@@ -93,9 +94,8 @@ class DownloadPathTests(unittest.TestCase):
             patcher = patch.object(download, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = patch.object(download, "_connection_slots", None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        download.default_session.reset_connection_budget()
+        self.addCleanup(download.default_session.reset_connection_budget)
 
     # --- 辅助 ---
 
@@ -161,7 +161,7 @@ class DownloadPathTests(unittest.TestCase):
         manager = self._manager()
         manager._game_index = {"resource": [{"dest": pak, "size": len(BIG), "md5": "0" * 32}]}
         with patch.object(manager, "get_bundle_config", return_value={"resourcePacks": {}, "cdnList": []}):
-            with self.assertRaises(Exception):
+            with self.assertRaises(NetworkError):
                 manager.sync_files(tier="hd")
         self.assertFalse((self.game / pak).exists(), "MD5 不符不得落正式文件")
 

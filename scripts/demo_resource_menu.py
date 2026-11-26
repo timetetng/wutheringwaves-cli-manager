@@ -9,7 +9,7 @@ import argparse
 import sys
 from typing import Optional, Sequence
 
-from ww_manager.menu import MenuOption, build_selection_menu
+from ww_manager.ui.menu import MenuOption, build_selection_menu
 
 GIB = 1024**3
 # 所有体积均为展示交互而虚构，不代表真实客户端下载大小。

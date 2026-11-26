@@ -11,8 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from ww_manager import download
-from ww_manager.download import download_single_file
+from ww_manager.base import download
+from ww_manager.base.download import download_single_file
 
 PAYLOAD = os.urandom(4 * 1024 * 1024)
 BLOCK = 256 * 1024
@@ -116,10 +116,9 @@ class DownloadSegmentTests(unittest.TestCase):
             patcher = patch.object(download, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = patch.object(download, "_connection_slots", None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        sleeper = patch("ww_manager.download.time.sleep")
+        download.default_session.reset_connection_budget()
+        self.addCleanup(download.default_session.reset_connection_budget)
+        sleeper = patch("ww_manager.base.download.time.sleep")
         sleeper.start()
         self.addCleanup(sleeper.stop)
 
@@ -178,7 +177,7 @@ class DownloadSegmentTests(unittest.TestCase):
         """连接预算必须按块申请；按文件一次性预占会让批量下载退化成串行。"""
         blocks = len(PAYLOAD) // BLOCK
         semaphore = CountingSemaphore(4)
-        with patch.object(download, "_connection_semaphore", lambda: semaphore):
+        with patch.object(download.default_session, "_slots", semaphore):
             dest = self.root / "per-block.pak"
             self.assertTrue(download_single_file(self.url, dest, len(PAYLOAD), expected_md5=md5(PAYLOAD)))
         self.assertEqual(semaphore.acquires, blocks)
@@ -191,7 +190,7 @@ class DownloadSegmentTests(unittest.TestCase):
         tasks = []
         for index in range(2):
             tasks.append({"url": self.url, "path": self.root / f"batch{index}.pak", "size": len(PAYLOAD)})
-        with patch.object(download, "_connection_semaphore", lambda: semaphore):
+        with patch.object(download.default_session, "_slots", semaphore):
             failed, names = download.batch_download(tasks, progress=None, max_workers=2)
         self.assertEqual(failed, 0, names)
         self.assertLessEqual(semaphore.max_held, 2)
@@ -281,9 +280,8 @@ class CancellationTests(unittest.TestCase):
         patcher = patch.object(download, "SEGMENT_THRESHOLD", 256 * 1024)
         patcher.start()
         self.addCleanup(patcher.stop)
-        patcher = patch.object(download, "_connection_slots", None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        download.default_session.reset_connection_budget()
+        self.addCleanup(download.default_session.reset_connection_budget)
 
     def test_cancel_stops_segmented_download_and_keeps_state(self):
         dest = self.root / "cancel.pak"
@@ -292,7 +290,7 @@ class CancellationTests(unittest.TestCase):
         def run():
             try:
                 download_single_file(self.url, dest, self.PAYLOAD_SIZE)
-            except BaseException as exc:  # noqa: BLE001 - 测试需要区分异常类型
+            except BaseException as exc:
                 errors.append(exc)
 
         worker = threading.Thread(target=run, daemon=True)
@@ -317,6 +315,22 @@ class CancellationTests(unittest.TestCase):
         self.addCleanup(setattr, self.server, "chunk_delay", 0.05)
         self.assertTrue(download_single_file(self.url, dest, self.PAYLOAD_SIZE))
         self.assertEqual(dest.stat().st_size, self.PAYLOAD_SIZE)
+
+    def test_independent_session_is_not_affected_by_global_cancel(self):
+        """自建 session 的取消与默认 session 隔离：库调用方互不打断。"""
+        download.cancel_downloads()
+        session = download.DownloadSession()
+        dest = self.root / "own-session.pak"
+        self.server.chunk_delay = 0
+        self.addCleanup(setattr, self.server, "chunk_delay", 0.05)
+        self.assertFalse(session.cancelled())
+        self.assertTrue(download_single_file(self.url, dest, self.PAYLOAD_SIZE, session=session))
+        self.assertEqual(dest.stat().st_size, self.PAYLOAD_SIZE)
+        # 反向：取消自建 session 不应影响默认 session 后续的下载。
+        session.cancel()
+        other = self.root / "default-again.pak"
+        self.assertTrue(download_single_file(self.url, other, self.PAYLOAD_SIZE))
+        self.assertEqual(other.stat().st_size, self.PAYLOAD_SIZE)
 
 
 if __name__ == "__main__":

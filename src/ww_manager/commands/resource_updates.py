@@ -4,48 +4,88 @@ import hashlib
 import json
 import logging
 import re
-from typing import Any, Dict, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Protocol
 
-from .chunk_repair import repair_file as _repair_file
-from .core import ConfigError, NetworkError, WGameManager, WWError
-from .download import download_cancelled
-from .incremental import (
+from ww_manager.base.chunk_repair import repair_file as _repair_file
+from ww_manager.base.download import download_cancelled
+from ww_manager.base.errors import ConfigError, IncrementalError, NetworkError, WWError
+from ww_manager.base.paths import (
+    CACHE_DIR,
+    INCREMENTAL_DIR,
+    INDEX_FILE,
+    LAUNCHER_CONFIG,
+    PACK_HISTORY,
+    PACK_PLAN,
+    PACKS_SUBDIR,
+    VERSION_INFO,
+)
+from ww_manager.base.verify import check_files
+from ww_manager.incremental import (
     APPLY_MAX_WORKERS,
     ApplyStats,
     DownloadBatch,
-    IncrementalError,
     IncrementalManager,
-    _GroupActivityTracker,
     _is_diff_resource,
     _resource_rel_path,
-    create_apply_progress,
-    report_apply,
 )
-from .verify import check_files
+from ww_manager.ui.progress import GroupActivityTracker, create_apply_progress
+from ww_manager.ui.report import report_apply
 
 logger = logging.getLogger("WW_Manager")
-PLAN = ".incremental_download/packs/plan.json"
-HISTORY = ".ww_manager_cache/packs/plan.json"
+PLAN = PACK_PLAN
+HISTORY = PACK_HISTORY
 
 
 def _digest(data: Dict) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
+class UpdaterDeps(Protocol):
+    """增量编排用的管理器能力，只列它真正碰的东西。
+
+    显式契约：改 WGameManager 的属性名而没同步这里，mypy 会报错。
+    有了它，resource_updates 不必在导入期反向依赖 core（也就没有循环导入）。
+    """
+
+    game_folder: Path
+    server_type: str
+    config: Dict[str, Any]
+
+    # 惰性只读 property（见 SyncDeps 的同一说明）。
+    @property
+    def launcher_info(self) -> Any: ...
+    @property
+    def cdn_node(self) -> str: ...
+
+    def resource_pack_version(self, pack: str) -> Optional[str]: ...
+    def current_resource_tier(self) -> str: ...
+    def _managed_path(self, relative: str) -> Path: ...
+    def _write_local_json(self, relative: str, data: Dict[str, Any]) -> None: ...
+    def _read_local_config(self) -> Dict[str, Any]: ...
+    def _read_resource_state(self) -> Dict[str, Any]: ...
+    def _record_resource_pack(self, pack: str, version: str, incomplete: bool = False) -> None: ...
+    def _http_get_json(self, url: str) -> Optional[Any]: ...
+    def get_bundle_config(self, config_url: Optional[str] = None) -> Dict[str, Any]: ...
+    def _register_installed_tier(self, tier: str, version: str, bundle: Dict[str, Any]) -> None: ...
+    def _unregister_installed_tier(self, tier: str, cfg: Dict[str, Any]) -> None: ...
+    def _check_download_space(self, tasks: List[dict], force_space: bool = False) -> None: ...
+
+
 class PackIncrementalManager(IncrementalManager):
     """给现有引擎绑定独立包的版本、配置和缓存，禁止写主版本。"""
 
-    def __init__(self, owner: WGameManager, name: str, entry: Dict, plan: Dict, *, force_space: bool = False):
+    def __init__(self, owner: UpdaterDeps, name: str, entry: Dict, plan: Dict, *, force_space: bool = False):
         self.owner = owner
         self.pack_name = name
         self.entry = entry
         self.plan = plan
-        owner._managed_path(f".ww_manager_cache/packs/{name}")
-        owner._managed_path(f".incremental_download/packs/{name}")
+        owner._managed_path(f"{CACHE_DIR}/{PACKS_SUBDIR}/{name}")
+        owner._managed_path(f"{INCREMENTAL_DIR}/{PACKS_SUBDIR}/{name}")
         # 原引擎直接写入这两份元数据，先拒绝预置软链接，避免覆盖目录外文件。
-        for metadata in ("indexFile.json", "version_info.json"):
-            owner._managed_path(f".incremental_download/packs/{name}/{metadata}")
-        owner._managed_path(f".ww_manager_cache/packs/{name}/indexFile.json")
+        for metadata in (INDEX_FILE, VERSION_INFO):
+            owner._managed_path(f"{INCREMENTAL_DIR}/{PACKS_SUBDIR}/{name}/{metadata}")
+        owner._managed_path(f"{CACHE_DIR}/{PACKS_SUBDIR}/{name}/{INDEX_FILE}")
         super().__init__(
             owner.game_folder,
             owner.server_type,
@@ -221,7 +261,7 @@ class PackIncrementalManager(IncrementalManager):
 class ResourceUpdater:
     """固定 common + 所选档位的目标和索引；下载不动游戏，应用支持分包断点。"""
 
-    def __init__(self, owner: WGameManager):
+    def __init__(self, owner: UpdaterDeps):
         self.owner = owner
 
     def has_pending_plan(self) -> bool:
@@ -255,9 +295,11 @@ class ResourceUpdater:
                     raise ValueError(f"{name} 配置损坏")
                 if not all(isinstance(entry.get(k), str) and entry[k] for k in ("from_version", "to_version")):
                     raise ValueError(f"{name} 版本损坏")
-                if entry["from_version"] != entry["to_version"]:
-                    if not isinstance(entry.get("index"), dict) or _digest(entry["index"]) != entry.get("index_sha256"):
-                        raise ValueError(f"{name} 索引与下载计划不一致")
+                index_changed = not isinstance(entry.get("index"), dict) or _digest(entry["index"]) != entry.get(
+                    "index_sha256"
+                )
+                if entry["from_version"] != entry["to_version"] and index_changed:
+                    raise ValueError(f"{name} 索引与下载计划不一致")
             return plan
         except (OSError, ValueError, TypeError, KeyError) as e:
             raise ConfigError(f"无法读取分包更新计划: {e}") from e
@@ -320,9 +362,10 @@ class ResourceUpdater:
             if not isinstance(config, dict) or not isinstance(config.get("version"), str) or not config["version"]:
                 raise ConfigError(f"当前渠道的 {name} 更新配置尚未开放")
             target = config["version"]
-            if all(re.fullmatch(r"\d+(?:\.\d+)*", v) for v in (current, target)):
-                if tuple(map(int, target.split("."))) < tuple(map(int, current.split("."))):
-                    raise ConfigError(f"{name} 线上目标 {target} 低于本地 {current}，拒绝降级")
+            if all(re.fullmatch(r"\d+(?:\.\d+)*", v) for v in (current, target)) and tuple(
+                map(int, target.split("."))
+            ) < tuple(map(int, current.split("."))):
+                raise ConfigError(f"{name} 线上目标 {target} 低于本地 {current}，拒绝降级")
             entry = {"from_version": current, "to_version": target, "config": config}
             plan["packs"][name] = entry
             if current == target:
@@ -491,7 +534,7 @@ class ResourceUpdater:
                             f"并发 {max(1, min(APPLY_MAX_WORKERS, len(jobs)))} 个；"
                             "部分大文件可能耗时数分钟，请勿中断进程。"
                         )
-                        tracker = _GroupActivityTracker(progress)
+                        tracker = GroupActivityTracker(progress)
                         overall = progress.add_task("[bold cyan]应用增量包", total=len(jobs), kind="overall")
                         results = prepared[0][1].run_apply_jobs(jobs, progress, tracker, overall)
                         tracker.close()
@@ -524,7 +567,7 @@ class ResourceUpdater:
                     "group": "default",
                 }
             )
-            self.owner._write_local_json("launcherDownloadConfig.json", cfg)
+            self.owner._write_local_json(LAUNCHER_CONFIG, cfg)
             self.owner._write_local_json(HISTORY, plan)
             self.owner._managed_path(PLAN).unlink()
             report_apply(stats)

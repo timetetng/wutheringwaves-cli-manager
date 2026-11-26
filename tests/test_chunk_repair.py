@@ -7,9 +7,16 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import URLError
 
-from ww_manager.chunk_repair import bad_chunks, chunk_map, normalize_chunks, repair_file
-from ww_manager.download import download_single_file
+from ww_manager.base.chunk_repair import (
+    bad_chunks,
+    chunk_map,
+    file_md5,
+    normalize_chunks,
+    repair_file,
+)
+from ww_manager.base.download import download_single_file
 
 CHUNK = 1024
 PAYLOAD = bytes(range(256)) * 12  # 3072 字节，正好 3 个 CHUNK
@@ -167,7 +174,7 @@ class ChunkRepairTests(unittest.TestCase):
         dest = self.root / "f.bin"
         dest.write_bytes(PAYLOAD)
         self.corrupt(dest, CHUNK)
-        with patch("ww_manager.download.probe_range_support", return_value=None):
+        with patch("ww_manager.base.download.probe_range_support", return_value=None):
             self.assertTrue(
                 download_single_file(
                     self.url,
@@ -178,6 +185,212 @@ class ChunkRepairTests(unittest.TestCase):
                 )
             )
         self.assertEqual(dest.read_bytes(), PAYLOAD)
+
+
+class ChunkTableValidationTests(unittest.TestCase):
+    """清单被篡改或格式不对时的拒绝路径：宁可不修，也不按猜测拼接。"""
+
+    def test_non_list_and_empty_tables_are_rejected(self):
+        for case in (None, [], "chunkInfos", {}):
+            self.assertIsNone(normalize_chunks(case), case)
+
+    def test_malformed_entries_are_rejected(self):
+        base = {"start": 0, "end": CHUNK - 1, "md5": md5(PAYLOAD[:CHUNK])}
+        cases = [
+            ["not-a-dict"],
+            [{**base, "start": "0"}],
+            [{**base, "end": None}],
+            [{**base, "md5": 123}],
+            [{**base, "md5": "too-short"}],
+            [{**base, "start": True}],
+            [{**base, "start": 1}],  # 不从 0 开始
+            [{**base, "end": base["start"] - 1}],  # end < start
+            [{**base}, {**base, "start": CHUNK + 1, "end": CHUNK * 2}],  # 缺口
+        ]
+        for case in cases:
+            self.assertIsNone(normalize_chunks(case), case)
+
+    def test_digest_is_lowercased(self):
+        chunks = [{"start": 0, "end": CHUNK - 1, "md5": md5(PAYLOAD[:CHUNK]).upper()}]
+        self.assertEqual(normalize_chunks(chunks), [(0, CHUNK - 1, md5(PAYLOAD[:CHUNK]))])
+
+    def test_chunk_map_ignores_unusable_indexes_and_entries(self):
+        self.assertEqual(chunk_map(None), {})
+        self.assertEqual(chunk_map([1, 2]), {})
+        entry = {"dest": "a.pak", "size": CHUNK, "chunkInfos": chunk_list(PAYLOAD[:CHUNK])}
+        index = {
+            "resource": [
+                "not-a-dict",
+                {**entry, "size": "1024"},
+                {**entry, "size": True},
+                {**entry, "dest": ""},
+                {**entry, "size": 0},
+                {**entry, "chunkInfos": None},
+                {**entry, "dest": "kept.pak"},
+            ],
+            "groupInfos": ["not-a-group", {"dstFiles": "not-a-list"}],
+        }
+        self.assertEqual(set(chunk_map(index)), {"kept.pak"})
+
+    def test_file_md5_matches_digest_of_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x.bin"
+            path.write_bytes(PAYLOAD)
+            self.assertEqual(file_md5(path), md5(PAYLOAD))
+
+    def test_bad_chunks_ignores_missing_files_and_bad_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "absent.bin"
+            self.assertEqual(bad_chunks(path, chunk_list(PAYLOAD)), [])
+            self.assertEqual(bad_chunks(path, "junk"), [])
+
+
+class FakeResponse:
+    """最小的 urlopen 替身：只实现 _fetch_range 用到的 status/headers/read。"""
+
+    def __init__(self, status=206, content_range="", body=b"", read_limit=None):
+        self.status = status
+        self.headers = {"Content-Range": content_range}
+        self._body = body
+        self._read_limit = read_limit
+
+    def read(self, size=-1):
+        if self._read_limit is not None:
+            body, self._read_limit = self._body[: self._read_limit], None
+        else:
+            body, self._body = self._body, b""
+        return body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class FetchRangeTests(unittest.TestCase):
+    """服务端不配合时的四种放弃：非 206、Content-Range 不符、长度不足、连接出错。"""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="ww-chunk-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.path = self.root / "f.bin"
+
+    def repair_with(self, response):
+        data = bytearray(PAYLOAD)
+        data[CHUNK + 1] ^= 0xFF
+        self.path.write_bytes(bytes(data))
+        with patch("ww_manager.base.chunk_repair.urlopen", return_value=response):
+            return repair_file("http://example/f.bin", self.path, chunk_list(PAYLOAD), md5(PAYLOAD))
+
+    def test_non_partial_response_is_refused(self):
+        self.assertFalse(self.repair_with(FakeResponse(status=200, body=PAYLOAD)))
+
+    def test_wrong_content_range_is_refused(self):
+        response = FakeResponse(content_range="bytes 0-1023/3072", body=PAYLOAD[CHUNK : CHUNK * 2])
+        self.assertFalse(self.repair_with(response))
+
+    def test_short_body_is_refused(self):
+        response = FakeResponse(content_range=f"bytes {CHUNK}-{CHUNK * 2 - 1}/3072", body=PAYLOAD[CHUNK : CHUNK + 5])
+        self.assertFalse(self.repair_with(response))
+
+    def test_url_errors_are_swallowed(self):
+        self.path.write_bytes(PAYLOAD)
+        data = bytearray(PAYLOAD)
+        data[CHUNK + 1] ^= 0xFF
+        self.path.write_bytes(bytes(data))
+        with patch("ww_manager.base.chunk_repair.urlopen", side_effect=URLError("连接被拒绝")):
+            self.assertFalse(repair_file("http://example/f.bin", self.path, chunk_list(PAYLOAD), md5(PAYLOAD)))
+
+    def test_truncated_stream_is_detected(self):
+        self.assertFalse(self.repair_with(FakeResponse(content_range="bytes 1024-2047/3072", body=b"")))
+
+
+class RepairEdgeCaseTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="ww-chunk-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.path = self.root / "f.bin"
+        self.chunks = chunk_list(PAYLOAD)
+
+    def corrupt(self, offset: int):
+        self.path.write_bytes(PAYLOAD)
+        data = bytearray(PAYLOAD)
+        data[offset] ^= 0xFF
+        self.path.write_bytes(bytes(data))
+
+    def test_invalid_table_or_missing_file_is_refused_before_any_fetch(self):
+        with patch("ww_manager.base.chunk_repair._fetch_range") as fetch:
+            self.assertFalse(repair_file("http://example/f.bin", self.path, self.chunks))
+            self.assertFalse(repair_file("http://example/f.bin", Path(self.root / "absent"), self.chunks))
+        fetch.assert_not_called()
+
+    def test_oversized_file_is_left_to_full_download(self):
+        self.path.write_bytes(PAYLOAD + b"extra")
+        with patch("ww_manager.base.chunk_repair._fetch_range") as fetch:
+            self.assertFalse(repair_file("http://example/f.bin", self.path, self.chunks))
+        fetch.assert_not_called()
+
+    def test_cancellation_stops_before_writing(self):
+        self.corrupt(CHUNK + 3)
+        with patch("ww_manager.base.chunk_repair._fetch_range") as fetch, self.assertRaises(KeyboardInterrupt):
+            repair_file("http://example/f.bin", self.path, self.chunks, cancelled=lambda: True)
+        fetch.assert_not_called()
+
+    def test_chunk_digest_mismatch_aborts_repair(self):
+        self.corrupt(CHUNK + 3)
+        with patch("ww_manager.base.chunk_repair._fetch_range", return_value=b"\x00" * CHUNK):
+            self.assertFalse(repair_file("http://example/f.bin", self.path, self.chunks, md5(PAYLOAD)))
+
+    def test_write_failure_is_reported(self):
+        self.corrupt(CHUNK + 3)
+        with (
+            patch("ww_manager.base.chunk_repair._fetch_range", return_value=PAYLOAD[CHUNK : CHUNK * 2]),
+            patch.object(Path, "open", side_effect=OSError("只读")),
+        ):
+            self.assertFalse(repair_file("http://example/f.bin", self.path, self.chunks, md5(PAYLOAD)))
+
+    def test_whole_digest_mismatch_after_rewrite_warns(self):
+        self.corrupt(CHUNK + 3)
+        chunk_bytes = PAYLOAD[CHUNK : CHUNK * 2]
+        with (
+            patch("ww_manager.base.chunk_repair._fetch_range", return_value=chunk_bytes),
+            self.assertLogs("WW_Manager", level="WARNING"),
+        ):
+            self.assertFalse(repair_file("http://example/f.bin", self.path, self.chunks, "0" * 32))
+
+    def test_chunk_rescan_failure_warns_without_whole_digest(self):
+        self.corrupt(CHUNK + 3)
+        chunk_bytes = PAYLOAD[CHUNK : CHUNK * 2]
+        real_digests = [c["md5"] for c in self.chunks]
+        broken = ["0" * 32 for _ in self.chunks]
+        with (
+            patch("ww_manager.base.chunk_repair._fetch_range", return_value=chunk_bytes),
+            patch(
+                "ww_manager.base.chunk_repair.verify.scan",
+                side_effect=[(md5(PAYLOAD), [c[2] for c in real_digests]), (md5(PAYLOAD), [c[2] for c in broken])],
+            ),
+            self.assertLogs("WW_Manager", level="WARNING"),
+        ):
+            self.assertFalse(repair_file("http://example/f.bin", self.path, self.chunks))
+
+    def test_verified_digest_is_reported_to_caller(self):
+        self.corrupt(CHUNK + 3)
+        seen = []
+        chunk_bytes = PAYLOAD[CHUNK : CHUNK * 2]
+        with patch("ww_manager.base.chunk_repair._fetch_range", return_value=chunk_bytes):
+            self.assertTrue(
+                repair_file(
+                    "http://example/f.bin",
+                    self.path,
+                    self.chunks,
+                    md5(PAYLOAD),
+                    on_verified=lambda path, digest: seen.append((path, digest)),
+                )
+            )
+        self.assertEqual(seen, [(self.path, md5(PAYLOAD))])
 
 
 if __name__ == "__main__":

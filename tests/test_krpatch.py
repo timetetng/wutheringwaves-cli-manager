@@ -119,15 +119,15 @@ class KrpatchApplyTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.game = self.root / "game"
-        self.download_dir = self.game / ".incremental_download"
+        self.download_dir = self.game / ".ww_manager/download"
         self.manager = IncrementalManager(self.game, "cn", {}, "http://127.0.0.1:1/")
-        self.manager.applier = "krpatch"
+        self.manager.run.applier = "krpatch"
 
         fake = self.root / "krpatch"
         fake.write_text(FAKE_KRPATCH.format(python=sys.executable), encoding="utf-8")
         fake.chmod(0o755)
         self.fake = fake
-        self.manager.krpatch_path = fake
+        self.manager.run.krpatch_path = fake
         self.marker = self.root / "invoked.txt"
 
         self.game_path = self.game / _resource_rel_path(SRC)
@@ -176,7 +176,7 @@ class KrpatchApplyTests(unittest.TestCase):
         self.assertEqual((name, status), (PATCH_NAME, "success"))
         self.assertEqual(self.staged_path().read_bytes(), DST_PAYLOAD)
         self.assertEqual(self.fallbacks, [])
-        self.assertIn(DST, self.manager._verified_staged_patch_dests)
+        self.assertTrue(self.manager.run.is_staged_verified(DST))
 
     def test_command_uses_game_root_and_official_expect(self):
         self.apply()
@@ -188,7 +188,7 @@ class KrpatchApplyTests(unittest.TestCase):
 
     def test_mismatch_falls_back_only_that_file(self):
         os.environ["FAKE_KRPATCH_MODE"] = "mismatch"
-        name, status = self.apply()
+        _name, status = self.apply()
         self.assertEqual(status, "success")
         self.assertEqual(self.fallbacks, [DST])
         self.assertEqual(self.staged_path().read_bytes(), b"downloaded-full-file")
@@ -198,6 +198,24 @@ class KrpatchApplyTests(unittest.TestCase):
         _, status = self.apply()
         self.assertEqual(status, "success")
         self.assertEqual(self.fallbacks, [DST])
+
+    def test_missing_patch_package_fails_the_group(self):
+        # 下载阶段明明记了这组，krpdiff 却不在：不能当成功，也不能白跑一次补丁器
+        for stale in self.download_dir.rglob("*.krpdiff"):
+            stale.unlink()
+        messages: list[str] = []
+        _, status = self.manager._apply_single_group(
+            self.group, self.download_dir, messages.append, messages.append, messages.append
+        )
+        self.assertEqual(status, "failed")
+        self.assertTrue(any("增量包不存在" in m for m in messages), messages)
+
+    def test_fallback_download_failure_makes_the_group_partial(self):
+        os.environ["FAKE_KRPATCH_MODE"] = "missing"
+        # setUp 已把这个方法打成了桩，再 patch 只能换返回值，不能重新 autospec
+        with patch.object(IncrementalManager, "_download_full_file_to_stage", autospec=False, return_value=False):
+            _, status = self.apply()
+        self.assertEqual(status, "partial_failed")
 
     def test_group_failure_falls_back_whole_group(self):
         os.environ["FAKE_KRPATCH_MODE"] = "fail"
@@ -248,8 +266,8 @@ class KrpatchSelectionTests(unittest.TestCase):
             (cache / "krpatch.version").write_text(KRPATCH_VERSION + "\n")
             with (
                 patch.dict(os.environ, {"WW_KRPATCH": ""}),
-                patch("ww_manager.incremental.shutil.which", return_value=None),
-                patch("ww_manager.incremental.requests.get", side_effect=AssertionError("不应联网")),
+                patch("ww_manager.incremental.appliers.shutil.which", return_value=None),
+                patch("ww_manager.incremental.appliers.stream_to_file", side_effect=AssertionError("不应联网")),
             ):
                 self.assertEqual(get_krpatch_path(cache), binary)
 
@@ -258,8 +276,8 @@ class KrpatchSelectionTests(unittest.TestCase):
             manager = IncrementalManager(Path(tmp), "cn", {}, "http://127.0.0.1:1/")
             with (
                 patch.dict(os.environ, {"WW_APPLIER": "hpatchz"}),
-                patch("ww_manager.incremental.get_krpatch_path", side_effect=AssertionError("不应尝试 krpatch")),
-                patch("ww_manager.incremental.check_hpatchz_requirements", return_value=(True, "")),
+                patch("ww_manager.incremental.engine.get_krpatch_path", side_effect=AssertionError("不应尝试 krpatch")),
+                patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
             ):
                 self.assertEqual(manager._select_applier(), "hpatchz")
 
@@ -268,8 +286,8 @@ class KrpatchSelectionTests(unittest.TestCase):
             manager = IncrementalManager(Path(tmp), "cn", {}, "http://127.0.0.1:1/")
             with (
                 patch.dict(os.environ, {"WW_APPLIER": ""}),
-                patch("ww_manager.incremental.get_krpatch_path", return_value=None),
-                patch("ww_manager.incremental.check_hpatchz_requirements", return_value=(False, "no wine")),
+                patch("ww_manager.incremental.engine.get_krpatch_path", return_value=None),
+                patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(False, "no wine")),
             ):
                 self.assertIsNone(manager._select_applier())
 

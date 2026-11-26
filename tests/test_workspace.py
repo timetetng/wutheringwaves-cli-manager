@@ -1,0 +1,86 @@
+"""游戏目录受限视图：越界拒绝、软链接拒绝、原子写入与损坏 JSON 的报错。"""
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from ww_manager.base.errors import ConfigError
+from ww_manager.base.fs import Workspace
+
+
+class WorkspacePathTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.workspace = Workspace(self.root)
+
+    def test_relative_path_is_joined_under_root(self):
+        self.assertEqual(self.workspace.path("Client/Content/a.pak"), self.root.resolve() / "Client/Content/a.pak")
+
+    def test_outside_paths_are_rejected(self):
+        for dest in ("../escape", "Client/../../escape", "C:/Windows/system32", ""):
+            with self.assertRaises(ConfigError, msg=dest):
+                self.workspace.path(dest)
+
+    def test_symlink_on_any_level_is_rejected(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (self.root / "linked").symlink_to(outside)
+        with self.assertRaises(ConfigError) as caught:
+            self.workspace.path("linked/file.json")
+        self.assertIn("软链接", str(caught.exception))
+
+
+class WorkspaceJsonTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.workspace = Workspace(self.root)
+
+    def test_missing_file_reads_as_none(self):
+        self.assertIsNone(self.workspace.read_json(".ww_manager/state.json"))
+
+    def test_roundtrip_writes_nested_directories(self):
+        self.workspace.write_json(".ww_manager/state.json", {"tier": "hd", "n": 1})
+        self.assertEqual(self.workspace.read_json(".ww_manager/state.json"), {"tier": "hd", "n": 1})
+
+    def test_corrupt_json_raises_config_error(self):
+        target = self.root / ".ww_manager" / "state.json"
+        target.parent.mkdir(parents=True)
+        target.write_text("{not json", encoding="utf-8")
+        with self.assertRaises(ConfigError):
+            self.workspace.read_json(".ww_manager/state.json")
+
+    def test_unreadable_json_raises_config_error(self):
+        target = self.root / ".ww_manager" / "state.json"
+        target.parent.mkdir(parents=True)
+        target.write_text("{}", encoding="utf-8")
+        target.chmod(0o000)
+        self.addCleanup(target.chmod, 0o644)
+        with self.assertRaises(ConfigError):
+            self.workspace.read_json(".ww_manager/state.json")
+
+    def test_write_failure_keeps_old_file(self):
+        self.workspace.write_json(".ww_manager/state.json", {"keep": True})
+        # 用目录占住目标路径，replace 必然失败。
+        target = self.root / ".ww_manager" / "state.json"
+        target.unlink()
+        target.mkdir()
+        with self.assertRaises(ConfigError):
+            self.workspace.write_json(".ww_manager/state.json", {"new": True})
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_non_ascii_is_written_readably(self):
+        self.workspace.write_json(".ww_manager/state.json", {"tier": "高清"})
+        raw = (self.root / ".ww_manager" / "state.json").read_text(encoding="utf-8")
+        self.assertIn("高清", raw)
+
+    def test_boolean_and_list_payloads_are_preserved(self):
+        self.workspace.write_json(".ww_manager/a.json", {"ok": True, "items": [1, 2]})
+        self.assertEqual(self.workspace.read_json(".ww_manager/a.json"), {"ok": True, "items": [1, 2]})
+
+
+if __name__ == "__main__":
+    unittest.main()
