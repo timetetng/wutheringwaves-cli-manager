@@ -1,0 +1,3 @@
+{
+  "exclude": ["native/krpatch/c/**", ".github/**"]
+}
