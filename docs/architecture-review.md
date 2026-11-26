@@ -152,7 +152,7 @@ def _apply_single_group(self, group, download_dir,
 
 | 项 | 现状 | 计划 |
 |---|---|---|
-| Python 版本 | 声明 `>=3.9`，CI 只跑 3.13 | CI 加 3.9 matrix |
+| Python 版本 | 已对齐：`requires-python >=3.13`，CI 跑 3.13，ruff `target-version = py313` | 已完成（用户决定不维护兼容矩阵：uv 自会拉对应解释器） |
 | 类型检查 | 标注完整，无 mypy/pyright | 加 mypy，先只查基础模块 |
 | ruff 规则 | `F,E,W,I` | 加 `B`、`SIM`、`RUF` |
 | 覆盖率 | 无 | 加 coverage，先只报告 |
