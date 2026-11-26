@@ -61,51 +61,108 @@ SEGMENTS = _env_int("WW_DL_SEGMENTS", DEFAULT_SEGMENTS)
 MAX_CONNECTIONS = _env_int("WW_DL_MAX_CONNECTIONS", DEFAULT_MAX_CONNECTIONS)
 SEGMENT_THRESHOLD = _env_int("WW_DL_SEGMENT_THRESHOLD", DEFAULT_SEGMENT_THRESHOLD)
 
-_connection_slots: Optional[threading.BoundedSemaphore] = None
-_connection_slots_lock = threading.Lock()
 
-# 用户中断（Ctrl-C）时置位，让所有在飞的块尽快退出并保留续传状态。
-_cancel_event = threading.Event()
-_active_lock = threading.Lock()
-_active_downloads = 0
+class DownloadSession:
+    """一次下载过程的共享状态：取消标志、连接预算、分段参数。
+
+    模块级 ``default_session`` 供 CLI 使用；调用方可自建 session 传入，
+    这样两批下载并行时不会互相打断、也不会共享连接预算。
+    """
+
+    def __init__(
+        self,
+        *,
+        segments: Optional[int] = None,
+        max_connections: Optional[int] = None,
+        segment_threshold: Optional[int] = None,
+        block_size: Optional[int] = None,
+        read_size: Optional[int] = None,
+    ) -> None:
+        # None 表示跟随模块级常量：环境变量在 import 时读取，调用方（包括测试）
+        # 仍可以改模块常量来调参，不必重建 session。
+        self._segments = segments
+        self._max_connections = max_connections
+        self._segment_threshold = segment_threshold
+        self._block_size = block_size
+        self._read_size = read_size
+        self._slots: Optional[threading.BoundedSemaphore] = None
+        self._cancel = threading.Event()
+        self._active_lock = threading.Lock()
+        self._active = 0
+
+    @property
+    def segments(self) -> int:
+        return SEGMENTS if self._segments is None else self._segments
+
+    @property
+    def max_connections(self) -> int:
+        return MAX_CONNECTIONS if self._max_connections is None else self._max_connections
+
+    @property
+    def segment_threshold(self) -> int:
+        return SEGMENT_THRESHOLD if self._segment_threshold is None else self._segment_threshold
+
+    @property
+    def block_size(self) -> int:
+        return SEGMENT_BLOCK_SIZE if self._block_size is None else self._block_size
+
+    @property
+    def read_size(self) -> int:
+        return READ_SIZE if self._read_size is None else self._read_size
+
+    @property
+    def slots(self) -> threading.BoundedSemaphore:
+        """连接预算：按「块」申请，避免批量下载时 文件数 × 分段数 把连接数撑爆。"""
+        if self._slots is None:
+            self._slots = threading.BoundedSemaphore(max(1, self.max_connections))
+        return self._slots
+
+    def reset_connection_budget(self) -> None:
+        """丢弃当前预算池，下次取用时按最新的 max_connections 重建。"""
+        self._slots = None
+
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
+
+    def cancel(self) -> None:
+        """请求中止本 session 的所有下载；已下载的块会写入续传状态。"""
+        self._cancel.set()
+
+    def enter(self) -> None:
+        """登记一次下载；同一批下载的第一个负责清除上一批遗留的中断标志。"""
+        with self._active_lock:
+            if self._active == 0:
+                self._cancel.clear()
+            self._active += 1
+
+    def exit(self) -> None:
+        with self._active_lock:
+            self._active -= 1
 
 
 class _DownloadCancelled(Exception):
     """内部信号：当前下载被用户中止。"""
 
 
+default_session = DownloadSession()
+
+
 def _enter_download() -> None:
-    """登记一次下载；同一批下载的第一个负责清除上一批遗留的中断标志。"""
-    global _active_downloads
-    with _active_lock:
-        if _active_downloads == 0:
-            _cancel_event.clear()
-        _active_downloads += 1
+    default_session.enter()
 
 
 def _exit_download() -> None:
-    global _active_downloads
-    with _active_lock:
-        _active_downloads -= 1
+    default_session.exit()
 
 
 def download_cancelled() -> bool:
     """供分块修复等外部循环复用的取消标志。"""
-    return _cancel_event.is_set()
+    return default_session.cancelled()
 
 
 def cancel_downloads() -> None:
-    """请求中止所有进行中的下载；已下载的块会写入续传状态。"""
-    _cancel_event.set()
-
-
-def _connection_semaphore() -> threading.BoundedSemaphore:
-    """全局连接预算，避免批量下载时 文件数 × 分段数 把连接数撑爆。"""
-    global _connection_slots
-    with _connection_slots_lock:
-        if _connection_slots is None:
-            _connection_slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
-        return _connection_slots
+    """请求中止所有进行中的下载（作用于默认 session）。"""
+    default_session.cancel()
 
 
 RAINBOW_COLORS = [
@@ -259,6 +316,8 @@ def _download_block(
     end: int,
     on_bytes,
     timeout: float = 30,
+    cancel: Callable[[], bool] = download_cancelled,
+    read_size: int = READ_SIZE,
 ) -> None:
     """下载 [start, end] 一个块，写入临时文件对应偏移；每线程使用独立句柄。"""
     headers = {"User-Agent": USER_AGENT, "Range": f"bytes={start}-{end}"}
@@ -273,9 +332,9 @@ def _download_block(
         with temp_file.open("r+b") as stream:
             stream.seek(start)
             while remaining > 0:
-                if _cancel_event.is_set():
+                if cancel():
                     raise _DownloadCancelled("下载已中断")
-                chunk = response.read(min(READ_SIZE, remaining))
+                chunk = response.read(min(read_size, remaining))
                 if not chunk:
                     raise NetworkError("分段连接提前结束")
                 stream.write(chunk)
@@ -290,12 +349,14 @@ def _download_segmented(
     report,
     block: Optional[int] = None,
     timeout: float = 30,
+    session: Optional[DownloadSession] = None,
 ) -> bool:
     """多连接分段下载同一临时文件；失败时保留状态供下次续传。"""
+    session = session or default_session
     if expected_size <= 0:
         return False
     if block is None:
-        block = SEGMENT_BLOCK_SIZE
+        block = session.block_size
     total_blocks = (expected_size + block - 1) // block
     done = _prepare_segment_state(temp_file, expected_size, block)
     pending = [index for index in range(total_blocks) if index not in done]
@@ -306,17 +367,15 @@ def _download_segmented(
     queue = deque(pending)
     lock = threading.Lock()
     errors: List[Exception] = []
-    # 连接预算按「块」而不是按「文件」申请：批量下载时先启动的文件不会独呑预算，
-    # 后启动的文件也不会退化成单连接。线程数只设上限，拿不到预算就排队。
-    semaphore = _connection_semaphore()
-    threads_count = max(1, min(SEGMENTS, MAX_CONNECTIONS, len(pending)))
+    semaphore = session.slots
+    threads_count = max(1, min(session.segments, session.max_connections, len(pending)))
     state_stream = state_path.open("a", encoding="utf-8")
     try:
 
         def worker() -> None:
             while True:
                 with lock:
-                    if not queue or _cancel_event.is_set():
+                    if not queue or session.cancelled():
                         return
                     index = queue.popleft()
                 start = index * block
@@ -332,7 +391,16 @@ def _download_segmented(
                     failure = None
                     cancelled = False
                     try:
-                        _download_block(url, temp_file, start, end, on_bytes, timeout=timeout)
+                        _download_block(
+                            url,
+                            temp_file,
+                            start,
+                            end,
+                            on_bytes,
+                            timeout=timeout,
+                            cancel=session.cancelled,
+                            read_size=session.read_size,
+                        )
                     except _DownloadCancelled:
                         cancelled = True
                     except Exception as exc:
@@ -368,7 +436,7 @@ def _download_segmented(
                 for thread in alive:
                     thread.join(0.2)
         except KeyboardInterrupt:
-            cancel_downloads()
+            session.cancel()
             deadline = time.monotonic() + 5
             for thread in threads:
                 thread.join(max(0.0, deadline - time.monotonic()))
@@ -376,7 +444,7 @@ def _download_segmented(
     finally:
         state_stream.close()
 
-    if _cancel_event.is_set():
+    if session.cancelled():
         raise KeyboardInterrupt
 
     if errors:
@@ -395,6 +463,7 @@ def download_single_file(
     expected_md5: Optional[str] = None,
     chunk_infos: Optional[List[dict]] = None,
     on_verified: Optional[Callable[[Path, str], None]] = None,
+    session: Optional[DownloadSession] = None,
 ) -> bool:
     """
     下载单个文件，支持断点续传和进度显示
@@ -412,12 +481,14 @@ def download_single_file(
         expected_md5: 可选的清单 MD5，临时文件通过校验后才替换目标
         chunk_infos: 可选的 chunkInfos；目标文件已存在但不合格时只重取坏块
         on_verified: 落盘后回调 (dest, md5)，把刚算过的摘要交给调用方，避免再读一遍
+        session: 下载会话，提供取消标志、连接预算与分段参数；默认使用全局 session
 
     Returns:
         是否成功
     """
+    session = session or default_session
     dest.parent.mkdir(parents=True, exist_ok=True)
-    _enter_download()
+    session.enter()
 
     task_id = None
     if progress:
@@ -486,7 +557,7 @@ def download_single_file(
         if chunk_infos and expected_size > 0 and dest.is_file() and not dest.is_symlink():
             from .chunk_repair import repair_file
 
-            if repair_file(url, dest, chunk_infos, expected_md5, cancelled=download_cancelled, on_verified=on_verified):
+            if repair_file(url, dest, chunk_infos, expected_md5, cancelled=session.cancelled, on_verified=on_verified):
                 update_progress(expected_size)
                 return True
 
@@ -504,11 +575,11 @@ def download_single_file(
                         temp_file.unlink()
                         clear_segment_state(temp_file)
 
-                if resume_support and expected_size >= SEGMENT_THRESHOLD:
+                if resume_support and expected_size >= session.segment_threshold:
                     remote_size = probe_range_support(url)
                     if remote_size == expected_size:
                         update_progress(0)
-                        if not _download_segmented(url, temp_file, expected_size, report_bytes):
+                        if not _download_segmented(url, temp_file, expected_size, report_bytes, session=session):
                             logger.debug(f"分段下载未完成，保留临时文件以便续传: {dest.name}")
                             raise NetworkError(f"分段下载未完成: {dest.name}")
                         if verified():
@@ -539,8 +610,8 @@ def download_single_file(
                     update_progress(resume_byte)
                     mode = "ab" if resume_byte else "wb"
                     with temp_file.open(mode) as stream:
-                        for chunk in iter(lambda: rsp.read(READ_SIZE), b""):
-                            if _cancel_event.is_set():
+                        for chunk in iter(lambda: rsp.read(session.read_size), b""):
+                            if session.cancelled():
                                 raise KeyboardInterrupt
                             stream.write(chunk)
                             resume_byte += len(chunk)
@@ -562,7 +633,7 @@ def download_single_file(
                     return False
                 time.sleep(1 + attempt)
     finally:
-        _exit_download()
+        session.exit()
         if progress and task_id is not None:
             progress.remove_task(task_id)
     return False
@@ -573,6 +644,7 @@ def batch_download(
     progress: Optional[Progress] = None,
     max_workers: int = 8,
     on_verified: Optional[Callable[[Path, str], None]] = None,
+    session: Optional[DownloadSession] = None,
 ) -> tuple:
     """
     并行下载任务列表
@@ -582,6 +654,7 @@ def batch_download(
         progress: 可选的Progress实例
         max_workers: 最大线程数
         on_verified: 每个文件落盘后回调 (dest, md5)，供调用方复用刚算出的摘要
+        session: 下载会话；默认使用全局 session
 
     Returns:
         (failed_count, failed_names)
@@ -590,6 +663,7 @@ def batch_download(
         logger.info("没有文件需要下载")
         return 0, []
 
+    session = session or default_session
     total_size = sum(t["size"] for t in tasks)
 
     own_progress = progress is None
@@ -612,6 +686,7 @@ def batch_download(
                     expected_md5=task.get("md5"),
                     chunk_infos=task.get("chunkInfos"),
                     on_verified=on_verified,
+                    session=session,
                 )
                 futures[future] = task.get("name", task["path"].name)
 
@@ -623,13 +698,15 @@ def batch_download(
                         failed.append(name)
             except KeyboardInterrupt:
                 # 先通知其它文件停手，否则 executor.shutdown(wait=True) 会把它们跑完。
-                cancel_downloads()
+                session.cancel()
                 raise
 
     return len(failed), failed
 
 
 __all__ = [
+    "DownloadSession",
+    "default_session",
     "create_download_progress",
     "cancel_downloads",
     "download_cancelled",

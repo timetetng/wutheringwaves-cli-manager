@@ -11,7 +11,6 @@ from enum import Enum
 from importlib import metadata
 from pathlib import Path
 from typing import Optional
-from urllib.request import Request, urlopen
 
 import typer
 from prompt_toolkit.application import Application
@@ -21,6 +20,7 @@ from typing_extensions import Annotated
 
 from ww_manager.config import APPID_TO_SERVER, load_app_config, save_app_config
 from ww_manager.core import WGameManager, WWError, decrypt_client_log, detect_server, is_log_encrypted
+from ww_manager.http import request_json
 from ww_manager.menu import MenuOption, MenuShortcut, build_selection_menu
 
 __version__ = metadata.version("ww-manager")
@@ -37,23 +37,22 @@ def parse_version(version_str: str) -> tuple:
 def check_pypi_version_silent():
     """后台线程执行：检测 PyPI 版本并保存到配置"""
     try:
-        url = "https://pypi.org/pypi/ww-manager/json"
-        req = Request(url, headers={"User-Agent": "WW-Manager-Update-Checker"})
-        with urlopen(req, timeout=3) as response:
-            data = json.loads(response.read().decode())
-            latest_version = data["info"]["version"]
+        data = request_json("https://pypi.org/pypi/ww-manager/json", timeout=3, retries=1, log_errors=False)
+        if not data:
+            return
+        latest_version = data["info"]["version"]
 
-            latest_v = parse_version(latest_version)
-            current_v = parse_version(__version__)
+        latest_v = parse_version(latest_version)
+        current_v = parse_version(__version__)
 
-            config = load_app_config()
-            if latest_v > current_v:
-                config["latest_available_version"] = latest_version
+        config = load_app_config()
+        if latest_v > current_v:
+            config["latest_available_version"] = latest_version
+            save_app_config(config)
+        else:
+            if "latest_available_version" in config:
+                del config["latest_available_version"]
                 save_app_config(config)
-            else:
-                if "latest_available_version" in config:
-                    del config["latest_available_version"]
-                    save_app_config(config)
     except Exception:
         pass
 

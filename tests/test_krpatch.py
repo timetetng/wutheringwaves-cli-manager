@@ -249,7 +249,7 @@ class KrpatchSelectionTests(unittest.TestCase):
             with (
                 patch.dict(os.environ, {"WW_KRPATCH": ""}),
                 patch("ww_manager.incremental.shutil.which", return_value=None),
-                patch("ww_manager.incremental.requests.get", side_effect=AssertionError("不应联网")),
+                patch("ww_manager.incremental.stream_to_file", side_effect=AssertionError("不应联网")),
             ):
                 self.assertEqual(get_krpatch_path(cache), binary)
 

@@ -232,7 +232,7 @@ ww_manager/
 |---|---|---|
 | 1 | `errors.py` / `layout.py` / `workspace.py`；删 `core.apply_incremental_update`；抽 `detect_server()` | 已完成（275 用例绿） |
 | 1.5 | 托管文件收口到 `.ww_manager/` + 旧布局迁移（用户需求，插队阶段 2 前） | 已完成（275 用例绿） |
-| 2 | `http.py` 收敛 urllib/requests；`download/` 拆目录 + `DownloadSession` | 待做 |
+| 2 | `http.py` 收敛 urllib/requests；`DownloadSession` 替代 `download.py` 全局状态 | 已完成（285 用例绿） |
 | 3 | `incremental/protocol.py` + `scheduler.py`；`GroupReporter` | 待做 |
 | 4 | `incremental/remote.py` + `appliers.py` | 待做 |
 | 5 | CI：mypy（窄范围）、ruff `B/SIM/RUF`、coverage 报告 | 待做 |
@@ -280,7 +280,31 @@ ww_manager/
 
 ### 阶段 2 记录
 
-见提交后的补充说明。
+- 新增 `http.py`：控制面请求（索引 JSON、HEAD 取大小、补丁器下载、PyPI 版本检查）
+  统一 UA/超时/重试。规则：4xx 不重试，429/5xx 与网络错误重试，退避 0.5s→1s；
+  `request_json` / `content_length` 失败返回 None，`request_bytes` / `stream_to_file`
+  失败抛 `NetworkError`（返回值约定写进了模块 docstring）。
+- **数据面不动**：`download.py` 的 Range 分块下载、`chunk_repair.py` 的坏块重取保留自研
+  重试与并发预算，外面再套一层通用重试会打乱取消/续传语义。这条边界写进了 `http.py` 开头。
+- `WGameManager._http_get_json` 保留为薄委托：`test_server_context.py` / `test_resource_tier.py`
+  共 11 处 patch 它，是既有的测试接缝。`incremental._http_get_json`、`_get_krpdiff_size`
+  两个私有助手删除，调用方改用 `request_json` / `content_length`。
+- 依赖收尾：`requests` 已无调用点（`incremental.py` 曾有三处），与 `certifi`（无任何引用，
+  与 `requests` 同一次提交引入）一并从 `pyproject.toml` 移除，`uv lock` 掉了
+  requests/urllib3/idna/charset-normalizer。
+- `DownloadSession` 收掉 `download.py` 的四个模块级全局（取消事件、活跃计数、连接预算、
+  分段参数）。关键设计：参数用惰性 property 跟随模块常量，**不在 `__init__` 里固化**——
+  否则测试 `patch.object(download, "SEGMENTS", 4)` 会静默失效（第一版就是这么炸的，表现为
+  大文件不走分段）。`slots` 也惰性建池，`reset_connection_budget()` 供测试换池。
+  `download_cancelled()` / `cancel_downloads()` 保留为默认 session 的薄包装，CLI 行为不变；
+  新增 `session=` 关键字参数，自建 session 与默认 session 的取消互不影响（新增 1 例验证）。
+- **计划偏差**：原计划把 648 行的 `download.py` 拆成 `download/` 包，实际改为单模块内按
+  「进度条 / 空间检查 / 分段引擎」分节。理由：拆包会让 6 处
+  `patch("ww_manager.download.probe_range_support")` / `patch("ww_manager.download.time.sleep")`
+  静默失效（patch 的是包属性，实现搬到子模块后就不再生效，测试会「假绿」），
+  而 648 行不是当前的痛点（`incremental.py` 2504 行才是）。收益不抵改测试的成本。
+- 新增 `tests/test_http.py`（10 例）：gzip 解压、4xx 不重试、5xx 重试到成功、重试耗尽、
+  流式落盘与 hasher、HEAD 被拒时返回 None、`request_bytes` 抛 `NetworkError`。
 
 ## 不考虑的方向
 
@@ -296,7 +320,7 @@ ww_manager/
 |---|---|
 | 编排协议隐性 | `resource_updates.py:484-504` |
 | 6 参数 IO 端口 | `incremental.py:1428-1436`、闭包 `incremental.py:1312-1340` |
-| 全局下载状态 | `download.py:64-79`、`download.py:58-60` |
+| 全局下载状态 | 阶段 2 已消除；`download.py` 的 `DownloadSession` 接替原 `download.py:64-79` |
 | 异常同名不同基类 | `core.py:83` vs `download.py:129`；`resource_updates.py:424` 降级 |
 | 死代码 | `core.py:1350` 零调用者 |
 | 双轨入口 | `incremental.py:1011/1226/1404` 只被测试调用 |

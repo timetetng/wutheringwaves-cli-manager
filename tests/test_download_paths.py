@@ -93,9 +93,8 @@ class DownloadPathTests(unittest.TestCase):
             patcher = patch.object(download, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = patch.object(download, "_connection_slots", None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        download.default_session.reset_connection_budget()
+        self.addCleanup(download.default_session.reset_connection_budget)
 
     # --- 辅助 ---
 

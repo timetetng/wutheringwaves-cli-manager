@@ -6,10 +6,8 @@ readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
     "typer",
-    "certifi",
     "rich",
     "typing-extensions>=4.15.0",
-    "requests>=2.31.0",
     "prompt-toolkit>=3.0.48,<4",
 ]
 

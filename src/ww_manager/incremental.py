@@ -25,9 +25,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
-from urllib.request import Request, urlopen
 
-import requests
 from rich.progress import (
     BarColumn,
     DownloadColumn,
@@ -55,6 +53,7 @@ from ww_manager.download import (
     download_single_file,
 )
 from ww_manager.errors import IncrementalError
+from ww_manager.http import content_length, request_bytes, request_json, stream_to_file
 from ww_manager.layout import CACHE_DIR, INCREMENTAL_DIR, INDEX_FILE, LAUNCHER_CONFIG, PACKS_SUBDIR, VERSION_INFO
 from ww_manager.layout import is_diff_resource as _is_diff_resource
 from ww_manager.layout import resource_rel_path as _resource_rel_path
@@ -154,14 +153,7 @@ def get_hpatchz_path(cache_dir: Path) -> Path:
     download_url = f"https://github.com/{HPATCHZ_REPO}/releases/download/{HPATCHZ_VERSION}/{HPATCHZ_FILENAME}"
 
     try:
-        response = requests.get(download_url, timeout=30, stream=True)
-        response.raise_for_status()
-
-        hpatchz_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(hpatchz_path, "wb") as f:
-            for chunk in response.iter_content(chunk_size=8192):
-                f.write(chunk)
-
+        stream_to_file(download_url, hpatchz_path)
         os.chmod(hpatchz_path, 0o755)
         logger.info(f"hpatchz.exe 已下载到: {hpatchz_path}")
         return hpatchz_path
@@ -219,16 +211,10 @@ def get_krpatch_path(cache_dir: Path) -> Optional[Path]:
     logger.info(f"正在下载 {KRPATCH_VERSION} 原生补丁器...")
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
-        with requests.get(f"{base}/{KRPATCH_FILENAME}", timeout=60, stream=True) as rsp:
-            rsp.raise_for_status()
-            digest = hashlib.sha256()
-            with open(temp, "wb") as f:
-                for chunk in rsp.iter_content(chunk_size=64 * 1024):
-                    f.write(chunk)
-                    digest.update(chunk)
-        rsp = requests.get(f"{base}/{KRPATCH_FILENAME}.sha256", timeout=30)
-        rsp.raise_for_status()
-        expected = rsp.text.strip().split()[0].lower()
+        digest = hashlib.sha256()
+        stream_to_file(f"{base}/{KRPATCH_FILENAME}", temp, hasher=digest)
+        raw = request_bytes(f"{base}/{KRPATCH_FILENAME}.sha256").decode("utf-8", "replace")
+        expected = raw.strip().split()[0].lower()
         if digest.hexdigest() != expected:
             raise IncrementalError(f"sha256 不符（{digest.hexdigest()[:16]}... != {expected[:16]}...）")
         os.chmod(temp, 0o755)
@@ -259,31 +245,6 @@ def check_patch_applier(cache_dir: Path) -> Tuple[bool, str]:
         "或用 wine + hpatchz.exe：sudo pacman -S wine / sudo apt install wine。\n"
         "也可以使用 'ww sync' 进行全量同步。"
     )
-
-
-def _http_get_json(url: str) -> Optional[Any]:
-    """下载并解析 JSON"""
-    try:
-        headers = {"User-Agent": "WW-Manager/2.0"}
-        response = requests.get(url, headers=headers, timeout=30)
-        response.raise_for_status()
-        return response.json()
-    except Exception as e:
-        logger.error(f"HTTP 请求失败 {url}: {e}")
-        return None
-
-
-def _get_krpdiff_size(url: str) -> Optional[int]:
-    """通过 HEAD 请求获取 krpdiff 文件大小"""
-    try:
-        req = Request(url, method="HEAD", headers={"User-Agent": "WW-Manager/2.0"})
-        with urlopen(req, timeout=10) as rsp:
-            cl = rsp.headers.get("Content-Length")
-            if cl:
-                return int(cl)
-    except Exception as e:
-        logger.debug(f"HEAD 请求获取文件大小失败 {url}: {e}")
-    return None
 
 
 def _calculate_file_md5(file_path: Path) -> str:
@@ -555,7 +516,7 @@ class IncrementalManager:
         if not index_url:
             return None
 
-        return _http_get_json(index_url)
+        return request_json(index_url)
 
     def _get_all_patch_configs(self) -> List[Dict]:
         """获取所有 patchConfig，合并 predownload 和 default 两个来源"""
@@ -762,7 +723,7 @@ class IncrementalManager:
         """只读预检待传输资源；供多包合计检查和国际服下载复用。"""
         if self._index_file is None:
             url = self.get_index_url()
-            self._index_file = _http_get_json(url) if url else None
+            self._index_file = request_json(url) if url else None
         if not self._index_file:
             raise IncrementalError("无法获取增量更新索引，未开始下载")
         resources = self._index_file.get("resource", [])
@@ -775,7 +736,7 @@ class IncrementalManager:
             item = by_dest.get(dest, {})
             size = int(item.get("size") or 0)
             if not size:
-                size = _get_krpdiff_size(self._build_krpdiff_url(dest)) or 0
+                size = content_length(self._build_krpdiff_url(dest)) or 0
             transfers.append((self.download_dir / _resource_rel_path(dest), size, item.get("md5")))
 
         targets = []
@@ -834,7 +795,7 @@ class IncrementalManager:
 
         logger.info(f"正在获取增量更新信息: {current_version}")
 
-        index_data = self._index_file if self._index_file is not None else _http_get_json(index_url)
+        index_data = self._index_file if self._index_file is not None else request_json(index_url)
         if not index_data:
             logger.error("获取增量更新索引失败")
             return None
@@ -886,7 +847,7 @@ class IncrementalManager:
             expected_size = int(krpdiff_info.get("size") or 0)
             expected_md5 = krpdiff_info.get("md5")
             if not expected_size:
-                expected_size = _get_krpdiff_size(krpdiff_url) or 0
+                expected_size = content_length(krpdiff_url) or 0
 
             if krpdiff_path.exists() and expected_size:
                 local_size = krpdiff_path.stat().st_size

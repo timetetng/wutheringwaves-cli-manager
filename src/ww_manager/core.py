@@ -1,5 +1,4 @@
 # core.py
-import gzip
 import json
 import logging
 import os
@@ -9,7 +8,6 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import quote, urljoin
-from urllib.request import Request, urlopen
 
 from rich.progress import (
     BarColumn,
@@ -35,6 +33,7 @@ from ww_manager.download import (
     space_shortage,
 )
 from ww_manager.errors import ConfigError, DiskSpaceError, IncrementalError, NetworkError, WWError
+from ww_manager.http import request_json
 from ww_manager.incremental import IncrementalManager
 from ww_manager.layout import (
     LAUNCHER_CONFIG,
@@ -301,18 +300,8 @@ class WGameManager:
         return self._game_index
 
     def _http_get_json(self, url: str) -> Optional[Any]:
-        try:
-            req = Request(url, headers={"User-Agent": "WW-Manager/2.0", "Accept-Encoding": "gzip"})
-            with urlopen(req, timeout=10) as rsp:
-                if rsp.status != 200:
-                    return None
-                data = rsp.read()
-                if "gzip" in rsp.headers.get("Content-Encoding", "").lower():
-                    data = gzip.decompress(data)
-                return json.loads(data)
-        except Exception as e:
-            logger.error(f"HTTP 请求失败 {url}: {e}")
-            return None
+        """控制面 JSON 请求（测试会 patch 这一层，故保留为方法）。"""
+        return request_json(url)
 
     def _batch_download(self, tasks: List[dict], cache: Optional[MD5Cache] = None) -> int:
         """批量下载，返回失败的文件数 (0 = 全部成功)"""
