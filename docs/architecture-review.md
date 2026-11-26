@@ -16,6 +16,9 @@
 caller-based reachability 显示 `plan_download`、`prepare_apply`、`run_apply_jobs`、
 `migrate_outputs`、`_apply_single_group` 全部可达），重构的安全网是够的。
 
+目标结构不以技术分层为准，而是回答三个问题：**规则在哪（`game/`）、有哪些用例（`commands/`）、
+看哪里（依赖只能向下）**。具体见下方「目标结构」。
+
 ## 数据流（重构前）
 
 ```
@@ -204,25 +207,91 @@ def _apply_single_group(self, group, download_dir,
 
 ## 目标结构
 
+验收标准是三个问题：**规则在哪、有哪些用例、看哪里**。目录名要能直接读出职责，
+依赖只能向下——不靠注释和记忆维持层次。
+
 ```
 ww_manager/
-├── errors.py           # 异常层级（无依赖）                        [阶段 1]
-├── layout.py           # 托管文件路径 + 资源路径规范化（无依赖）      [阶段 1]
-├── workspace.py        # 路径校验 / 原子写 JSON / 旧布局迁移          [阶段 1]
-├── http.py             # get_json/get_bytes/open_stream + 有界重试   [阶段 2]
-├── verify.py           # 不变
-├── download/           # session.py / engine.py / progress.py       [阶段 2]
-├── incremental/
-│   ├── remote.py       # patchConfig 解析、URL 构造                 [阶段 4]
-│   ├── appliers.py     # KrpatchApplier / HpatchzApplier            [阶段 4]
-│   ├── protocol.py     # PackJob / Group / BatchPlan                [阶段 3]
-│   ├── pack.py         # 编排：plan / prepare / migrate              [阶段 3]
-│   └── scheduler.py    # run_apply_jobs（自由函数）                  [阶段 3]
-├── packs.py            # ResourceUpdater                            [阶段 3]
-├── repository.py       # 清单/版本/档位登记                          [阶段 6]
-├── commands/           # 每个 CLI 命令一个模块                       [阶段 6]
-└── cli.py              # 参数解析 → 调 commands
+├── cli.py              # 只做 typer 装配：9 个命令各 3~10 行，转手交给 commands/
+├── commands/           # ── 用例：一问「有哪些用例」就看这里 ──
+│   ├── update.py       #   ww update        自身更新（PyPI）
+│   ├── status.py       #   ww status        现状汇报
+│   ├── sync.py         #   ww sync          全量资源比对与修复
+│   ├── download.py     #   ww download      指定档位下载安装
+│   ├── resource.py     #   ww resource      档位交互菜单/卸载
+│   ├── checkout.py     #   ww checkout      服务器切换
+│   ├── incremental.py  #   ww incremental / predownload  增量预下载与应用
+│   └── log.py          #   ww log           客户端日志
+├── game/               # ── 规则：一问「规则在哪」就看这里（零 IO，除了读本地文件）──
+│   ├── install.py      #   安装目录 / 启动器配置 / 客户端日志 / 服务器探测
+│   ├── servers.py      #   cn·global·bilibili ↔ API 地址 / CDN / 索引入口
+│   ├── official.py     #   官方索引 schema 归一化（最易变，schema:1 版本位）
+│   ├── tiers.py        #   SD/HD/UHD 档位语义、互斥、版本登记
+│   └── hashes.py       #   本地文件摘要缓存（原 MD5Cache）
+├── incremental/        # ── 增量补丁子系统：内部再分规则/执行/适配 ──
+│   ├── remote.py       #   patchConfig 解析、URL 构造
+│   ├── protocol.py     #   PackJob / Group / BatchPlan（纯数据 + 判定）
+│   ├── appliers.py     #   krpatch / hpatchz 获取与环境检查
+│   ├── engine.py       #   plan / prepare / apply / verify 流水线
+│   └── scheduler.py    #   run_apply_jobs / DownloadBatch
+├── base/               # ── 外设与地基：只依赖 errors ──
+│   ├── errors.py       #   异常层级（零依赖）
+│   ├── paths.py        #   托管文件布局（原 layout.py）
+│   ├── fs.py           #   路径校验 / 原子写 JSON / 旧布局迁移（原 workspace.py）
+│   ├── http.py         #   控制面请求（JSON/HEAD/小文件）
+│   ├── download.py     #   数据面下载引擎（Range 分段/续传/预算）
+│   ├── chunk_repair.py #   坏块重取
+│   └── verify.py       #   本地文件校验
+└── ui/                 # ── 展示：只依赖 rich，不认识业务类型 ──
+    ├── progress.py     #   下载/apply 进度条与统计展示
+    ├── menu.py         #   交互菜单组件
+    └── output.py       #   日志样式、时间戳格式
 ```
+
+### 依赖规则（弱耦合的硬约束）
+
+1. `cli → commands → {game, incremental, base, ui}`；反向一律禁止。
+2. `game` 与 `base` 不得 import `commands` / `ui`。
+3. `game` 不做网络 IO；需要外部数据时由用例取来再传进去。
+4. `base` 只依赖 `errors`，不知道游戏概念（档位、服务器、krpdiff 都不认识）。
+5. `ui` 不认识业务类型：`ApplyStats.describe()` 这类「规则 + 文案」混在一起的，
+   规则留在用例侧，`ui` 只接收已格式化的字符串或纯数字字段。
+6. `game` 只允许被 `commands` / `incremental` 依赖 —— 规则变动只往上影响一层。
+
+### 现状 → 目标映射
+
+| 现位置（行数） | 去向 |
+|---|---|
+| `errors.py` 45 / `layout.py` 100 / `workspace.py` 107 | `base/errors.py` / `base/paths.py` / `base/fs.py` |
+| `http.py` 158 / `verify.py` 339 / `chunk_repair.py` 207 / `download.py` 725 | `base/` 同名 |
+| `menu.py` 144 / 下载进度条 / apply 进度条与 `ApplyStats` | `ui/menu.py` / `ui/progress.py` |
+| `core.py` 1388：`detect_server`/`launcher_info`/日志解密 | `game/install.py` |
+| `core.py`：`cdn_node`/`game_index`/`_fetch_server_context`/`_http_get_json` | `game/servers.py` |
+| `core.py`：`_normalize_channel_index`/`_base_manifest`/`_tier_manifest` | `game/official.py` |
+| `core.py`：`*_resource_tier*`/`_register_installed_tier`/`remind_resource_tiers` | `game/tiers.py` |
+| `core.py`：`MD5Cache`（107 行） | `game/hashes.py` |
+| `core.py`：`sync_files`/`download_full`/`_cleanup_stale_files` | `commands/sync.py` 用例 |
+| `core.py`：`checkout*`/`_compute_diff_sets`/缓存清单 | `commands/checkout.py` 用例 |
+| `core.py`：`download_incremental`/`apply_incremental`/`verify_new_version` 薄包装 | `commands/incremental.py`，实体在 `incremental/engine.py` |
+| `cli.py` 684：9 个 `@app.command` | `commands/*.py`，`cli.py` 只留装配 |
+| `incremental.py` 2449 | `incremental/` 五模块 |
+| `resource_updates.py` 563 / `ResourceUpdater` | `commands/`（批量编排属于用例层） |
+| `appliers.py` 163（阶段 3 已抽出，未入库） | `incremental/appliers.py` |
+
+`core.py` 与 `resource_updates.py` 的循环依赖（`core.py:1378/1384/1413` ↔ `resource_updates.py:10`）
+在拆分后自然消失：两者都是用例，不再互相 import。
+
+### 迁移顺序（每层一个提交，全绿后再进下一层）
+
+| # | 搬什么 | 预期 patch 路径变动 |
+|---|---|---|
+| 3a | `base/`：errors paths fs http download chunk_repair verify | `ww_manager.download`→`base.download`（3）、`ww_manager.http`→`base.http` |
+| 3b | `ui/`：menu + 下载/apply 进度条与统计 | `ww_manager.cli.run_resource_menu` 等菜单接缝 |
+| 3c | `game/`：从 core.py 抽规则五模块 | `ww_manager.core.*`（10） |
+| 3d | `commands/`：拆 cli.py 9 命令 + 削 core.py 用例 | `ww_manager.cli.*`（49）、`resource_updates`（4） |
+| 3e | `incremental/`：拆包五模块 | `ww_manager.incremental.*`（23） |
+
+测试里的 `patch("ww_manager.X")` 共 89 处；每层只动属于该层的那批，失败能立刻定位到层。
 
 ## 分阶段计划与状态
 
@@ -233,10 +302,13 @@ ww_manager/
 | 1 | `errors.py` / `layout.py` / `workspace.py`；删 `core.apply_incremental_update`；抽 `detect_server()` | 已完成（275 用例绿） |
 | 1.5 | 托管文件收口到 `.ww_manager/` + 旧布局迁移（用户需求，插队阶段 2 前） | 已完成（275 用例绿） |
 | 2 | `http.py` 收敛 urllib/requests；`DownloadSession` 替代 `download.py` 全局状态 | 已完成（285 用例绿） |
-| 3 | `incremental/protocol.py` + `scheduler.py`；`GroupReporter` | 待做 |
-| 4 | `incremental/remote.py` + `appliers.py` | 待做 |
-| 5 | CI：mypy（窄范围）、ruff `B/SIM/RUF`、coverage 报告 | 待做 |
-| 6 | `repository.py` + `commands/`，`core.py` 淡出 | 待做 |
+| 3a | `base/` 收拢外设地层（errors paths fs http download chunk_repair verify） | 待做 |
+| 3b | `ui/` 收拢展示层（menu / 进度条 / 统计文案） | 待做 |
+| 3c | `game/` 从 `core.py` 抽规则五模块 | 待做 |
+| 3d | `commands/` 拆 `cli.py` 9 个命令，`core.py` 淡出为用例 | 待做 |
+| 3e | `incremental/` 拆包（remote protocol appliers engine scheduler） | 待做 |
+| 4 | CI：mypy（窄范围）、ruff `B/SIM/RUF`、coverage 报告 | 待做 |
+| 5 | 依赖规则自动化：`import-linter` 或 10 行脚本卡住反向依赖 | 待做 |
 
 ### 阶段 1 记录
 
@@ -305,6 +377,22 @@ ww_manager/
   而 648 行不是当前的痛点（`incremental.py` 2504 行才是）。收益不抵改测试的成本。
 - 新增 `tests/test_http.py`（10 例）：gzip 解压、4xx 不重试、5xx 重试到成功、重试耗尽、
   流式落盘与 hasher、HEAD 被拒时返回 None、`request_bytes` 抛 `NetworkError`。
+
+### 阶段 3 记录
+
+- **布局重定（用户要求）**：第一版目标结构仍是一堆平铺 `.py`（技术上按错误/路径/网络分层），
+  看不出职责。改为按「规则 / 用例 / 外设 / 展示」四类分包，验收标准固定为三问：
+  规则在哪（`game/`）、有哪些用例（`commands/` 一命令一文件）、看哪里（依赖只能向下）。
+- 先落一步：`appliers.py`（163 行）已从 `incremental.py` 抽出（`check_wine_available` /
+  `check_hpatchz_requirements` / `get_hpatchz_path` / `find_cached_krpatch` /
+  `get_krpatch_path` / `check_patch_applier` + `HPATCHZ_*` / `KRPATCH_*` 常量），
+  暂时仍在顶层，3e 拆完 `incremental/` 后移入。
+- **patch 路径安全的前提**：`incremental.py` 用 `from ww_manager.appliers import ...` 重导出，
+  `IncrementalManager` 内部的 `check_hpatchz_requirements()` / `get_hpatchz_path()` /
+  `get_krpatch_path()` 调用仍解析到 `incremental` 模块的全局名，所以
+  `tests/test_krpatch.py` / `tests/test_resource_updates.py` 共 17 处
+  `patch("ww_manager.incremental.*")` **无需修改**。这条经验适用于后续 3a–3e：
+  只要调用方经由自身模块的全局名，patch 目标就不必跟着换位置。
 
 ## 不考虑的方向
 
