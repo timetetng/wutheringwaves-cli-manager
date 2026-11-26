@@ -54,7 +54,7 @@ scripts/setup-linux.sh --game-dir ~/Games/WutheringWaves
 
 安装时检查 gamemode（启动时默认启用，实测对帧率有提升）与 PE 交叉工具链（仅重编组件时需要，mingw-w64 或 clang+lld 任一即可），缺失则询问是否安装；选择跳过则不打补丁，登录协议等文本可能乱码，但游戏仍可正常启动。MangoHud 属可选项，默认不装。脚本支持断点续传，并会复用其它安装根里已下载的归档；下载失败时可设 `https_proxy` 重试，或用 `WW_WINE_SOURCE_URL`、`WW_DWPROTON_URL` 换镜像源。
 
-安装后用 `run_ww` 启动（或通过应用启动器），默认经 gamemoderun 启动。脚本的画质档位自动读取游戏目录的 `wwm_resource_state.json`，`run_ww --check` 只检查路径和档位。日志在 `~/.local/share/ww-linux/logs/game.log`。
+安装后用 `run_ww` 启动（或通过应用启动器），默认经 gamemoderun 启动。脚本的画质档位自动读取游戏目录的 `.ww_manager/state.json`（旧版为根目录的 `wwm_resource_state.json`），`run_ww --check` 只检查路径和档位。日志在 `~/.local/share/ww-linux/logs/game.log`。
 
 已知问题：`bilibili` 服在登录的 webview 框会固定弹出**网络请求失败，请重试**，但是不影响验证码登录，忽略即可。
 

@@ -22,9 +22,6 @@ from ww_manager.config import (
     APPID_TO_SERVER,
     DIFF_CACHE_SERVERS,
     SERVER_CONFIGS,
-    SERVER_DIFF_CACHE_DIR_NAME,
-    SERVER_DIFF_CACHE_MANIFEST,
-    SERVER_DIFF_CACHE_VERSION,
     parse_major_minor,
     resource_config_urls,
 )
@@ -37,13 +34,21 @@ from ww_manager.download import (
     format_bytes,
     space_shortage,
 )
-from ww_manager.incremental import (
-    IncrementalError,
-    IncrementalManager,
-    _resource_rel_path,
-    check_patch_applier,
+from ww_manager.errors import ConfigError, DiskSpaceError, IncrementalError, NetworkError, WWError
+from ww_manager.incremental import IncrementalManager
+from ww_manager.layout import (
+    LAUNCHER_CONFIG,
+    MD5_CACHE,
+    SERVER_DIFF_CACHE_DIR,
+    SERVER_DIFF_CACHE_MANIFEST,
+    SERVER_DIFF_CACHE_VERSION,
+    STATE,
+    md5_cache_for_tier,
+    tier_marker,
 )
+from ww_manager.layout import resource_rel_path as _resource_rel_path
 from ww_manager.verify import check_files, safe_file_md5
+from ww_manager.workspace import Workspace
 
 logger = logging.getLogger("WW_Manager")
 
@@ -73,27 +78,20 @@ def is_log_encrypted(data: bytes) -> bool:
     return bool(_LOG_HEAD.match(decrypt_client_log(data[:64])))
 
 
-# --- 自定义异常 ---
-class WWError(Exception):
-    """基础异常类"""
+# --- 渠道判定 ---
+def detect_server(game_folder: Path, default: Optional[str] = "cn") -> Optional[str]:
+    """读游戏原生配置里的 appId 判断渠道。
 
-    pass
-
-
-class NetworkError(WWError):
-    """网络相关错误"""
-
-    pass
-
-
-class DiskSpaceError(WWError):
-    """下载前确认目标文件系统空间不足。"""
-
-
-class ConfigError(WWError):
-    """配置或路径错误"""
-
-    pass
+    读不到或不是 JSON 对象时返回 ``default``：CLI 各命令都按「未知即按官服处理」的旧行为
+    继续（菜单则传 ``default=None`` 以区分「未知」和「官服」）。
+    """
+    try:
+        data = json.loads((game_folder / LAUNCHER_CONFIG).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+    if not isinstance(data, dict):
+        return default
+    return APPID_TO_SERVER.get(str(data.get("appId", "")), default)
 
 
 # --- MD5 缓存管理器 ---
@@ -119,6 +117,8 @@ class MD5Cache:
         if not self._updated:
             return
         try:
+            # 缓存文件现在位于 .ww_manager/ 下，首安装或迁移未完成时目录可能还不存在。
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
             with open(self.cache_path, "w", encoding="utf-8") as f:
                 json.dump(self.cache, f, indent=2)
             logger.debug("MD5 缓存已保存")
@@ -209,16 +209,32 @@ class WGameManager:
         self.game_folder = game_folder.resolve()
         self.server_type = server_type
         self.config = SERVER_CONFIGS[server_type]
+        self._workspace: Optional[Workspace] = None
+        # 升级到新布局后第一次创建管理器就把旧版散在根目录的托管文件搬进 .ww_manager/。
+        # 只移动本工具写过的文件，见 Workspace.migrate。
+        self.workspace.migrate()
 
-        self.md5_cache = MD5Cache(self.game_folder / "wwm_md5_cache.json", self.game_folder)
+        self.md5_cache = MD5Cache(self.game_folder / MD5_CACHE, self.game_folder)
 
         # 服务器差异缓存目录（游戏目录内集中管理）
-        self.diff_cache_dir = self.game_folder / SERVER_DIFF_CACHE_DIR_NAME
+        self.diff_cache_dir = self.game_folder / SERVER_DIFF_CACHE_DIR
         self.diff_cache_manifest = self.diff_cache_dir / SERVER_DIFF_CACHE_MANIFEST
 
         self._launcher_info = None
         self._cdn_node = None
         self._game_index = None
+
+    @property
+    def workspace(self) -> Workspace:
+        """游戏目录的受限视图。
+
+        ``game_folder`` 是可替换的普通属性（测试与部分调用方会直接赋值），所以这里
+        按当前值惰性重建，避免缓存的 Workspace 指向旧目录。
+        """
+        if self._workspace is None or self._workspace.root != Path(self.game_folder).resolve():
+            self._workspace = Workspace(self.game_folder)
+            self._workspace.migrate()
+        return self._workspace
 
     @property
     def launcher_info(self):
@@ -406,7 +422,7 @@ class WGameManager:
 
             # 画质档位单独一条进度：首次校验要算几十 GB 的哈希，否则看起来像卡住。
             if prepared:
-                tier_cache = MD5Cache(self._managed_path(f"wwm_md5_cache_resource_{tier}.json"), self.game_folder)
+                tier_cache = MD5Cache(self._managed_path(md5_cache_for_tier(tier)), self.game_folder)
                 tier_tasks = self._resource_download_tasks(
                     tier, prepared, force_check_md5, cache=tier_cache, progress=progress
                 )
@@ -450,7 +466,7 @@ class WGameManager:
         self._update_local_config(tier=tier)
         state = self._read_resource_state()
         state["active_tier"] = tier
-        self._write_local_json("wwm_resource_state.json", state)
+        self._write_local_json(STATE, state)
 
         # Issue #19: 清理已从 manifest 移除的旧文件（如升级后残留的旧 pak）。
         # UE 会挂载 Paks 目录下所有 .pak，过期文件会覆盖新文件导致启动失败。
@@ -535,20 +551,11 @@ class WGameManager:
         return tier
 
     def _managed_path(self, relative: str) -> Path:
-        """拒绝路径穿越和软链接，避免下载、清理或登记写到管理范围之外。"""
-        try:
-            rel = _resource_rel_path(relative)
-        except IncrementalError as e:
-            raise ConfigError(str(e)) from e
-        path = self.game_folder
-        for part in rel.parts:
-            path = path / part
-            if path.is_symlink():
-                raise ConfigError(f"拒绝操作软链接: {path}")
-        return path
+        """游戏目录内的受限路径：拒绝路径穿越与软链接，避免写到管理范围之外。"""
+        return self.workspace.path(relative)
 
     def _read_local_config(self) -> Dict[str, Any]:
-        path = self._managed_path("launcherDownloadConfig.json")
+        path = self._managed_path(LAUNCHER_CONFIG)
         if not path.exists():
             return {}
         try:
@@ -561,25 +568,11 @@ class WGameManager:
 
     def _write_local_json(self, relative: str, data: Dict[str, Any]) -> None:
         """原子替换单个配置文件，失败时保留旧文件。"""
-        import tempfile
-
-        path = self._managed_path(relative)
-        temporary = None
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
-                temporary = Path(stream.name)
-                json.dump(data, stream, indent=4, ensure_ascii=False)
-            temporary.replace(path)
-        except OSError as e:
-            raise ConfigError(f"写入配置失败 {path}: {e}") from e
-        finally:
-            if temporary and temporary.exists():
-                temporary.unlink()
+        self.workspace.write_json(relative, data)
 
     def _read_resource_state(self) -> Dict[str, Any]:
         """档位选择由工具显式维护，不从目录或游戏启动参数推断。"""
-        path = self._managed_path("wwm_resource_state.json")
+        path = self._managed_path(STATE)
         if not path.exists():
             return {"active_tier": "hd", "versions": {}, "incomplete": []}
         try:
@@ -610,7 +603,7 @@ class WGameManager:
             # 旧安装默认 HD；显式选择其它档位后不能假定 HD 也已安装。
             return cfg.get("version")
         record = cfg.get("bundles", {}).get(pack.upper(), {})
-        marker = self._managed_path(f"launcherDownloadConfig/{pack}.json")
+        marker = self._managed_path(tier_marker(pack))
         try:
             data = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
             if isinstance(data, dict) and isinstance(record, dict):
@@ -631,7 +624,7 @@ class WGameManager:
         else:
             pending.discard(pack)
         state["incomplete"] = sorted(pending)
-        self._write_local_json("wwm_resource_state.json", state)
+        self._write_local_json(STATE, state)
 
     def _tier_manifest(self, tier: str, resources: Any, version: Optional[str] = None) -> List[dict]:
         """先验证整份清单，再允许创建文件、清理旧包或登记安装。"""
@@ -720,7 +713,7 @@ class WGameManager:
     ) -> List[dict]:
         """校验档位文件并返回需要下载的项；校验走与基础资源同一套并发逻辑。"""
         if cache is None:
-            cache = MD5Cache(self._managed_path(f"wwm_md5_cache_resource_{tier}.json"), self.game_folder)
+            cache = MD5Cache(self._managed_path(md5_cache_for_tier(tier)), self.game_folder)
         entries = [
             (item["dest"], self._managed_path(item["dest"]), int(item["size"]), item["md5"])
             for item in prepared["resources"]
@@ -780,7 +773,7 @@ class WGameManager:
         if self._tier_is_current(tier, prepared["version"]):
             state = self._read_resource_state()
             state["active_tier"] = tier
-            self._write_local_json("wwm_resource_state.json", state)
+            self._write_local_json(STATE, state)
             logger.info(f"已选定 {tier.upper()} 默认档位（未重复校验）；游戏仍需以 -krqlv={tier} 启动")
         else:
             self._install_resource_tier(tier, prepared, force_space=force_space)
@@ -825,8 +818,8 @@ class WGameManager:
             raise NetworkError("无法下载资源档位清单")
         resources = self._tier_manifest(tier, manifest.get("resource"), version)
         self._read_local_config()
-        self._managed_path(f"launcherDownloadConfig/{tier}.json")
-        self._managed_path(f"wwm_md5_cache_resource_{tier}.json")
+        self._managed_path(tier_marker(tier))
+        self._managed_path(md5_cache_for_tier(tier))
         return {"bundle": bundle, "version": version, "resources": resources, "cdn": cdn, "base": base}
 
     def _install_resource_tier(
@@ -842,7 +835,7 @@ class WGameManager:
         bundle, version = prepared["bundle"], prepared["version"]
         resources = prepared["resources"]
         cfg = self._read_local_config()
-        cache_path = self._managed_path(f"wwm_md5_cache_resource_{tier}.json")
+        cache_path = self._managed_path(md5_cache_for_tier(tier))
         if cache is None:
             cache = MD5Cache(cache_path, self.game_folder)
         if tasks is None:
@@ -877,7 +870,7 @@ class WGameManager:
         self._record_resource_pack(tier, version)
         state = self._read_resource_state()
         state["active_tier"] = tier
-        self._write_local_json("wwm_resource_state.json", state)
+        self._write_local_json(STATE, state)
         logger.info(f"{tier.upper()} 档位已验证并设为工具当前档位。游戏仍需以 -krqlv={tier} 启动。")
 
     def _cleanup_tier_stale_files(self, tier: str, resources: List[dict], cache: MD5Cache) -> None:
@@ -905,19 +898,19 @@ class WGameManager:
             "state": "",
             "resourcePacks": packs,
         }
-        self._write_local_json(f"launcherDownloadConfig/{tier}.json", {"packName": tier, "version": version})
-        self._write_local_json("launcherDownloadConfig.json", cfg)
+        self._write_local_json(tier_marker(tier), {"packName": tier, "version": version})
+        self._write_local_json(LAUNCHER_CONFIG, cfg)
 
     def _unregister_installed_tier(self, tier: str, cfg: Dict[str, Any]) -> None:
         """使残缺档位不再保留有效安装标记，不影响其它档位和基础版本。"""
-        marker = self._managed_path(f"launcherDownloadConfig/{tier}.json")
+        marker = self._managed_path(tier_marker(tier))
         try:
             marker.unlink(missing_ok=True)
         except OSError as e:
             raise ConfigError(f"移除档位版本标记失败: {e}") from e
         if tier.upper() in cfg.get("bundles", {}):
             del cfg["bundles"][tier.upper()]
-            self._write_local_json("launcherDownloadConfig.json", cfg)
+            self._write_local_json(LAUNCHER_CONFIG, cfg)
 
     def resource_tier_status(self) -> List[dict]:
         """只读取本地登记与目录，不联网，也不把目录存在等同于完整安装。"""
@@ -926,7 +919,7 @@ class WGameManager:
         states = []
         for tier in self.RESOURCE_TIERS:
             record = cfg.get("bundles", {}).get(tier.upper(), {})
-            marker = self._managed_path(f"launcherDownloadConfig/{tier}.json")
+            marker = self._managed_path(tier_marker(tier))
             directory = self._managed_path(f"Client/Content/{tier.upper()}")
             try:
                 data = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
@@ -959,11 +952,11 @@ class WGameManager:
         selection["incomplete"] = [p for p in selection.get("incomplete", []) if p != tier]
         if selection["active_tier"] == tier:
             selection["active_tier"] = None
-        self._write_local_json("wwm_resource_state.json", selection)
+        self._write_local_json(STATE, selection)
         cfg = self._read_local_config()
         directory = self._managed_path(f"Client/Content/{tier.upper()}")
-        cache = self._managed_path(f"wwm_md5_cache_resource_{tier}.json")
-        self._managed_path(f"launcherDownloadConfig/{tier}.json")
+        cache = self._managed_path(md5_cache_for_tier(tier))
+        self._managed_path(tier_marker(tier))
         # 先撤销完整安装标记，即使删除中途失败也不谎报完整。
         self._unregister_installed_tier(tier, cfg)
         try:
@@ -1105,7 +1098,7 @@ class WGameManager:
 
     def _detect_current_server(self) -> str:
         """从本地配置读取当前已安装服；读不到则回退 self.server_type。"""
-        cfg_file = self.game_folder / "launcherDownloadConfig.json"
+        cfg_file = self.game_folder / LAUNCHER_CONFIG
         if cfg_file.exists():
             try:
                 d = json.loads(cfg_file.read_text(encoding="utf-8"))
@@ -1341,37 +1334,11 @@ class WGameManager:
             # 只更新基础版本字段，保留档位登记和用户自定义字段。
             cfg = self._read_local_config()
             cfg.update({"version": v, "appId": self.config["appId"], "group": "default"})
-            self._write_local_json("launcherDownloadConfig.json", cfg)
+            self._write_local_json(LAUNCHER_CONFIG, cfg)
             self._record_resource_pack("common", v)
             if (tier or self._read_resource_state()["active_tier"]) == "hd":
                 self._record_resource_pack("hd", v)
             logger.info(f"本地配置已更新: {self.server_type} ({v})")
-
-    def apply_incremental_update(self, dry_run: bool = False, force_space: bool = False) -> bool:
-        """旧接口保留，调用新的统一管理器"""
-        if dry_run:
-            # 只做本地检查，不联网下载：原生 krpatch 优先，否则看 wine + hpatchz。
-            is_ok, error_msg = check_patch_applier(self.game_folder / ".ww_manager_cache")
-            if not is_ok:
-                logger.warning(f"增量更新环境检查失败: {error_msg}")
-                return False
-            logger.info("增量更新环境检查通过")
-            return True
-
-        manager = IncrementalManager(
-            self.game_folder,
-            self.server_type,
-            self.launcher_info,
-            self.cdn_node,
-            force_space=force_space,
-            space_check=self._check_download_space,
-        )
-
-        try:
-            return manager.apply_incremental()
-        except IncrementalError as e:
-            logger.error(f"增量更新失败: {e}")
-            return False
 
     def download_incremental(self, config_url: Optional[str] = None, force_space: bool = False) -> bool:
         """统一下载 common + 当前档位；渠道未开放的分包不会降级到 HD。"""

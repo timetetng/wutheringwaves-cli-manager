@@ -21,7 +21,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from queue import Empty, Queue
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
@@ -54,6 +54,10 @@ from ww_manager.download import (
     download_cancelled,
     download_single_file,
 )
+from ww_manager.errors import IncrementalError
+from ww_manager.layout import CACHE_DIR, INCREMENTAL_DIR, INDEX_FILE, LAUNCHER_CONFIG, PACKS_SUBDIR, VERSION_INFO
+from ww_manager.layout import is_diff_resource as _is_diff_resource
+from ww_manager.layout import resource_rel_path as _resource_rel_path
 from ww_manager.verify import check_files, file_matches, file_md5
 
 logger = logging.getLogger("WW_Manager")
@@ -114,12 +118,6 @@ class ApplyCountColumn(ProgressColumn):
         if task.total is None:
             return Text("")
         return Text(f"({int(task.completed)}/{int(task.total)})")
-
-
-class IncrementalError(Exception):
-    """增量更新相关错误"""
-
-    pass
 
 
 def check_wine_available() -> bool:
@@ -310,20 +308,6 @@ def _repair_chunked(path: Path, url: Optional[str], item: Dict[str, Any], md5: O
     if not chunks or not url or not path.is_file():
         return False
     return _repair_file(url, path, chunks, md5, cancelled=download_cancelled)
-
-
-def _is_diff_resource(dest: str) -> bool:
-    """判断资源路径是否是增量文件"""
-    return dest.lower().endswith((".krdiff", ".krpdiff"))
-
-
-def _resource_rel_path(dest: str) -> Path:
-    """将资源 dest 转为相对路径，避免意外的绝对路径拼接"""
-    normalized = dest.replace("\\", "/").lstrip("/")
-    rel_path = PurePosixPath(normalized)
-    if not normalized or ".." in rel_path.parts or (rel_path.parts and rel_path.parts[0].endswith(":")):
-        raise IncrementalError(f"非法资源路径: {dest}")
-    return Path(*rel_path.parts)
 
 
 def _backup_path(path: Path) -> Path:
@@ -523,13 +507,13 @@ class IncrementalManager:
         self.api_data = api_data
         self.force_space = force_space
         self._space_check = space_check
-        self.cache_dir = game_folder / ".ww_manager_cache"
-        self.download_dir = game_folder / ".incremental_download"
+        self.cache_dir = game_folder / CACHE_DIR
+        self.download_dir = game_folder / INCREMENTAL_DIR
         if pack_name is not None:
             if pack_name not in ("common", "hd", "sd", "uhd"):
                 raise IncrementalError(f"非法资源包名称: {pack_name}")
-            self.cache_dir = self.cache_dir / "packs" / pack_name
-            self.download_dir = self.download_dir / "packs" / pack_name
+            self.cache_dir = self.cache_dir / PACKS_SUBDIR / pack_name
+            self.download_dir = self.download_dir / PACKS_SUBDIR / pack_name
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
         self.hpatchz_path: Optional[Path] = None
@@ -654,7 +638,7 @@ class IncrementalManager:
 
     def get_current_version(self) -> Optional[str]:
         """获取当前版本"""
-        cfg_file = self.game_folder / "launcherDownloadConfig.json"
+        cfg_file = self.game_folder / LAUNCHER_CONFIG
         if cfg_file.exists():
             try:
                 data = json.loads(cfg_file.read_text())
@@ -719,7 +703,7 @@ class IncrementalManager:
         base = self.default_config.get("baseUrl")
         if base:
             return base.rstrip("/")
-        for path in (self.download_dir / "indexFile.json", self.cache_dir / "indexFile.json"):
+        for path in (self.download_dir / INDEX_FILE, self.cache_dir / INDEX_FILE):
             if not path.exists():
                 continue
             try:
@@ -872,8 +856,8 @@ class IncrementalManager:
             "server": self.server_type,
         }
         try:
-            (download_dir / "indexFile.json").write_text(json.dumps(index_data, indent=2), encoding="utf-8")
-            (download_dir / "version_info.json").write_text(json.dumps(version_info, indent=4), encoding="utf-8")
+            (download_dir / INDEX_FILE).write_text(json.dumps(index_data, indent=2), encoding="utf-8")
+            (download_dir / VERSION_INFO).write_text(json.dumps(version_info, indent=4), encoding="utf-8")
         except OSError as e:
             logger.error(f"无法保存增量下载记录: {e}")
             return None
@@ -1240,7 +1224,7 @@ class IncrementalManager:
         tag = f"[{label}] " if label else ""
         logger.info(f"{tag}正在准备应用增量更新...")
         download_dir = self.download_dir
-        version_file = download_dir / "version_info.json"
+        version_file = download_dir / VERSION_INFO
 
         if not download_dir.exists() or not version_file.exists():
             logger.error(f"{tag}未找到增量更新包，请先执行 'ww incremental' 下载")
@@ -1257,7 +1241,7 @@ class IncrementalManager:
             return None
 
         logger.info(f"{tag}开始应用增量更新: {version_info.get('from_version')} -> {version_info.get('to_version')}")
-        index_file = download_dir / "indexFile.json"
+        index_file = download_dir / INDEX_FILE
         if not index_file.exists():
             logger.error(f"{tag}无法找到 indexFile.json")
             return None
@@ -1367,7 +1351,7 @@ class IncrementalManager:
         """迁移已校验的输出、删除废弃补丁、登记版本并清理下载目录。"""
         tag = f"[{label}] " if label else ""
         download_dir = self.download_dir
-        index_file = download_dir / "indexFile.json"
+        index_file = download_dir / INDEX_FILE
 
         if not self._apply_staged_patch_files(download_dir, progress=progress, stats=stats, label=label):
             logger.warning(f"{tag}增量输出迁移失败，请运行 'ww sync' 修复。")
@@ -1382,7 +1366,7 @@ class IncrementalManager:
             self._apply_delete_files(delete_files)
 
         logger.debug(f"{tag}正在保存索引并清理临时目录...")
-        saved_index = self.cache_dir / "indexFile.json"
+        saved_index = self.cache_dir / INDEX_FILE
         if index_file.exists():
             shutil.copy2(index_file, saved_index)
             logger.debug(f"{tag}已保存索引到缓存")
@@ -2065,7 +2049,7 @@ class IncrementalManager:
 
     def _get_cached_target_version(self, download_dir: Path) -> Optional[str]:
         """从增量下载元信息或 API 配置获取目标版本"""
-        version_file = download_dir / "version_info.json"
+        version_file = download_dir / VERSION_INFO
         if version_file.exists():
             try:
                 target_version = json.loads(version_file.read_text()).get("to_version")
@@ -2078,8 +2062,8 @@ class IncrementalManager:
     def verify_new_version(self) -> bool:
         """校验新版本文件状态，用于增量更新后的检查"""
         download_dir = self.download_dir
-        index_file = download_dir / "indexFile.json"
-        cache_index_file = self.cache_dir / "indexFile.json"
+        index_file = download_dir / INDEX_FILE
+        cache_index_file = self.cache_dir / INDEX_FILE
 
         if not index_file.exists() and not cache_index_file.exists():
             logger.error("未找到增量更新的 indexFile.json，请先执行 'ww incremental' 下载")
@@ -2285,8 +2269,8 @@ class IncrementalManager:
     def _find_resource_base(self) -> Optional[str]:
         """从 indexFile.json 或 API 配置获取资源路径前缀"""
         download_dir = self.download_dir
-        index_file = download_dir / "indexFile.json"
-        cache_index_file = self.cache_dir / "indexFile.json"
+        index_file = download_dir / INDEX_FILE
+        cache_index_file = self.cache_dir / INDEX_FILE
 
         if index_file.exists() or cache_index_file.exists():
             if not index_file.exists():
@@ -2373,7 +2357,7 @@ class IncrementalManager:
             logger.warning("无法获取新版本号")
             return
 
-        cfg_path = self.game_folder / "launcherDownloadConfig.json"
+        cfg_path = self.game_folder / LAUNCHER_CONFIG
         if cfg_path.exists():
             try:
                 data = json.loads(cfg_path.read_text())

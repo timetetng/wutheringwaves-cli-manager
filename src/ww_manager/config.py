@@ -24,14 +24,8 @@ def get_config_dir() -> Path:
 CONFIG_DIR = get_config_dir()
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
-# 服务器差异文件缓存：用于官服(cn)与 b服(bilibili)之间秒级切换
-# 存放另一服版本的差异文件，避免每次切换都从 CDN 全量重下。
-# 缓存放于游戏目录下的子目录，集中管理（路径由 core 在游戏目录下解析）。
-SERVER_DIFF_CACHE_DIR_NAME = "wwm_server_diff_cache"
-SERVER_DIFF_CACHE_MANIFEST = "manifest.json"
-SERVER_DIFF_CACHE_VERSION = 1  # 缓存格式版本，结构变更时递增以触发重建
-
-# 参与差异缓存的服务器（国际服差距过大、文件集几乎全异，不适用）
+# 服务器差异文件缓存：官服(cn)与 B 服(bilibili)切换时复用另一服的文件。
+# 目录与清单文件名在 layout；国际服文件集几乎全异，不参与差异缓存。
 DIFF_CACHE_SERVERS = ("cn", "bilibili")
 
 

@@ -9,11 +9,11 @@ from typing import Any, Dict, Optional
 from .chunk_repair import repair_file as _repair_file
 from .core import ConfigError, NetworkError, WGameManager, WWError
 from .download import download_cancelled
+from .errors import IncrementalError
 from .incremental import (
     APPLY_MAX_WORKERS,
     ApplyStats,
     DownloadBatch,
-    IncrementalError,
     IncrementalManager,
     _GroupActivityTracker,
     _is_diff_resource,
@@ -21,11 +21,21 @@ from .incremental import (
     create_apply_progress,
     report_apply,
 )
+from .layout import (
+    CACHE_DIR,
+    INCREMENTAL_DIR,
+    INDEX_FILE,
+    LAUNCHER_CONFIG,
+    PACK_HISTORY,
+    PACK_PLAN,
+    PACKS_SUBDIR,
+    VERSION_INFO,
+)
 from .verify import check_files
 
 logger = logging.getLogger("WW_Manager")
-PLAN = ".incremental_download/packs/plan.json"
-HISTORY = ".ww_manager_cache/packs/plan.json"
+PLAN = PACK_PLAN
+HISTORY = PACK_HISTORY
 
 
 def _digest(data: Dict) -> str:
@@ -40,12 +50,12 @@ class PackIncrementalManager(IncrementalManager):
         self.pack_name = name
         self.entry = entry
         self.plan = plan
-        owner._managed_path(f".ww_manager_cache/packs/{name}")
-        owner._managed_path(f".incremental_download/packs/{name}")
+        owner._managed_path(f"{CACHE_DIR}/{PACKS_SUBDIR}/{name}")
+        owner._managed_path(f"{INCREMENTAL_DIR}/{PACKS_SUBDIR}/{name}")
         # 原引擎直接写入这两份元数据，先拒绝预置软链接，避免覆盖目录外文件。
-        for metadata in ("indexFile.json", "version_info.json"):
-            owner._managed_path(f".incremental_download/packs/{name}/{metadata}")
-        owner._managed_path(f".ww_manager_cache/packs/{name}/indexFile.json")
+        for metadata in (INDEX_FILE, VERSION_INFO):
+            owner._managed_path(f"{INCREMENTAL_DIR}/{PACKS_SUBDIR}/{name}/{metadata}")
+        owner._managed_path(f"{CACHE_DIR}/{PACKS_SUBDIR}/{name}/{INDEX_FILE}")
         super().__init__(
             owner.game_folder,
             owner.server_type,
@@ -524,7 +534,7 @@ class ResourceUpdater:
                     "group": "default",
                 }
             )
-            self.owner._write_local_json("launcherDownloadConfig.json", cfg)
+            self.owner._write_local_json(LAUNCHER_CONFIG, cfg)
             self.owner._write_local_json(HISTORY, plan)
             self.owner._managed_path(PLAN).unlink()
             report_apply(stats)

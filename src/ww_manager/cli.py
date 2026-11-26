@@ -20,7 +20,7 @@ from rich.table import Table
 from typing_extensions import Annotated
 
 from ww_manager.config import APPID_TO_SERVER, load_app_config, save_app_config
-from ww_manager.core import WGameManager, WWError, decrypt_client_log, is_log_encrypted
+from ww_manager.core import WGameManager, WWError, decrypt_client_log, detect_server, is_log_encrypted
 from ww_manager.menu import MenuOption, MenuShortcut, build_selection_menu
 
 __version__ = metadata.version("ww-manager")
@@ -297,14 +297,7 @@ def sync(
     按当前默认档位校验公共资源与画质包，修复缺失或损坏的文件。
     """
     path = get_game_path(ctx)
-    cfg_file = path / "launcherDownloadConfig.json"
-    server = "cn"
-    if cfg_file.exists():
-        try:
-            d = json.loads(cfg_file.read_text(encoding="utf-8"))
-            server = APPID_TO_SERVER.get(d.get("appId"), "cn")
-        except Exception:
-            pass
+    server = detect_server(path)
     try:
         mgr = WGameManager(path, server)
         _configure_untested(allow_untested)
@@ -335,11 +328,8 @@ def _run_menu(application: Application[Optional[MenuOption]]) -> Optional[MenuOp
 
 
 def _local_server(path: Path) -> Optional[str]:
-    try:
-        data = json.loads((path / "launcherDownloadConfig.json").read_text(encoding="utf-8"))
-        return APPID_TO_SERVER.get(str(data.get("appId", ""))) if isinstance(data, dict) else None
-    except (OSError, ValueError):
-        return None
+    """当前安装属于哪个渠道；未知时返回 None，让菜单不预选任何一项。"""
+    return detect_server(path, None)
 
 
 def _select_server(path: Path, *, title: str) -> Optional[ServerType]:
@@ -495,14 +485,7 @@ def resource(
     --remove 或菜单删除均需确认，会删除档位目录内全部文件、缓存与安装记录。
     """
     path = get_game_path(ctx)
-    cfg_file = path / "launcherDownloadConfig.json"
-    server = "cn"
-    if cfg_file.exists():
-        try:
-            d = json.loads(cfg_file.read_text(encoding="utf-8"))
-            server = APPID_TO_SERVER.get(d.get("appId"), "cn")
-        except Exception:
-            pass
+    server = detect_server(path)
     try:
         mgr = WGameManager(path, server)
         _configure_untested(allow_untested)
@@ -586,14 +569,7 @@ def _run_incremental(
     通过预设通道/新版本通道下载增量包，并在维护后应用合并补丁。
     """
     path = get_game_path(ctx)
-    cfg_file = path / "launcherDownloadConfig.json"
-    server = "cn"
-    if cfg_file.exists():
-        try:
-            d = json.loads(cfg_file.read_text(encoding="utf-8"))
-            server = APPID_TO_SERVER.get(d.get("appId"), "cn")
-        except Exception:
-            pass
+    server = detect_server(path)
 
     try:
         mgr = WGameManager(path, server)

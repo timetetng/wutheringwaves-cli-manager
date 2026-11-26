@@ -28,6 +28,7 @@ from rich.progress import (
 from rich.progress_bar import ProgressBar
 
 from ww_manager import verify
+from ww_manager.errors import DownloadSpaceError, NetworkError
 
 logger = logging.getLogger("WW_Manager")
 
@@ -124,16 +125,6 @@ RAINBOW_COLORS = [
     "hot_pink",
     "deep_pink2",
 ]
-
-
-class NetworkError(Exception):
-    """网络相关错误"""
-
-    pass
-
-
-class DownloadSpaceError(Exception):
-    """下载前已确认目标文件系统空间不足。"""
 
 
 def available_disk_space(target: Path) -> Optional[int]:

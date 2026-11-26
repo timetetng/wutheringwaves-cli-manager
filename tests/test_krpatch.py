@@ -119,7 +119,7 @@ class KrpatchApplyTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.game = self.root / "game"
-        self.download_dir = self.game / ".incremental_download"
+        self.download_dir = self.game / ".ww_manager/download"
         self.manager = IncrementalManager(self.game, "cn", {}, "http://127.0.0.1:1/")
         self.manager.applier = "krpatch"
 

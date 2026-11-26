@@ -71,7 +71,7 @@ usage() {
 
 安装根目录为 ~/.local/share/ww-linux（可用 WW_LINUX_HOME 覆盖），
 启动器安装到 ~/.local/bin/run_ww，桌面入口为 ww.desktop。
-画质档位读取游戏目录里的 wwm_resource_state.json。
+画质档位读取游戏目录里的 .ww_manager/state.json（旧版为根目录的 wwm_resource_state.json）。
 DWProton 默认跟随 dawn.wine 的最新正式发布，重跑脚本即自动升级；
 升级后若留下了旧版本目录/归档，安装结束时列出体积并询问是否删除（默认保留）。
 固定版本用 --proton 或 WW_DWPROTON_VERSION，换镜像用 WW_DWPROTON_URL，
@@ -397,8 +397,10 @@ PY
 }
 
 # 读取资源档位，供启动器拼 -krqlv 参数。
+# 新布局是 $GAME_DIR/.ww_manager/state.json；旧版根目录文件作为兼容回退。
 read_tier() {
-    local state="$GAME_DIR/wwm_resource_state.json"
+    local state="$GAME_DIR/.ww_manager/state.json"
+    [[ -f "$state" ]] || state="$GAME_DIR/wwm_resource_state.json"
     [[ -f "$state" ]] || return 0
     python3 - "$state" <<'PY' 2>/dev/null || true
 import json, sys
@@ -1040,7 +1042,7 @@ if [[ "\${1:-}" == --help ]]; then
     printf '%s\n' '用法：run_ww [游戏参数...]' \\
         '      run_ww --check   只检查路径与档位，不启动' \\
         '环境变量：DWPROTON、WW_GAME_DIR、WW_WINEPREFIX、WW_TIER（sd/hd/uhd）' \\
-        '画质档位默认读取游戏目录的 wwm_resource_state.json。' \\
+        '画质档位默认读取游戏目录的 .ww_manager/state.json。' \\
         '可选开关：WW_GAMEMODE 默认开；WW_RES_X/WW_RES_Y、WW_FULLSCREEN、WW_MANGOHUD、WW_GAMESCOPE 默认关' \\
         '日志：\$STATE/logs/game.log'
     exit 0
@@ -1054,7 +1056,10 @@ fi
 
 TIER="\${WW_TIER:-}"
 if [[ -z "\$TIER" ]]; then
-    TIER="\$(python3 - "\$GAME/wwm_resource_state.json" <<'PY'
+    # 新布局在 .ww_manager/state.json；旧版根目录文件作为兼容回退。
+    STATE_FILE="\$GAME/.ww_manager/state.json"
+    [[ -f "\$STATE_FILE" ]] || STATE_FILE="\$GAME/wwm_resource_state.json"
+    TIER="\$(python3 - "\$STATE_FILE" <<'PY'
 import json, sys
 try:
     data = json.load(open(sys.argv[1], encoding='utf-8'))
