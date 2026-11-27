@@ -212,7 +212,7 @@ def _apply_single_group(self, group, download_dir,
 
 ```
 ww_manager/
-├── cli.py              # 只做 typer 装配：9 个命令各 3~10 行，转手交给 commands/
+├── cli.py              # 只做 typer 装配：9 个命令各 3~10 行，转手交给 commands/（512 行）
 ├── commands/           # ── 用例：一问「有哪些用例」就看这里 ──
 │   ├── update.py       #   ww update        自身更新（PyPI）
 │   ├── status.py       #   ww status        现状汇报
@@ -221,6 +221,7 @@ ww_manager/
 │   ├── resource.py     #   ww resource      档位交互菜单/卸载
 │   ├── checkout.py     #   ww checkout      服务器切换
 │   ├── incremental.py  #   ww incremental / predownload  增量预下载与应用
+│   ├── interactive.py  #   菜单的连接件：终端能否交互、失灵时降级走直连（不是用例）
 │   └── log.py          #   ww log           客户端日志
 ├── game/               # ── 规则：一问「规则在哪」就看这里（零 IO，除了读本地文件）──
 │   ├── install.py      #   安装目录 / 启动器配置 / 客户端日志 / 服务器探测
@@ -310,6 +311,8 @@ ww_manager/
 | 3e | `incremental/` 拆包：先显式化 ApplyRun，再分 protocol / appliers / engine / scheduler / run | 已完成（306 用例绿） |
 | 4 | CI：mypy、ruff `B/SIM/RUF`、coverage 报告 | 已完成（313 用例绿） |
 | 5 | 依赖规则守卫：五层 + 装配点的 ast 静态检查（`tests/test_layers.py`） | 已完成 |
+| 6 | `cli.py` 收尾：9 个命令体下沉到 `commands/`，菜单连接件独立成 `commands/interactive.py` | 已完成（485 用例绿） |
+| 7 | 补 coverage 短板：命令层与 base 工具的单元测试 | 已完成（504 用例绿，77% → 84.4%） |
 
 ### 阶段 1 记录
 
@@ -546,6 +549,49 @@ ww_manager/
   `base` / `ui` / `game` / `incremental` / `commands` 五条规则 + 顶层 `config.py` 不得依赖内部模块
   + 「除 `core.py`/`cli.py` 外谁都不许 import 装配点」。同时新增 `GuardItselfTest` 5 例，
   用临时目录验证守卫真的能抓住绝对/相对/`TYPE_CHECKING` 三种写法——假绿比没有守卫更糟。
+
+### 阶段 6 记录（拆 cli.py）
+
+- `cli.py` 686 → 512 行，九个命令体全部下沉：`update` / `status` / `log` 各成一个文件，
+  `predownload` 与 `incremental` 共用 `_run_incremental`。剩下的 512 行里大头是 typer 选项声明，
+  不是逻辑。
+- 新增 `commands/interactive.py`（154 行）：菜单的连接件（`interactive_terminal`、
+  `require_interactive`、`select_server`、`select_tier`、`run_resource_menu`、
+  `confirm_resource_removal`、`local_server`、`TIER_NAMES`）。它不是用例，而是
+  「终端能不能交互、失灵时降级走直连」的判断；放进 `cli.py` 就会把 `cli` 变成第二个 `ui`。
+- **装配点故意留在 `cli.py`**：`WGameManager`、`load_app_config`、`get_game_path`、
+  `setup_logging`、`_auto_install_completion` 是测试注入的接缝（`patch("ww_manager.cli.*")`
+  共 21 处），搬进 commands 只会让既有测试静静失效。归属规则：**构造依赖**留在装配点，
+  **判断与流程**下沉。
+- `ww update` 的仓库判定从「看目录像不像」改成认 `git -C <path> remote get-url origin`
+  输出里的 `wutheringwaves-cli-manager`：用户同时开着别的 git 仓库时，按目录名猜会拉错仓。
+- `ww log` 拆成 `client_log_path()` 与 `gacha_url(log_file)` 两半：「日志不存在」由 CLI 判断，
+  好给不同提示；读不出链接（未在游戏里打开抽卡记录）仍返回 `None`。
+- `ww status` 的非交互分支需要一张档位表，`render_tier_table()` 因此放在 `commands/status.py`
+  而不是 `cli.py`——它输出的是「本地安装记录」这个业务结论。
+- 回归：`status` 曾把配置里被手改成数字的 `latest_available_version` 当真，输出
+  `2.3.1 → 123（可更新）`；改为 `isinstance(latest, str)` 才比较。
+- 测试 patch 目标跟着搬：`ww_manager.cli._interactive_terminal` →
+  `ww_manager.commands.interactive.interactive_terminal`、`build_selection_menu` 同理、
+  `_local_server` → `local_server`（改名去下划线，因为跨模块使用）。
+
+### 阶段 7 记录（补 coverage 短板）
+
+- 77.0% → **84.4%**，313 → 504 用例。按「脱离外部资源也能判断」的原则挑测试对象：
+  `tests/test_workspace.py`（越界/软链/原子写）、`tests/test_incremental_engine_units.py`
+  （版本判定、补丁条目匹配、URL 拼接、超时公式、补丁器选择、替换回滚）、
+  `tests/test_client_logs.py` 与 `tests/test_command_log.py`（日志解密）、
+  `tests/test_checkout_command.py`（差异缓存与全量同步的派发）、
+  `tests/test_cli_startup.py`（PyPI 探测与补全自装）、`tests/test_config_and_diff.py`
+  （`parse_major_minor`、两服清单三分区）、`tests/test_chunk_repair.py` 追加清单校验路径。
+- **剩下的低覆盖是有意为之**：`incremental/appliers.py` 60%、`incremental/engine.py` 71%，
+  缺口全在 krpatch/wine 子进程与真实补丁流水线（要几十 MB 补丁与真实下载，用户明确不跑）。
+- **patch 目标又一次撞到直连导入**：`engine.py` 写的是
+  `from ww_manager.incremental.appliers import get_krpatch_path`，所以
+  `patch("ww_manager.incremental.appliers.get_krpatch_path")` 静默失效；必须 patch
+  `ww_manager.incremental.engine.get_krpatch_path`。这与 3e 那条「重导出救不了 patch 目标」
+  是同一件事的另一种写法：`from x import f` 把名字绑在**使用方**模块里。
+- 顺手把 `parse_major_minor(version: Optional[str])` 的注解改准：实现本来就接受 `None`/空串。
 
 ## 不考虑的方向
 
