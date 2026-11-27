@@ -199,6 +199,24 @@ class KrpatchApplyTests(unittest.TestCase):
         self.assertEqual(status, "success")
         self.assertEqual(self.fallbacks, [DST])
 
+    def test_missing_patch_package_fails_the_group(self):
+        # 下载阶段明明记了这组，krpdiff 却不在：不能当成功，也不能白跑一次补丁器
+        for stale in self.download_dir.rglob("*.krpdiff"):
+            stale.unlink()
+        messages: list[str] = []
+        _, status = self.manager._apply_single_group(
+            self.group, self.download_dir, messages.append, messages.append, messages.append
+        )
+        self.assertEqual(status, "failed")
+        self.assertTrue(any("增量包不存在" in m for m in messages), messages)
+
+    def test_fallback_download_failure_makes_the_group_partial(self):
+        os.environ["FAKE_KRPATCH_MODE"] = "missing"
+        # setUp 已把这个方法打成了桩，再 patch 只能换返回值，不能重新 autospec
+        with patch.object(IncrementalManager, "_download_full_file_to_stage", autospec=False, return_value=False):
+            _, status = self.apply()
+        self.assertEqual(status, "partial_failed")
+
     def test_group_failure_falls_back_whole_group(self):
         os.environ["FAKE_KRPATCH_MODE"] = "fail"
         _, status = self.apply()

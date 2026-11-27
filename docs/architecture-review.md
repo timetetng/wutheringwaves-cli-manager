@@ -312,7 +312,7 @@ ww_manager/
 | 4 | CI：mypy、ruff `B/SIM/RUF`、coverage 报告 | 已完成（313 用例绿） |
 | 5 | 依赖规则守卫：五层 + 装配点的 ast 静态检查（`tests/test_layers.py`） | 已完成 |
 | 6 | `cli.py` 收尾：9 个命令体下沉到 `commands/`，菜单连接件独立成 `commands/interactive.py` | 已完成（485 用例绿） |
-| 7 | 补 coverage 短板：命令层与 base 工具的单元测试 | 已完成（504 用例绿，77% → 84.4%） |
+| 7 | 补 coverage 短板：命令层、base 工具与 apply 流水线的单元测试 | 已完成（573 用例绿，77% → 87.8%） |
 
 ### 阶段 1 记录
 
@@ -577,20 +577,33 @@ ww_manager/
 
 ### 阶段 7 记录（补 coverage 短板）
 
-- 77.0% → **84.4%**，313 → 504 用例。按「脱离外部资源也能判断」的原则挑测试对象：
+- 77.0% → **87.8%**，313 → 573 用例。按「脱离外部资源也能判断」的原则挑测试对象：
   `tests/test_workspace.py`（越界/软链/原子写）、`tests/test_incremental_engine_units.py`
   （版本判定、补丁条目匹配、URL 拼接、超时公式、补丁器选择、替换回滚）、
   `tests/test_client_logs.py` 与 `tests/test_command_log.py`（日志解密）、
   `tests/test_checkout_command.py`（差异缓存与全量同步的派发）、
   `tests/test_cli_startup.py`（PyPI 探测与补全自装）、`tests/test_config_and_diff.py`
   （`parse_major_minor`、两服清单三分区）、`tests/test_chunk_repair.py` 追加清单校验路径。
-- **剩下的低覆盖是有意为之**：`incremental/appliers.py` 60%、`incremental/engine.py` 71%，
-  缺口全在 krpatch/wine 子进程与真实补丁流水线（要几十 MB 补丁与真实下载，用户明确不跑）。
+- **apply 流水线不靠真实 krpdiff 也能测**：补丁器只是个遵守命令行约定的子进程，
+  用假的 krpatch 脚本（`tests/test_apply_pipeline.py`）就能把整条链跑完——
+  `prepare_apply` → krpatch 调用 → staging → 覆盖游戏文件 → 删除废弃补丁 →
+  登记版本 → 清下载目录，每一步都真的写文件。同一套用例继承到 hpatchz 分支（wine），
+  只把「跑子进程」换成桩。`_run_hpatchz` 单独测：wine/Windows 两种命令拼装、
+  超时、wine server 抢锁重试、其它退出码不重试。
+  `tests/test_verify_new_version.py` 接上 apply 的收尾（`ww sync --new`）：校验、
+  缺/坏文件的修复、修复失败不登记版本。engine 从 71% 到 **84.3%**。
+- **只剩两类不测**：`incremental/appliers.py` 里的 `get_krpatch_path` /
+  `get_hpatchz_path` /
+  `find_cached_krpatch`（要真实下载二进制，用户明确不跑）；`engine.py` 剩下的 15%
+  集中在 `plan_download` 与修复下载（下载侧，不是 apply）。
 - **patch 目标又一次撞到直连导入**：`engine.py` 写的是
   `from ww_manager.incremental.appliers import get_krpatch_path`，所以
   `patch("ww_manager.incremental.appliers.get_krpatch_path")` 静默失效；必须 patch
   `ww_manager.incremental.engine.get_krpatch_path`。这与 3e 那条「重导出救不了 patch 目标」
   是同一件事的另一种写法：`from x import f` 把名字绑在**使用方**模块里。
+- **同一个方法不能二次 `autospec`**：setUp 已把 `_download_full_file_to_stage` 打成桩，
+  用例里再 `patch.object(..., autospec=True)` 会报 `Cannot spec a Mock object`；
+  要换行为只能 `autospec=False` 或直接改 `return_value`。
 - 顺手把 `parse_major_minor(version: Optional[str])` 的注解改准：实现本来就接受 `None`/空串。
 
 ## 不考虑的方向
