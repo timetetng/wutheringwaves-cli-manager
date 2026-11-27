@@ -305,7 +305,7 @@ ww_manager/
 | 3a | `base/` 收拢外设地层（errors paths fs http download chunk_repair verify） | 已完成（287 用例绿） |
 | 3b | `ui/` 收拢展示层（menu / 进度条 / 统计文案） | 已完成（287 用例绿） |
 | 3c | `game/` 从 `core.py` 抽规则 | 已完成（287 用例绿） |
-| 3d | `commands/` 收用例：core.py 逐组拆出（checkout 已完成） | 进行中 |
+| 3d | `commands/` 收用例（checkout / resource / sync / incremental） | 已完成 |
 | 3e | `incremental/` 拆包（remote protocol appliers engine scheduler） | 待做 |
 | 4 | CI：mypy（窄范围）、ruff `B/SIM/RUF`、coverage 报告 | 待做 |
 | 5 | 依赖规则自动化：`import-linter` 或 10 行脚本卡住反向依赖 | 待做 |
@@ -424,6 +424,17 @@ ww_manager/
 - `core.py` 的 `WWError` 等异常改成显式 `__all__` 重导出：`cli.py` 与 4 个测试仍从
   `ww_manager.core` 取异常类型，搬走 sync 后 core 自己不再用 `WWError`，
   ruff 的 F401 会把它当无用导入删掉，进而打断这些导入。写进 `__all__` 才是稳定做法。
+- **3d 第四步 `commands/incremental.py`（77 行）+ `commands/resource_updates.py`**：
+  三个薄包装（`download_incremental` / `apply_incremental` / `verify_new_version`）搬出，
+  `core.py` 484 → 438 行；`resource_updates.py` 从顶层移进 `commands/`（562 → 589 行，
+  新增 27 行 `UpdaterDeps` 协议）。移动理由：它是用例而不是引擎，原本
+  `from .core import WGameManager` 造成「用例在导入期反向依赖编排器」，也让
+  `test_layers` 的 commands 规则立刻抓到违规（`禁止 import ww_manager.resource_updates`）。
+  现在 `ResourceUpdater.owner` 的契约写成 `UpdaterDeps` 协议（19 个成员），
+  `core.py` 不再出现在它的导入链里。
+- 顺带修复：2 处 `patch("ww_manager.core.IncrementalManager")` →
+  `patch("ww_manager.commands.incremental.IncrementalManager")`——老引擎的回退路径
+  已经搬到用例层，patch 原目标后只剩空名字。
 
 - **3c 完成（game/ 落地）**：`core.py` 从 1388 行降到 1137 行，抽出的规则模块：
   - `game/hashes.py` —— MD5Cache（按 mtime_ns/ctime_ns/size 判新鲜）

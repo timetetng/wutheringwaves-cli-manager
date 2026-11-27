@@ -34,6 +34,7 @@ from ww_manager.base.paths import (
     STATE,
 )
 from ww_manager.commands import checkout as checkout_cmd
+from ww_manager.commands import incremental as incremental_cmd
 from ww_manager.commands import resource as resource_cmd
 from ww_manager.commands import sync as sync_cmd
 from ww_manager.config import (
@@ -43,7 +44,6 @@ from ww_manager.config import (
 from ww_manager.game.hashes import MD5Cache
 from ww_manager.game.official import base_manifest, normalize_channel_index, tier_manifest
 from ww_manager.game.tiers import RESOURCE_TIERS, validate_tier
-from ww_manager.incremental import IncrementalManager
 from ww_manager.ui.progress import create_download_progress
 
 logger = logging.getLogger("WW_Manager")
@@ -427,58 +427,12 @@ class WGameManager:
 
     def download_incremental(self, config_url: Optional[str] = None, force_space: bool = False) -> bool:
         """统一下载 common + 当前档位；渠道未开放的分包不会降级到 HD。"""
-        from .resource_updates import ResourceUpdater
-
-        return ResourceUpdater(self).download(config_url, force_space=force_space)
+        return incremental_cmd.download_incremental(self, config_url, force_space=force_space)
 
     def apply_incremental(self, force_space: bool = False) -> bool:
         """应用已固定的分包更新计划；回退下载也检查空间。"""
-        from .resource_updates import ResourceUpdater
-
-        updater = ResourceUpdater(self)
-        if updater.has_pending_plan():
-            return updater.apply(force_space=force_space)
-        if self.current_resource_tier() != "hd":
-            raise ConfigError("未找到当前档位的分包更新计划，请先运行 ww incremental")
-        manager = IncrementalManager(
-            self.game_folder,
-            self.server_type,
-            self.launcher_info,
-            self.cdn_node,
-            force_space=force_space,
-            space_check=self._check_download_space,
-        )
-        try:
-            success = manager.apply_incremental()
-            if success:
-                version = manager.get_current_version()
-                if version:
-                    self._record_resource_pack("common", version)
-                    self._record_resource_pack("hd", version)
-            return success
-        except IncrementalError as e:
-            logger.error(f"增量更新应用失败: {e}")
-            return False
+        return incremental_cmd.apply_incremental(self, force_space=force_space)
 
     def verify_new_version(self, force_space: bool = False) -> bool:
         """校验并修复已应用更新的文件，不混用其它档位索引。"""
-        from .resource_updates import HISTORY, ResourceUpdater
-
-        updater = ResourceUpdater(self)
-        if updater.has_pending_plan() or self._managed_path(HISTORY).is_file():
-            return updater.verify(force_space=force_space)
-        if self.current_resource_tier() != "hd":
-            raise ConfigError("没有所选档位的分包更新记录，请使用 ww resource <tier> 全量校验")
-        manager = IncrementalManager(
-            self.game_folder,
-            self.server_type,
-            self.launcher_info,
-            self.cdn_node,
-            force_space=force_space,
-            space_check=self._check_download_space,
-        )
-        try:
-            return manager.verify_new_version()
-        except IncrementalError as e:
-            logger.error(f"校验失败: {e}")
-            return False
+        return incremental_cmd.verify_new_version(self, force_space=force_space)

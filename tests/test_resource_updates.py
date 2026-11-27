@@ -15,8 +15,8 @@ from unittest.mock import patch
 from typer.testing import CliRunner
 
 from ww_manager.cli import app
+from ww_manager.commands.resource_updates import HISTORY, PLAN, PackIncrementalManager, ResourceUpdater
 from ww_manager.core import ConfigError, DiskSpaceError, NetworkError, WGameManager, WWError
-from ww_manager.resource_updates import HISTORY, PLAN, PackIncrementalManager, ResourceUpdater
 
 OLD = b"old-release-data"
 NEW = b"new-release-resource-content"
@@ -232,7 +232,7 @@ class ResourceUpdateTests(unittest.TestCase):
         self.assertFalse((self.root / PLAN).exists())
 
     def test_without_launcher_incremental_routes_to_auto_config(self):
-        with patch("ww_manager.resource_updates.ResourceUpdater.download", return_value=True) as download:
+        with patch("ww_manager.commands.resource_updates.ResourceUpdater.download", return_value=True) as download:
             self.assertTrue(self.owner.download_incremental())
         download.assert_called_once_with(None, force_space=False)
 
@@ -240,8 +240,8 @@ class ResourceUpdateTests(unittest.TestCase):
         self.owner.server_type = "global"
         self.choose("hd")
         with (
-            patch("ww_manager.resource_updates.ResourceUpdater.download", return_value=True) as packs,
-            patch("ww_manager.core.IncrementalManager") as legacy,
+            patch("ww_manager.commands.resource_updates.ResourceUpdater.download", return_value=True) as packs,
+            patch("ww_manager.commands.incremental.IncrementalManager") as legacy,
         ):
             self.assertTrue(self.owner.download_incremental())
         packs.assert_called_once()
@@ -829,7 +829,7 @@ class ResourceUpdateTests(unittest.TestCase):
             path.write_bytes(diff)
             return True
 
-        with patch("ww_manager.resource_updates._repair_file", side_effect=fake_repair):
+        with patch("ww_manager.commands.resource_updates._repair_file", side_effect=fake_repair):
             engine.check_downloaded_files()
         self.assertEqual(calls, [2])
         self.assertEqual(staged.read_bytes(), diff)

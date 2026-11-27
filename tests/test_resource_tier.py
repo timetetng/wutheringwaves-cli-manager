@@ -20,10 +20,10 @@ from typer.testing import CliRunner
 
 from ww_manager.base.download import download_single_file
 from ww_manager.cli import app
+from ww_manager.commands.resource_updates import ResourceUpdater
 from ww_manager.config import RESOURCE_CONFIG_URLS, resource_config_urls
 from ww_manager.core import ConfigError, DiskSpaceError, NetworkError, WGameManager
 from ww_manager.game.hashes import MD5Cache
-from ww_manager.resource_updates import ResourceUpdater
 from ww_manager.ui.menu import MenuOption
 from ww_manager.ui.progress import create_download_progress
 
@@ -558,8 +558,8 @@ class ResourceTierTests(unittest.TestCase):
     def test_global_non_hd_incremental_uses_pack_updater(self):
         self.use_global_server()
         with (
-            patch("ww_manager.resource_updates.ResourceUpdater.download", return_value=True) as packs,
-            patch("ww_manager.core.IncrementalManager") as legacy,
+            patch("ww_manager.commands.resource_updates.ResourceUpdater.download", return_value=True) as packs,
+            patch("ww_manager.commands.incremental.IncrementalManager") as legacy,
         ):
             self.assertTrue(self.manager.download_incremental())
         packs.assert_called_once()

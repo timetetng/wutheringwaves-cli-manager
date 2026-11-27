@@ -4,12 +4,13 @@ import hashlib
 import json
 import logging
 import re
-from typing import Any, Dict, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Protocol
 
-from .base.chunk_repair import repair_file as _repair_file
-from .base.download import download_cancelled
-from .base.errors import IncrementalError
-from .base.paths import (
+from ww_manager.base.chunk_repair import repair_file as _repair_file
+from ww_manager.base.download import download_cancelled
+from ww_manager.base.errors import ConfigError, IncrementalError, NetworkError, WWError
+from ww_manager.base.paths import (
     CACHE_DIR,
     INCREMENTAL_DIR,
     INDEX_FILE,
@@ -19,9 +20,8 @@ from .base.paths import (
     PACKS_SUBDIR,
     VERSION_INFO,
 )
-from .base.verify import check_files
-from .core import ConfigError, NetworkError, WGameManager, WWError
-from .incremental import (
+from ww_manager.base.verify import check_files
+from ww_manager.incremental import (
     APPLY_MAX_WORKERS,
     ApplyStats,
     DownloadBatch,
@@ -29,8 +29,8 @@ from .incremental import (
     _is_diff_resource,
     _resource_rel_path,
 )
-from .ui.progress import GroupActivityTracker, create_apply_progress
-from .ui.report import report_apply
+from ww_manager.ui.progress import GroupActivityTracker, create_apply_progress
+from ww_manager.ui.report import report_apply
 
 logger = logging.getLogger("WW_Manager")
 PLAN = PACK_PLAN
@@ -41,10 +41,37 @@ def _digest(data: Dict) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
+class UpdaterDeps(Protocol):
+    """增量编排用的管理器能力，只列它真正碰的东西。
+
+    显式契约：改 WGameManager 的属性名而没同步这里，mypy 会报错。
+    有了它，resource_updates 不必在导入期反向依赖 core（也就没有循环导入）。
+    """
+
+    game_folder: Path
+    server_type: str
+    config: Dict[str, Any]
+    launcher_info: Any
+    cdn_node: str
+
+    def resource_pack_version(self, pack: str) -> Optional[str]: ...
+    def current_resource_tier(self) -> str: ...
+    def _managed_path(self, relative: str) -> Path: ...
+    def _write_local_json(self, relative: str, data: Dict[str, Any]) -> None: ...
+    def _read_local_config(self) -> Dict[str, Any]: ...
+    def _read_resource_state(self) -> Dict[str, Any]: ...
+    def _record_resource_pack(self, pack: str, version: str, incomplete: bool = False) -> None: ...
+    def _http_get_json(self, url: str) -> Optional[Any]: ...
+    def get_bundle_config(self, config_url: Optional[str] = None) -> Dict[str, Any]: ...
+    def _register_installed_tier(self, tier: str, version: str, bundle: Dict[str, Any]) -> None: ...
+    def _unregister_installed_tier(self, tier: str, cfg: Dict[str, Any]) -> None: ...
+    def _check_download_space(self, tasks: List[dict], force_space: bool = False) -> None: ...
+
+
 class PackIncrementalManager(IncrementalManager):
     """给现有引擎绑定独立包的版本、配置和缓存，禁止写主版本。"""
 
-    def __init__(self, owner: WGameManager, name: str, entry: Dict, plan: Dict, *, force_space: bool = False):
+    def __init__(self, owner: UpdaterDeps, name: str, entry: Dict, plan: Dict, *, force_space: bool = False):
         self.owner = owner
         self.pack_name = name
         self.entry = entry
@@ -230,7 +257,7 @@ class PackIncrementalManager(IncrementalManager):
 class ResourceUpdater:
     """固定 common + 所选档位的目标和索引；下载不动游戏，应用支持分包断点。"""
 
-    def __init__(self, owner: WGameManager):
+    def __init__(self, owner: UpdaterDeps):
         self.owner = owner
 
     def has_pending_plan(self) -> bool:
