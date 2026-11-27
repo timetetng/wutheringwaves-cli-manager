@@ -13,7 +13,7 @@ from typing import Optional
 DIFF_CACHE_SERVERS = ("cn", "bilibili")
 
 
-def parse_major_minor(version: str) -> Optional[tuple]:
+def parse_major_minor(version: Optional[str]) -> Optional[tuple]:
     """把版本号解析成 (major, minor)，如 "3.6.0" -> (3, 6)。
 
     用于判定是否发生"大版本更新"(如 3.4 -> 3.5)，此时差异文件集必然变化，
