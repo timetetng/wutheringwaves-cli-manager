@@ -1,0 +1,299 @@
+"""ww sync / ww download：把公共资源与画质档位一次对齐到官方清单。
+
+这是唯一会同时改动「公共资源 + 画质档位」两套记录的用例，所以顺序是硬要求：
+
+1. 先确定版本（公共包与画质包必须同为 index 版本，否则拒绝组合安装）；
+2. 只读校验，算出要下载的清单，不写任何记录；
+3. 一次性检查合计磁盘空间；
+4. 写文件前先把相关分包标成"更新未完成"，中途失败也不会谎报完整；
+5. 全部文件复核通过后，才登记版本、切换默认档位；
+6. 最后清理 manifest 里已经没有、但本工具曾下载过的旧文件（Issue #19）。
+
+函数第一个参数是 :class:`SyncDeps`；``core.WGameManager`` 保留同名的一行委托，
+所以 ``manager.sync_files(...)`` / ``manager.download_full(...)`` 这些既有调用不变。
+"""
+
+import logging
+import os
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Protocol
+from urllib.parse import quote, urljoin
+
+from rich.progress import BarColumn, Progress, TextColumn, TimeRemainingColumn
+
+from ww_manager.base.errors import ConfigError, IncrementalError, NetworkError, WWError
+from ww_manager.base.paths import STATE, md5_cache_for_tier
+from ww_manager.base.paths import resource_rel_path as _resource_rel_path
+from ww_manager.base.verify import check_files
+from ww_manager.game.hashes import MD5Cache
+from ww_manager.game.tiers import RESOURCE_TIERS
+
+logger = logging.getLogger("WW_Manager")
+
+
+class SyncDeps(Protocol):
+    """同步用例用到的管理器能力，只列它真正碰的东西。"""
+
+    game_folder: Path
+    server_type: str
+    md5_cache: MD5Cache
+    launcher_info: Any
+    game_index: Dict[str, Any]
+    cdn_node: str
+
+    def _managed_path(self, relative: str) -> Path: ...
+    def _validate_tier(self, tier: str) -> str: ...
+    def current_resource_tier(self) -> str: ...
+    def resource_pack_version(self, pack: str) -> Optional[str]: ...
+    def _read_local_config(self) -> Dict[str, Any]: ...
+    def _read_resource_state(self) -> Dict[str, Any]: ...
+    def _record_resource_pack(self, pack: str, version: str, incomplete: bool = False) -> None: ...
+    def _write_local_json(self, relative: str, data: Dict[str, Any]) -> None: ...
+    def _update_local_config(self, tier: Optional[str] = None) -> None: ...
+    def get_bundle_config(self, config_url: Optional[str] = None) -> Dict[str, Any]: ...
+    def _prepare_resource_tier(
+        self, tier: str, config_url: Optional[str] = None, *, bundle: Optional[dict] = None
+    ) -> dict: ...
+    def _base_manifest(self, resources: Any, tier: str) -> List[dict]: ...
+    def _resource_download_tasks(
+        self,
+        tier: str,
+        prepared: dict,
+        force_check_md5: bool = False,
+        *,
+        cache: Optional[MD5Cache] = None,
+        progress: Optional[Any] = None,
+    ) -> List[dict]: ...
+    def _install_resource_tier(
+        self,
+        tier: str,
+        prepared: dict,
+        force_check_md5: bool = False,
+        *,
+        force_space: bool = False,
+        cache: Optional[MD5Cache] = None,
+        tasks: Optional[List[dict]] = None,
+    ) -> None: ...
+    def _register_installed_tier(self, tier: str, version: str, bundle: Dict[str, Any]) -> None: ...
+    def _check_download_space(self, tasks: List[dict], force_space: bool = False) -> None: ...
+    def _batch_download(self, tasks: List[dict], cache: Optional[MD5Cache] = None) -> int: ...
+
+
+def download_full(deps: SyncDeps, tier: str = "hd", force_space: bool = False) -> None:
+    """按显式档位初始化，成功后记住选择供后续同步使用。"""
+    tier = deps._validate_tier(tier)
+    logger.info(f"准备下载 {deps.server_type} 服 {tier.upper()} 客户端到: {deps.game_folder}")
+    sync_files(deps, force_check_md5=False, tier=tier, force_space=force_space)
+
+    logger.info(f"{deps.server_type} 服完整客户端下载完毕！")
+
+
+def _hd_in_base_manifest(deps: SyncDeps) -> bool:
+    """3.8 起 HD 走独立 resourcePacks.hd，老 index 才并进全量清单。"""
+    return any(
+        tuple(p.lower() for p in Path(str(item.get("dest", ""))).parts[:3]) == ("client", "content", "hd")
+        for item in (deps.game_index.get("resource") or [])
+        if isinstance(item, dict)
+    )
+
+
+def _pack_versions_match(deps: SyncDeps, prepared: dict, version: str) -> None:
+    """公共包与画质包必须同为 index 版本，否则组合安装会装出自相矛盾的目录。"""
+    common = prepared["bundle"]["resourcePacks"].get("common", {})
+    if not isinstance(common, dict) or common.get("version") != version or prepared["version"] != version:
+        common_version = common.get("version") if isinstance(common, dict) else None
+        detail = f"基础包 {version} / 公共包 {common_version or '未知'} / 画质包 {prepared['version']}"
+        hint = (
+            "；国际服若长期如此，说明 index 冻结在旧版本，参见 docs/launcher-index.md 第 6 步"
+            if deps.server_type != "cn"
+            else ""
+        )
+        raise ConfigError(f"渠道基础包与画质包版本不一致（{detail}），暂不能组合安装{hint}")
+
+
+def sync_files(
+    deps: SyncDeps,
+    force_check_md5: bool = False,
+    tier: Optional[str] = None,
+    force_space: bool = False,
+) -> None:
+    tier = deps._validate_tier(tier) if tier is not None else deps.current_resource_tier()
+    # 确保获取的是当前版本的配置
+    default_info = deps.launcher_info["default"]
+    res_base = default_info.get("resourcesBasePath") or default_info.get("baseUrl")
+    if not res_base:
+        raise WWError("无法获取资源路径配置 (resourcesBasePath 和 baseUrl 均为空)")
+    hd_in_base = _hd_in_base_manifest(deps)
+    prepared = None
+    if not (tier == "hd" and hd_in_base):
+        bundle = deps.get_bundle_config()
+        packs = bundle.get("resourcePacks")
+        if isinstance(packs, dict) and tier in packs:
+            prepared = deps._prepare_resource_tier(tier, bundle=bundle)
+        else:
+            logger.warning(f"渠道未提供 {tier.upper()} 档位清单，本次只校验公共资源")
+    if prepared:
+        _pack_versions_match(deps, prepared, default_info["version"])
+    res_list = deps._base_manifest(deps.game_index["resource"], tier)
+    deps._read_local_config()
+    deps._read_resource_state()
+
+    tasks = []
+    tier_tasks: List[dict] = []
+    tier_cache: Optional[MD5Cache] = None
+
+    logger.info("正在校验文件 (可能需要几分钟)...")
+
+    with Progress(
+        TextColumn("[progress.description]{task.description}", justify="left"),
+        BarColumn(bar_width=40),
+        "[progress.percentage]{task.percentage:>3.1f}%",
+        TimeRemainingColumn(),
+        expand=True,
+        transient=True,  # 进度条完成后自动消失
+    ) as progress:
+        # 添加总校验任务
+        if force_check_md5:
+            for item in res_list:
+                deps.md5_cache.clear(deps._managed_path(item["dest"]))
+
+        def _base_path(item):
+            try:
+                return deps.game_folder / _resource_rel_path(item["dest"])
+            except IncrementalError as e:
+                raise ConfigError(f"非法基础资源路径: {item['dest']}") from e
+
+        status = check_files(
+            [(item["dest"], _base_path(item), int(item["size"]), item["md5"]) for item in res_list],
+            cache=deps.md5_cache,
+            progress=progress,
+            description="校验游戏文件",
+        )
+
+        for item in res_list:
+            if status.get(item["dest"]) == "ok":
+                continue
+            dest_path = _base_path(item)
+            expected_size = int(item["size"])
+            expected_md5 = item["md5"]
+            logger.debug(f"校验失败: {item['dest']}")
+            url = urljoin(deps.cdn_node, f"{res_base}/{item['dest']}")
+            download_info = {
+                "url": quote(url, safe=":/"),
+                "path": dest_path,
+                "size": expected_size,
+                "md5": expected_md5,
+            }
+            # 官方给了 100 MiB 分块 md5 时，已存在的文件可以只补坏块。
+            if item.get("chunkInfos") and dest_path.is_file():
+                download_info["chunkInfos"] = item["chunkInfos"]
+            tasks.append(download_info)
+
+        # 画质档位单独一条进度：首次校验要算几十 GB 的哈希，否则看起来像卡住。
+        if prepared:
+            tier_cache = MD5Cache(deps._managed_path(md5_cache_for_tier(tier)), deps.game_folder)
+            tier_tasks = deps._resource_download_tasks(
+                tier, prepared, force_check_md5, cache=tier_cache, progress=progress
+            )
+            tier_cache.save()
+
+    # 组合安装在写入基础资源前检查公共文件与所选档位的合计需求。
+    deps._check_download_space(tasks + tier_tasks, force_space)
+    if tasks:
+        for pack in ("common", "hd") if tier == "hd" else ("common",):
+            deps._record_resource_pack(
+                pack, deps.resource_pack_version(pack) or default_info["version"], incomplete=True
+            )
+        if deps._batch_download(tasks):
+            raise NetworkError("基础资源下载失败，未更新版本记录；请重跑下载命令或 ww sync")
+    else:
+        logger.info("所有文件校验通过，无需下载。")
+    # 下载器返回成功并不等于正式文件一定完整，登记前再次核对。
+    # 下载器落盘前算过的 MD5 已回填缓存，这里命中缓存只比大小，不再重算一遍。
+    status = check_files(
+        [(item["dest"], deps._managed_path(item["dest"]), int(item["size"]), item["md5"]) for item in res_list],
+        cache=deps.md5_cache,
+        description="复核下载文件",
+    )
+    bad = next((dest for dest, state in status.items() if state != "ok"), None)
+    if bad is not None:
+        deps.md5_cache.save()
+        raise NetworkError(f"基础资源校验失败: {bad}；请重跑下载命令或 ww sync")
+    deps.md5_cache.save()
+    if prepared:
+        try:
+            deps._install_resource_tier(
+                tier, prepared, force_check_md5, force_space=force_space, cache=tier_cache, tasks=tier_tasks
+            )
+        except NetworkError as e:
+            raise NetworkError(f"组合安装未完成，请重跑原 download/sync 命令续传: {e}") from e
+    if tier == "hd" and hd_in_base:
+        # 老结构：HD 已包含在渠道全量清单中，无需再拉取独立画质配置。
+        deps._register_installed_tier(
+            tier, default_info["version"], {"bundles": {"HD": {"resourcePacks": ["common", "hd"]}}}
+        )
+    deps._update_local_config(tier=tier)
+    state = deps._read_resource_state()
+    state["active_tier"] = tier
+    deps._write_local_json(STATE, state)
+
+    # Issue #19: 清理已从 manifest 移除的旧文件（如升级后残留的旧 pak）。
+    # UE 会挂载 Paks 目录下所有 .pak，过期文件会覆盖新文件导致启动失败。
+    cleanup_stale_files(deps, res_list)
+
+
+def cleanup_stale_files(deps: SyncDeps, res_list: List[dict]) -> None:
+    """删除本工具管理过、但已不在当前 manifest 中的旧文件（Issue #19）。
+
+    跳过 `Saved/` 和 `Client/Content/{SD,HD,UHD}`：档位包由档位清单管理，
+    公共清单不会列出。不在 md5 缓存中的文件一律保留。
+    """
+    # 1) 当前 manifest 声明的全部相对路径（POSIX 风格）
+    expected_dests = set()
+    top_dirs = set()
+    for item in res_list:
+        try:
+            rel = _resource_rel_path(item["dest"])
+        except IncrementalError:
+            continue
+        rel_str = rel.as_posix()
+        expected_dests.add(rel_str)
+        if rel.parent != Path("."):
+            top_dirs.add(rel.parts[0])  # 顶层目录名，如 Client / Engine
+
+    if not top_dirs:
+        return
+
+    removed = []
+    for top in sorted(top_dirs):
+        scan_root = deps.game_folder / top
+        if not scan_root.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(scan_root):
+            # 跳过隐藏目录、Saved/（存档与运行时资源）与画质档位目录。
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "Saved"]
+            relative = Path(dirpath).relative_to(deps.game_folder)
+            if tuple(p.lower() for p in relative.parts) == ("client", "content"):
+                dirnames[:] = [d for d in dirnames if d.lower() not in RESOURCE_TIERS]
+            for name in filenames:
+                if name.startswith(".") or name.endswith((".temp", ".bak", ".tmp")):
+                    continue
+                full = Path(dirpath) / name
+                rel_str = full.relative_to(deps.game_folder).as_posix()
+                if rel_str in expected_dests:
+                    continue
+                # 只清理本工具校验/下载过的文件。
+                if rel_str in deps.md5_cache.cache:
+                    removed.append((full, rel_str))
+
+    for full, rel_str in removed:
+        try:
+            full.unlink()
+            deps.md5_cache.clear(full)
+            logger.debug(f"已清理已从 manifest 移除的旧文件: {rel_str}")
+        except OSError as e:
+            logger.warning(f"清理旧文件失败 {rel_str}: {e}")
+    if removed:
+        logger.info(f"清理完成: 共删除 {len(removed)} 个已废弃文件")
+        # clear() 只改内存，不落盘会让下次清理再命中。
+        deps.md5_cache.save()

@@ -413,6 +413,17 @@ ww_manager/
   - `ww_manager.core.logger` 的 5 处 patch 无需改动：新模块用的是同名 logger
     `logging.getLogger("WW_Manager")`，`patch` 打的是 logger 对象的 `warning` 属性，
     拿到的是同一个单例。
+- **3d 第三步 `commands/sync.py`（299 行）**：同步序列整段搬出——`sync_files`、
+  `download_full`、`_cleanup_stale_files`（改名为本模块内的 `cleanup_stale_files`，
+  外部无调用点），并把两处内联判断抽成有名字的函数：`_hd_in_base_manifest`
+  （3.8 起 HD 走独立 resourcePacks，老 index 才并进全量清单）与 `_pack_versions_match`
+  （公共包/画质包/index 三者版本必须一致，否则拒绝组合安装）。
+  模块 docstring 把这套顺序写成 6 步，因为顺序本身就是正确性的一部分：
+  只读校验 → 合计空间检查 → 写文件前标"更新未完成" → 复核 → 登记版本 → 清理旧文件。
+  `core.py` 665 → 484 行，三个方法各留一行委托。
+- `core.py` 的 `WWError` 等异常改成显式 `__all__` 重导出：`cli.py` 与 4 个测试仍从
+  `ww_manager.core` 取异常类型，搬走 sync 后 core 自己不再用 `WWError`，
+  ruff 的 F401 会把它当无用导入删掉，进而打断这些导入。写进 `__all__` 才是稳定做法。
 
 - **3c 完成（game/ 落地）**：`core.py` 从 1388 行降到 1137 行，抽出的规则模块：
   - `game/hashes.py` —— MD5Cache（按 mtime_ns/ctime_ns/size 判新鲜）

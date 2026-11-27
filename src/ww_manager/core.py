@@ -1,16 +1,12 @@
 # core.py
 import json
 import logging
-import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote, urljoin
+from urllib.parse import urljoin
 
 from rich.progress import (
-    BarColumn,
     Progress,
-    TextColumn,
-    TimeRemainingColumn,
 )
 
 from ww_manager.base.download import (
@@ -21,7 +17,13 @@ from ww_manager.base.download import (
     format_bytes,
     space_shortage,
 )
-from ww_manager.base.errors import ConfigError, DiskSpaceError, IncrementalError, NetworkError, WWError
+from ww_manager.base.errors import (
+    ConfigError,
+    DiskSpaceError,
+    IncrementalError,
+    NetworkError,
+    WWError,
+)
 from ww_manager.base.fs import Workspace
 from ww_manager.base.http import request_json
 from ww_manager.base.paths import (
@@ -30,12 +32,10 @@ from ww_manager.base.paths import (
     SERVER_DIFF_CACHE_DIR,
     SERVER_DIFF_CACHE_MANIFEST,
     STATE,
-    md5_cache_for_tier,
 )
-from ww_manager.base.paths import resource_rel_path as _resource_rel_path
-from ww_manager.base.verify import check_files
 from ww_manager.commands import checkout as checkout_cmd
 from ww_manager.commands import resource as resource_cmd
+from ww_manager.commands import sync as sync_cmd
 from ww_manager.config import (
     SERVER_CONFIGS,
     resource_config_urls,
@@ -47,6 +47,16 @@ from ww_manager.incremental import IncrementalManager
 from ww_manager.ui.progress import create_download_progress
 
 logger = logging.getLogger("WW_Manager")
+
+# 兼容重导出：cli 与既有测试仍从 core 取这些异常类型。
+__all__ = [
+    "WGameManager",
+    "ConfigError",
+    "DiskSpaceError",
+    "IncrementalError",
+    "NetworkError",
+    "WWError",
+]
 
 
 # --- 核心管理器 ---
@@ -143,145 +153,14 @@ class WGameManager:
             cache.clear(Path(name))
         return failed
 
-    def sync_files(self, force_check_md5=False, tier: Optional[str] = None, force_space: bool = False):
-        tier = self._validate_tier(tier) if tier is not None else self.current_resource_tier()
-        # 确保获取的是当前版本的配置
-        default_info = self.launcher_info["default"]
-        res_base = default_info.get("resourcesBasePath") or default_info.get("baseUrl")
-        if not res_base:
-            raise WWError("无法获取资源路径配置 (resourcesBasePath 和 baseUrl 均为空)")
-        # 3.8 起 HD 走独立 resourcePacks.hd，老 index 才并进全量清单。
-        hd_in_base = any(
-            tuple(p.lower() for p in Path(str(item.get("dest", ""))).parts[:3]) == ("client", "content", "hd")
-            for item in (self.game_index.get("resource") or [])
-            if isinstance(item, dict)
-        )
-        prepared = None
-        if not (tier == "hd" and hd_in_base):
-            bundle = self.get_bundle_config()
-            packs = bundle.get("resourcePacks")
-            if isinstance(packs, dict) and tier in packs:
-                prepared = self._prepare_resource_tier(tier, bundle=bundle)
-            else:
-                logger.warning(f"渠道未提供 {tier.upper()} 档位清单，本次只校验公共资源")
-        if prepared:
-            common = prepared["bundle"]["resourcePacks"].get("common", {})
-            version = default_info["version"]
-            if not isinstance(common, dict) or common.get("version") != version or prepared["version"] != version:
-                common_version = common.get("version") if isinstance(common, dict) else None
-                detail = f"基础包 {version} / 公共包 {common_version or '未知'} / 画质包 {prepared['version']}"
-                hint = (
-                    "；国际服若长期如此，说明 index 冻结在旧版本，参见 docs/launcher-index.md 第 6 步"
-                    if self.server_type != "cn"
-                    else ""
-                )
-                raise ConfigError(f"渠道基础包与画质包版本不一致（{detail}），暂不能组合安装{hint}")
-        res_list = self._base_manifest(self.game_index["resource"], tier)
-        self._read_local_config()
-        self._read_resource_state()
-
-        tasks = []
-        tier_tasks: List[dict] = []
-        tier_cache: Optional[MD5Cache] = None
-
-        logger.info("正在校验文件 (可能需要几分钟)...")
-
-        with Progress(
-            TextColumn("[progress.description]{task.description}", justify="left"),
-            BarColumn(bar_width=40),
-            "[progress.percentage]{task.percentage:>3.1f}%",
-            TimeRemainingColumn(),
-            expand=True,
-            transient=True,  # 进度条完成后自动消失
-        ) as progress:
-            # 添加总校验任务
-            if force_check_md5:
-                for item in res_list:
-                    self.md5_cache.clear(self._managed_path(item["dest"]))
-
-            def _base_path(item):
-                try:
-                    return self.game_folder / _resource_rel_path(item["dest"])
-                except IncrementalError as e:
-                    raise ConfigError(f"非法基础资源路径: {item['dest']}") from e
-
-            status = check_files(
-                [(item["dest"], _base_path(item), int(item["size"]), item["md5"]) for item in res_list],
-                cache=self.md5_cache,
-                progress=progress,
-                description="校验游戏文件",
-            )
-
-            for item in res_list:
-                if status.get(item["dest"]) == "ok":
-                    continue
-                dest_path = _base_path(item)
-                expected_size = int(item["size"])
-                expected_md5 = item["md5"]
-                logger.debug(f"校验失败: {item['dest']}")
-                url = urljoin(self.cdn_node, f"{res_base}/{item['dest']}")
-                download_info = {
-                    "url": quote(url, safe=":/"),
-                    "path": dest_path,
-                    "size": expected_size,
-                    "md5": expected_md5,
-                }
-                # 官方给了 100 MiB 分块 md5 时，已存在的文件可以只补坏块。
-                if item.get("chunkInfos") and dest_path.is_file():
-                    download_info["chunkInfos"] = item["chunkInfos"]
-                tasks.append(download_info)
-
-            # 画质档位单独一条进度：首次校验要算几十 GB 的哈希，否则看起来像卡住。
-            if prepared:
-                tier_cache = MD5Cache(self._managed_path(md5_cache_for_tier(tier)), self.game_folder)
-                tier_tasks = self._resource_download_tasks(
-                    tier, prepared, force_check_md5, cache=tier_cache, progress=progress
-                )
-                tier_cache.save()
-
-        # 组合安装在写入基础资源前检查公共文件与所选档位的合计需求。
-        self._check_download_space(tasks + tier_tasks, force_space)
-        if tasks:
-            for pack in ("common", "hd") if tier == "hd" else ("common",):
-                self._record_resource_pack(
-                    pack, self.resource_pack_version(pack) or default_info["version"], incomplete=True
-                )
-            if self._batch_download(tasks):
-                raise NetworkError("基础资源下载失败，未更新版本记录；请重跑下载命令或 ww sync")
-        else:
-            logger.info("所有文件校验通过，无需下载。")
-        # 下载器返回成功并不等于正式文件一定完整，登记前再次核对。
-        # 下载器落盘前算过的 MD5 已回填缓存，这里命中缓存只比大小，不再重算一遍。
-        status = check_files(
-            [(item["dest"], self._managed_path(item["dest"]), int(item["size"]), item["md5"]) for item in res_list],
-            cache=self.md5_cache,
-            description="复核下载文件",
-        )
-        bad = next((dest for dest, state in status.items() if state != "ok"), None)
-        if bad is not None:
-            self.md5_cache.save()
-            raise NetworkError(f"基础资源校验失败: {bad}；请重跑下载命令或 ww sync")
-        self.md5_cache.save()
-        if prepared:
-            try:
-                self._install_resource_tier(
-                    tier, prepared, force_check_md5, force_space=force_space, cache=tier_cache, tasks=tier_tasks
-                )
-            except NetworkError as e:
-                raise NetworkError(f"组合安装未完成，请重跑原 download/sync 命令续传: {e}") from e
-        if tier == "hd" and hd_in_base:
-            # 老结构：HD 已包含在渠道全量清单中，无需再拉取独立画质配置。
-            self._register_installed_tier(
-                tier, default_info["version"], {"bundles": {"HD": {"resourcePacks": ["common", "hd"]}}}
-            )
-        self._update_local_config(tier=tier)
-        state = self._read_resource_state()
-        state["active_tier"] = tier
-        self._write_local_json(STATE, state)
-
-        # Issue #19: 清理已从 manifest 移除的旧文件（如升级后残留的旧 pak）。
-        # UE 会挂载 Paks 目录下所有 .pak，过期文件会覆盖新文件导致启动失败。
-        self._cleanup_stale_files(res_list)
+    def sync_files(
+        self,
+        force_check_md5: bool = False,
+        tier: Optional[str] = None,
+        force_space: bool = False,
+    ) -> None:
+        """校验并对齐公共资源与所选画质档位；失败时不更新版本记录。"""
+        sync_cmd.sync_files(self, force_check_md5=force_check_md5, tier=tier, force_space=force_space)
 
     # --- 3.7+ 资源档位 (HD/SD/UHD) 基础包下载 ---
 
@@ -487,69 +366,9 @@ class WGameManager:
         """仅提醒版本落后或更新中断的档位，同版本切服不重复警告。"""
         resource_cmd.remind_resource_tiers(self)
 
-    def _cleanup_stale_files(self, res_list) -> None:
-        """删除本工具管理过、但已不在当前 manifest 中的旧文件（Issue #19）。
-
-        跳过 `Saved/` 和 `Client/Content/{SD,HD,UHD}`：档位包由档位清单管理，
-        公共清单不会列出。不在 md5 缓存中的文件一律保留。
-        """
-        # 1) 当前 manifest 声明的全部相对路径（POSIX 风格）
-        expected_dests = set()
-        top_dirs = set()
-        for item in res_list:
-            try:
-                rel = _resource_rel_path(item["dest"])
-            except IncrementalError:
-                continue
-            rel_str = rel.as_posix()
-            expected_dests.add(rel_str)
-            if rel.parent != Path("."):
-                top_dirs.add(rel.parts[0])  # 顶层目录名，如 Client / Engine
-
-        if not top_dirs:
-            return
-
-        removed = []
-        for top in sorted(top_dirs):
-            scan_root = self.game_folder / top
-            if not scan_root.is_dir():
-                continue
-            for dirpath, dirnames, filenames in os.walk(scan_root):
-                # 跳过隐藏目录、Saved/（存档与运行时资源）与画质档位目录。
-                dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "Saved"]
-                relative = Path(dirpath).relative_to(self.game_folder)
-                if tuple(p.lower() for p in relative.parts) == ("client", "content"):
-                    dirnames[:] = [d for d in dirnames if d.lower() not in RESOURCE_TIERS]
-                for name in filenames:
-                    if name.startswith(".") or name.endswith((".temp", ".bak", ".tmp")):
-                        continue
-                    full = Path(dirpath) / name
-                    rel_str = full.relative_to(self.game_folder).as_posix()
-                    if rel_str in expected_dests:
-                        continue
-                    # 只清理本工具校验/下载过的文件。
-                    if rel_str in self.md5_cache.cache:
-                        removed.append((full, rel_str))
-
-        for full, rel_str in removed:
-            try:
-                full.unlink()
-                self.md5_cache.clear(full)
-                logger.debug(f"已清理已从 manifest 移除的旧文件: {rel_str}")
-            except OSError as e:
-                logger.warning(f"清理旧文件失败 {rel_str}: {e}")
-        if removed:
-            logger.info(f"清理完成: 共删除 {len(removed)} 个已废弃文件")
-            # clear() 只改内存，不落盘会让下次清理再命中。
-            self.md5_cache.save()
-
-    def download_full(self, tier: str = "hd", force_space: bool = False):
+    def download_full(self, tier: str = "hd", force_space: bool = False) -> None:
         """按显式档位初始化，成功后记住选择供后续同步使用。"""
-        tier = self._validate_tier(tier)
-        logger.info(f"准备下载 {self.server_type} 服 {tier.upper()} 客户端到: {self.game_folder}")
-        self.sync_files(force_check_md5=False, tier=tier, force_space=force_space)
-
-        logger.info(f"{self.server_type} 服完整客户端下载完毕！")
+        sync_cmd.download_full(self, tier=tier, force_space=force_space)
 
     # --- ww checkout：服务器切换（实现在 commands/checkout.py，这里只留接缝）---
 
