@@ -51,8 +51,12 @@ class UpdaterDeps(Protocol):
     game_folder: Path
     server_type: str
     config: Dict[str, Any]
-    launcher_info: Any
-    cdn_node: str
+
+    # 惰性只读 property（见 SyncDeps 的同一说明）。
+    @property
+    def launcher_info(self) -> Any: ...
+    @property
+    def cdn_node(self) -> str: ...
 
     def resource_pack_version(self, pack: str) -> Optional[str]: ...
     def current_resource_tier(self) -> str: ...
@@ -291,9 +295,11 @@ class ResourceUpdater:
                     raise ValueError(f"{name} 配置损坏")
                 if not all(isinstance(entry.get(k), str) and entry[k] for k in ("from_version", "to_version")):
                     raise ValueError(f"{name} 版本损坏")
-                if entry["from_version"] != entry["to_version"]:
-                    if not isinstance(entry.get("index"), dict) or _digest(entry["index"]) != entry.get("index_sha256"):
-                        raise ValueError(f"{name} 索引与下载计划不一致")
+                index_changed = not isinstance(entry.get("index"), dict) or _digest(entry["index"]) != entry.get(
+                    "index_sha256"
+                )
+                if entry["from_version"] != entry["to_version"] and index_changed:
+                    raise ValueError(f"{name} 索引与下载计划不一致")
             return plan
         except (OSError, ValueError, TypeError, KeyError) as e:
             raise ConfigError(f"无法读取分包更新计划: {e}") from e
@@ -356,9 +362,10 @@ class ResourceUpdater:
             if not isinstance(config, dict) or not isinstance(config.get("version"), str) or not config["version"]:
                 raise ConfigError(f"当前渠道的 {name} 更新配置尚未开放")
             target = config["version"]
-            if all(re.fullmatch(r"\d+(?:\.\d+)*", v) for v in (current, target)):
-                if tuple(map(int, target.split("."))) < tuple(map(int, current.split("."))):
-                    raise ConfigError(f"{name} 线上目标 {target} 低于本地 {current}，拒绝降级")
+            if all(re.fullmatch(r"\d+(?:\.\d+)*", v) for v in (current, target)) and tuple(
+                map(int, target.split("."))
+            ) < tuple(map(int, current.split("."))):
+                raise ConfigError(f"{name} 线上目标 {target} 低于本地 {current}，拒绝降级")
             entry = {"from_version": current, "to_version": target, "config": config}
             plan["packs"][name] = entry
             if current == target:

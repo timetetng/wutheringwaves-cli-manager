@@ -290,7 +290,7 @@ class CancellationTests(unittest.TestCase):
         def run():
             try:
                 download_single_file(self.url, dest, self.PAYLOAD_SIZE)
-            except BaseException as exc:  # noqa: BLE001 - 测试需要区分异常类型
+            except BaseException as exc:
                 errors.append(exc)
 
         worker = threading.Thread(target=run, daemon=True)

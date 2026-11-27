@@ -9,7 +9,7 @@ on:
 
 jobs:
   lint-and-format:
-    name: Ruff & Offline Tests
+    name: Ruff & Mypy & Offline Tests
     runs-on: ubuntu-latest
 
     steps:
@@ -24,17 +24,24 @@ jobs:
           python-version: "3.13"
 
       - name: Install dependencies
-        run: pip install ruff -e .
+        run: pip install ruff mypy coverage -e .
 
-      # 1. 代码审查 (Lint)
-      # 检查是否有错误，如果有则流水线失败
+      # 1. 代码审查（规则集在 pyproject.toml 的 [tool.ruff.lint]）
       - name: Run Ruff Linter
         run: ruff check . --output-format=github
 
-      # 2. 格式检查 (Format)
-      # --check 参数表示只检查不修改。如果代码未格式化，流水线会失败
+      # 2. 格式检查：--check 只检查不修改
       - name: Check Code Formatting
         run: ruff format --check .
 
+      # 3. 类型检查：范围与开关在 [tool.mypy]，靠 py.typed 让包内互相导入也算类型
+      - name: Type Check
+        run: mypy
+
+      # 4. 离线回归：靠 coverage 记录「哪些行真的被执行过」，测试通过 ≠ 覆盖到
       - name: Run offline regression tests
-        run: python -m unittest discover -s tests -v
+        run: coverage run -m unittest discover -s tests -v
+
+      # 5. 覆盖率报告：只打印，不设阈值（阈值会变成「先补测试才能提交」的摩擦）
+      - name: Coverage Report
+        run: coverage report

@@ -9,6 +9,7 @@
 支持 cn、global、bilibili 三个服务器
 """
 
+import contextlib
 import json
 import logging
 import os
@@ -521,10 +522,9 @@ class IncrementalManager:
                 temp_path = krpdiff_path.with_suffix(krpdiff_path.suffix + ".temp")
                 if temp_path.exists():
                     temp_size = temp_path.stat().st_size
-                    if temp_size < expected_size:
-                        resume_size = temp_size
-                    elif temp_size == expected_size and (
-                        not expected_md5 or _calculate_file_md5(temp_path) == expected_md5
+                    if temp_size < expected_size or (
+                        temp_size == expected_size
+                        and (not expected_md5 or _calculate_file_md5(temp_path) == expected_md5)
                     ):
                         resume_size = temp_size
                     else:
@@ -1233,9 +1233,10 @@ class IncrementalManager:
             staged_path.unlink()
 
         logger.info(f"下载完整文件: {dest}")
-        if not self._is_file_verified(staged_path, expected_size, expected_md5):
-            if not self._download_and_verify(url, staged_path, expected_size, expected_md5):
-                return False
+        if not self._is_file_verified(staged_path, expected_size, expected_md5) and not self._download_and_verify(
+            url, staged_path, expected_size, expected_md5
+        ):
+            return False
 
         return _safe_replace_file(staged_path, dest_path)
 
@@ -1405,10 +1406,8 @@ class IncrementalManager:
             if proc.stderr is not None:
                 proc.stderr.close()
             stderr_text = "".join(tail)
-            try:
+            with contextlib.suppress(OSError):
                 expect_path.unlink()
-            except OSError:
-                pass
 
         set_status("检查 krpatch 结果")
         data = None
@@ -1418,10 +1417,8 @@ class IncrementalManager:
             except (OSError, ValueError):
                 data = None
             finally:
-                try:
+                with contextlib.suppress(OSError):
                     result_path.unlink()
-                except OSError:
-                    pass
 
         if proc.returncode not in (0, 3) or not isinstance(data, dict):
             detail = ""
@@ -1696,8 +1693,8 @@ class IncrementalManager:
         total_size = sum(int(game_res_map[d]["size"]) for d in repair_needed)
         pending = []
         for dest in repair_needed:
-            item = game_res_map[dest]
-            staged = self._get_repair_download_path(dest)
+            item = game_res_map[str(dest)]
+            staged = self._get_repair_download_path(str(dest))
             if not self._is_file_verified(staged, int(item["size"]), item["md5"]):
                 pending.append({"path": staged, "size": int(item["size"])})
         self.check_download_space(pending)
@@ -1739,15 +1736,15 @@ class IncrementalManager:
                     return False, dest, expected_size
 
                 try:
-                    if not self._is_file_verified(staged_path, expected_size, expected_md5):
-                        if not download_single_file(
-                            url,
-                            staged_path,
-                            expected_size,
-                            progress,
-                            expected_md5=expected_md5,
-                        ):
-                            return False, dest, expected_size
+                    needs_download = not self._is_file_verified(staged_path, expected_size, expected_md5)
+                    if needs_download and not download_single_file(
+                        url,
+                        staged_path,
+                        expected_size,
+                        progress,
+                        expected_md5=expected_md5,
+                    ):
+                        return False, dest, expected_size
 
                     if not self._is_file_verified(staged_path, expected_size, expected_md5):
                         emit_progress_log(progress, "ERROR", f"修复文件校验失败: {dest}")

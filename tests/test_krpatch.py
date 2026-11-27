@@ -188,7 +188,7 @@ class KrpatchApplyTests(unittest.TestCase):
 
     def test_mismatch_falls_back_only_that_file(self):
         os.environ["FAKE_KRPATCH_MODE"] = "mismatch"
-        name, status = self.apply()
+        _name, status = self.apply()
         self.assertEqual(status, "success")
         self.assertEqual(self.fallbacks, [DST])
         self.assertEqual(self.staged_path().read_bytes(), b"downloaded-full-file")

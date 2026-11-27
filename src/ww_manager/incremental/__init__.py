@@ -43,14 +43,7 @@ from ww_manager.ui.progress import create_apply_progress
 from ww_manager.ui.report import report_apply
 
 __all__ = [
-    # 引擎
-    "IncrementalManager",
-    "DownloadBatch",
-    "ApplyRun",
-    "ApplyStats",
     "APPLY_MAX_WORKERS",
-    "create_apply_progress",
-    "report_apply",
     # 补丁器
     "HPATCHZ_FILENAME",
     "HPATCHZ_REPO",
@@ -59,10 +52,17 @@ __all__ = [
     "KRPATCH_FILENAME",
     "KRPATCH_RECORD",
     "KRPATCH_VERSION",
+    "ApplyRun",
+    "ApplyStats",
+    "DownloadBatch",
+    # 引擎
+    "IncrementalManager",
     "check_hpatchz_requirements",
     "check_patch_applier",
     "check_wine_available",
+    "create_apply_progress",
     "find_cached_krpatch",
     "get_hpatchz_path",
     "get_krpatch_path",
+    "report_apply",
 ]

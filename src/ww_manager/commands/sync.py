@@ -37,9 +37,15 @@ class SyncDeps(Protocol):
     game_folder: Path
     server_type: str
     md5_cache: MD5Cache
-    launcher_info: Any
-    game_index: Dict[str, Any]
-    cdn_node: str
+
+    # 这三样在 WGameManager 上是惰性只读 property，协议里也必须是只读，
+    # 否则「协议要求可写、实现只提供 getter」静态检查就过不了。
+    @property
+    def launcher_info(self) -> Any: ...
+    @property
+    def game_index(self) -> Dict[str, Any]: ...
+    @property
+    def cdn_node(self) -> str: ...
 
     def _managed_path(self, relative: str) -> Path: ...
     def _validate_tier(self, tier: str) -> str: ...

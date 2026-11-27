@@ -141,7 +141,8 @@ def _fetch_server_context(deps: CheckoutDeps, server: str) -> Dict[str, Any]:
         raise ConfigError(f"无效的服务器类型: {server}")
     cfg = SERVER_CONFIGS[server]
     info = None
-    urls = cfg.get("api_urls") or (cfg["api_url"],)
+    # api_urls 是可选的备用入口列表；统一成字符串再遍历，别把元组里的类型漏进来。
+    urls = [str(u) for u in (cfg.get("api_urls") or (cfg["api_url"],))]
     for url in urls:
         data = deps._http_get_json(url)
         if isinstance(data, dict) and (data.get("default") or data.get("resourcePacks")):

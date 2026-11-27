@@ -132,9 +132,8 @@ class HttpTest(unittest.TestCase):
             self.assertEqual(digest.hexdigest(), hashlib.sha256(BINARY).hexdigest())
 
     def test_stream_to_file_raises_network_error(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(NetworkError):
-                http.stream_to_file(f"{self.base}/missing", Path(tmp) / "x")
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(NetworkError):
+            http.stream_to_file(f"{self.base}/missing", Path(tmp) / "x")
 
 
 if __name__ == "__main__":

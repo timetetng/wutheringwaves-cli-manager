@@ -10,7 +10,7 @@
 
 import logging
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
 from rich.progress import Progress, TaskID
 
@@ -47,8 +47,7 @@ def run_apply_jobs(
         return results
     max_workers = max(1, min(APPLY_MAX_WORKERS, len(jobs)))
     own_task = overall_task is None
-    if own_task:
-        overall_task = progress.add_task(f"{tag}[bold cyan]应用增量包", total=len(jobs), kind="overall")
+    task = overall_task or progress.add_task(f"{tag}[bold cyan]应用增量包", total=len(jobs), kind="overall")
 
     def apply_wrapper(engine: "IncrementalManager", group: Dict) -> tuple:
         dest = group.get("dest")
@@ -90,21 +89,21 @@ def run_apply_jobs(
             emit("finish")
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        pending = {executor.submit(apply_wrapper, engine, group): (engine, group) for engine, group in jobs}
+        futures = {executor.submit(apply_wrapper, engine, group): (engine, group) for engine, group in jobs}
+        pending = set(futures)
         while pending:
-            done, pending_futures = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
-            pending = pending_futures
+            done, pending = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
             tracker.drain()
 
             for future in done:
                 engine, dest, result = future.result()
                 results.setdefault(id(engine), {})[dest] = result
-                progress.update(overall_task, advance=1)
+                progress.update(task, advance=1)
 
             tracker.drain()
 
     if own_task:
-        progress.remove_task(overall_task)
+        progress.remove_task(task)
     return results
 
 
@@ -117,10 +116,10 @@ class DownloadBatch:
 
     MAX_WORKERS = 8
 
-    def __init__(self, engines: List["IncrementalManager"], plans: List[Dict[str, Any]]):
+    def __init__(self, engines: Sequence["IncrementalManager"], plans: Sequence[Dict[str, Any]]):
         if len(engines) != len(plans):
             raise ValueError("engines 与 plans 数量不一致")
-        self.pairs = list(zip(engines, plans))
+        self.pairs = list(zip(engines, plans, strict=True))
         self.patch_total = sum(p["patch_total"] for p in plans)
         self.patch_done = sum(p["patch_skipped"] for p in plans)
         self.complete_total = sum(p["complete_total"] for p in plans)

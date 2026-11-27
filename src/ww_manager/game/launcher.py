@@ -6,13 +6,21 @@
 
 import json
 from pathlib import Path
-from typing import Optional
+from typing import Optional, overload
 
 from ww_manager.base.paths import LAUNCHER_CONFIG
 from ww_manager.config import APPID_TO_SERVER
 
 
 # --- 渠道判定 ---
+@overload
+def detect_server(game_folder: Path, default: str = "cn") -> str: ...
+
+
+@overload
+def detect_server(game_folder: Path, default: None = None) -> Optional[str]: ...
+
+
 def detect_server(game_folder: Path, default: Optional[str] = "cn") -> Optional[str]:
     """读游戏原生配置里的 appId 判断渠道。
 

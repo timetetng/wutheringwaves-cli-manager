@@ -50,11 +50,11 @@ logger = logging.getLogger("WW_Manager")
 
 # 兼容重导出：cli 与既有测试仍从 core 取这些异常类型。
 __all__ = [
-    "WGameManager",
     "ConfigError",
     "DiskSpaceError",
     "IncrementalError",
     "NetworkError",
+    "WGameManager",
     "WWError",
 ]
 
@@ -79,9 +79,9 @@ class WGameManager:
         self.diff_cache_dir = self.game_folder / SERVER_DIFF_CACHE_DIR
         self.diff_cache_manifest = self.diff_cache_dir / SERVER_DIFF_CACHE_MANIFEST
 
-        self._launcher_info = None
-        self._cdn_node = None
-        self._game_index = None
+        self._launcher_info: Optional[Dict[str, Any]] = None
+        self._cdn_node: Optional[str] = None
+        self._game_index: Optional[Dict[str, Any]] = None
 
     @property
     def workspace(self) -> Workspace:
@@ -99,7 +99,7 @@ class WGameManager:
     def launcher_info(self):
         if not self._launcher_info:
             logger.info(f"正在获取 {self.server_type} 服配置...")
-            for url in self.config.get("api_urls") or (self.config["api_url"],):
+            for url in (str(u) for u in (self.config.get("api_urls") or (self.config["api_url"],))):
                 data = self._http_get_json(url)
                 if isinstance(data, dict) and (data.get("default") or data.get("resourcePacks")):
                     self._launcher_info = self._normalize_channel_index(data)

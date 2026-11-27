@@ -308,8 +308,8 @@ ww_manager/
 | 3c | `game/` 从 `core.py` 抽规则 | 已完成（287 用例绿） |
 | 3d | `commands/` 收用例（checkout / resource / sync / incremental） | 已完成 |
 | 3e | `incremental/` 拆包：先显式化 ApplyRun，再分 protocol / appliers / engine / scheduler / run | 已完成（306 用例绿） |
-| 4 | CI：mypy（窄范围）、ruff `B/SIM/RUF`、coverage 报告 | 待做 |
-| 5 | 依赖规则自动化：`import-linter` 或 10 行脚本卡住反向依赖 | 待做 |
+| 4 | CI：mypy、ruff `B/SIM/RUF`、coverage 报告 | 已完成（313 用例绿） |
+| 5 | 依赖规则守卫：五层 + 装配点的 ast 静态检查（`tests/test_layers.py`） | 已完成 |
 
 ### 阶段 1 记录
 
@@ -512,6 +512,40 @@ ww_manager/
 - 为何不把 engine 再拆成 apply/download/verify：那些方法读写同一批实例状态（目录、索引缓存、
   staging 路径），拆成模块级函数就变成「一个 deps 对象被十个函数改」，比现在更难看清楚。
   先拆纯逻辑，剩下的是真·状态机，等它再变才拆。
+
+### 阶段 4/5 记录（质量门禁）
+
+- **ruff 规则扩围**：`select` 从 `F,E,W,I` 加到 `F,E,W,I,B,SIM,RUF`；忽略 `RUF001/2/3`
+  （「形近字符」检查，中文全角标点会被当成笔误），测试目录忽略 `SIM117`（嵌套 `with`
+  在测试里是「先准备 patch，再断言」两层意思）。初查 35 项，处置：
+  - `B904` ×8：`cli.py` 6 处 `raise typer.Exit(1)` 改成 `from None`（CLI 不该打印调用栈），
+    `incremental/appliers.py` 1 处改成 `from e`（保留原因）。
+  - `B905` ×4：`zip(..., strict=True)`（chunk_repair 三处按分块表逐项配对，长度必须一致）。
+  - `SIM102` ×6：合并嵌套 `if`；`resource_updates` 与 `official.py` 里各自先绑
+    `index_changed` / `is_tier_file` 局部变量，避免把判断压成看不清的一行。
+  - `SIM105` ×3：`try/except OSError: pass` → `contextlib.suppress(OSError)`。
+  - `B017` ×1：`assertRaises(Exception)` → `assertRaises(NetworkError)`（原来的写法任何异常都算过）。
+- **mypy 引入**（dev 依赖 `mypy`），范围是全包：`files = ["src/ww_manager"]` +
+  `mypy_path = "src"` + `explicit_package_bases`，并给包加 `py.typed`，否则包内互相导入
+  会被当成「已安装但缺 stub 的第三方库」而跳过。`check_untyped_defs = true`。
+  **首轮报 26 个错误，全部是 3a–3d 手写的 `*Deps` Protocol 与 `WGameManager` 对不上**——
+  也就是说那些协议此前没有任何静态检查，只是「碰巧能跑」。根因四条：
+  - `core.py` 里 `self._launcher_info = None` 等三个惰性字段没写注解，mypy 推断成 `None`；
+  - Protocol 把 `launcher_info` / `game_index` / `cdn_node` 声明成可写属性，而它们在
+    `WGameManager` 上是只读 property → 协议里也必须是 `@property`；
+  - `detect_server(game_folder, default="cn")` 的默认值保证不返回 None，但无 overload，
+    CLI 三处 `WGameManager(path, server)` 被判成 `str | None` → 补两个 `@overload`；
+  - 类型不精确处：`DigestCacheLike.get` 实际会返回 `Optional[str]`（文件不存在）、
+    `DownloadBatch` 收子类列表需 `Sequence`、`config["api_urls"]` 遍历要 `str()` 归一。
+- **coverage 引入**（dev 依赖 `coverage`），`branch = true`，CI 只打印不卡阈值。
+  首轮总数 **77%**，短板即是「测试通过但没走到」的地方：
+  `game/logs.py` 17%（日志解密）、`commands/incremental.py` 36%（新旧引擎分流）、
+  `incremental/appliers.py` 34%（krpatch 下载与校验）、`incremental/engine.py` 64%。
+  这份名单就是下一步补测试的顺序。
+- **依赖守卫扩到全部五层**：`tests/test_layers.py` 从只守 `base/` 扩到
+  `base` / `ui` / `game` / `incremental` / `commands` 五条规则 + 顶层 `config.py` 不得依赖内部模块
+  + 「除 `core.py`/`cli.py` 外谁都不许 import 装配点」。同时新增 `GuardItselfTest` 5 例，
+  用临时目录验证守卫真的能抓住绝对/相对/`TYPE_CHECKING` 三种写法——假绿比没有守卫更糟。
 
 ## 不考虑的方向
 

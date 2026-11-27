@@ -29,14 +29,44 @@ line-length = 120
 target-version = "py313"
 
 [tool.ruff.lint]
-select = ["F", "E", "W", "I"]
-ignore = []
+select = ["F", "E", "W", "I", "B", "SIM", "RUF"]
+# RUF001/2/3 是「形近字符」检查：中文全角标点（：，（））会被当成疑似笔误，
+# 这个仓库的注释和文档本来就是中文，关掉这三条，其余保持开启。
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+# 测试里的嵌套 with 是「先准备 patch，再断言」两层意思，合并成一行反而难读。
+"tests/*" = ["SIM117"]
 
 [tool.ruff.format]
 quote-style = "double"
 
 [dependency-groups]
 dev = [
+    "coverage>=7.17.5",
+    "mypy>=2.4.1",
     "pre-commit>=4.3.0",
     "ruff>=0.17.5",
 ]
+
+[tool.mypy]
+# 只查本包：游戏侧的 schema 知识在 config.py，不需要额外 stub
+files = ["src/ww_manager"]
+mypy_path = "src"
+explicit_package_bases = true
+python_version = "3.13"
+# 没写注解的函数体也查：这些函数恰恰是重构时最容易漏掉一处调用的地方
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+warn_unused_configs = true
+# typer / rich / prompt_toolkit 没带 stub，按 Any 处理，不为此写 ignore
+ignore_missing_imports = true
+
+[tool.coverage.run]
+source = ["ww_manager"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+# 先只看数字，不设 fail_under：错的是「测试通过 ≠ 覆盖到」的错觉，不是某个比例。

@@ -111,9 +111,13 @@ def resource_pack_version(deps: ResourceDeps, pack: str) -> Optional[str]:
     marker = deps._managed_path(tier_marker(pack))
     try:
         data = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
-        if isinstance(data, dict) and isinstance(record, dict):
-            if data.get("packName") == pack and data.get("version") == record.get("version"):
-                return record.get("version")
+        if (
+            isinstance(data, dict)
+            and isinstance(record, dict)
+            and data.get("packName") == pack
+            and data.get("version") == record.get("version")
+        ):
+            return record.get("version")
     except (OSError, ValueError):
         pass
     return None

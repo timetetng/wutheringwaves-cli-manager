@@ -130,16 +130,15 @@ def stream_to_file(
     dest.parent.mkdir(parents=True, exist_ok=True)
     written = 0
     try:
-        with urllib.request.urlopen(_build_request(url), timeout=timeout) as rsp:
-            with open(dest, "wb") as f:
-                while True:
-                    chunk = rsp.read(chunk_size)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    written += len(chunk)
-                    if hasher is not None:
-                        hasher.update(chunk)
+        with urllib.request.urlopen(_build_request(url), timeout=timeout) as rsp, open(dest, "wb") as f:
+            while True:
+                chunk = rsp.read(chunk_size)
+                if not chunk:
+                    break
+                f.write(chunk)
+                written += len(chunk)
+                if hasher is not None:
+                    hasher.update(chunk)
     except Exception as e:
         raise NetworkError(f"下载失败 {url}: {e}") from e
     return written

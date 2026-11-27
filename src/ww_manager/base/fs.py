@@ -16,6 +16,7 @@ import json
 import logging
 import shutil
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Tuple
 
@@ -100,8 +101,7 @@ class Workspace:
                 logger.warning(f"迁移 {old_rel} 失败，将保留在原位置: {e}")
 
         for old_dir in LEGACY_DIRS:
-            try:
+            # 非空或不存在：保留。
+            with suppress(OSError):
                 self.path(old_dir).rmdir()
-            except OSError:
-                pass  # 非空或不存在：保留
         logger.debug(f"托管文件迁移检查完成（目录 {TOOL_DIR}）")

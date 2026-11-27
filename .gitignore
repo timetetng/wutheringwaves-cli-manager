@@ -24,3 +24,8 @@ Client/
 
 # Rust 原生工具链
 native/*/target/
+
+# Coverage
+.coverage
+.coverage.*
+htmlcov/

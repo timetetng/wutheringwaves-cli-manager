@@ -204,9 +204,8 @@ class ResourceTierTests(unittest.TestCase):
         self.assertIn("SD", self.read_json("launcherDownloadConfig.json")["bundles"])
 
     def test_post_download_verification_before_registration(self):
-        with patch.object(self.manager, "_batch_download", return_value=0):
-            with self.assertRaises(NetworkError):
-                self.manager.download_resource_tier("uhd")
+        with patch.object(self.manager, "_batch_download", return_value=0), self.assertRaises(NetworkError):
+            self.manager.download_resource_tier("uhd")
         self.assertFalse((self.root / ".ww_manager/tiers/uhd.json").exists())
 
     def test_stale_managed_only_cleanup(self):
@@ -337,9 +336,8 @@ class ResourceTierTests(unittest.TestCase):
         self.manager._launcher_info = {"default": {"version": "new", "resourcesBasePath": "files"}}
         self.manager._cdn_node = self.url
         self.manager._game_index = {"resource": [item("Client/Content/Paks/common.pak")]}
-        with patch.object(self.manager, "_batch_download", return_value=1):
-            with self.assertRaises(NetworkError):
-                self.manager.sync_files()
+        with patch.object(self.manager, "_batch_download", return_value=1), self.assertRaises(NetworkError):
+            self.manager.sync_files()
         self.assertEqual(self.read_json("launcherDownloadConfig.json")["version"], "old")
 
     def test_sync_reminds_without_auto_download(self):
@@ -814,9 +812,8 @@ class ResourceTierTests(unittest.TestCase):
 
     def test_global_unknown_tier_fails_before_network(self):
         manager = WGameManager(self.root, "global")
-        with patch.object(manager, "_http_get_json") as fetch:
-            with self.assertRaises(ConfigError):
-                manager.download_full("invalid")
+        with patch.object(manager, "_http_get_json") as fetch, self.assertRaises(ConfigError):
+            manager.download_full("invalid")
         fetch.assert_not_called()
         self.assertEqual(list(self.root.iterdir()), [])
 
@@ -865,9 +862,8 @@ class ResourceTierTests(unittest.TestCase):
         self.prepare_full_download()
         state = {"active_tier": "sd", "versions": {"common": "3.7.1", "sd": "3.7.1"}, "incomplete": []}
         self.manager._write_local_json(".ww_manager/state.json", state)
-        with patch.object(self.manager, "_batch_download", return_value=1):
-            with self.assertRaises(NetworkError):
-                self.manager.download_full("uhd")
+        with patch.object(self.manager, "_batch_download", return_value=1), self.assertRaises(NetworkError):
+            self.manager.download_full("uhd")
         self.assertEqual(self.manager.current_resource_tier(), "sd")
         self.assertNotIn("uhd", self.manager._read_resource_state()["versions"])
         self.assertFalse((self.root / "launcherDownloadConfig.json").exists())
@@ -1279,9 +1275,9 @@ class ResourceTierTests(unittest.TestCase):
         with (
             patch.object(self.manager, "_fetch_server_context", side_effect=contexts.__getitem__),
             patch.object(self.manager, "available_disk_space", return_value=0),
+            self.assertRaises(DiskSpaceError),
         ):
-            with self.assertRaises(DiskSpaceError):
-                self.manager.checkout("bilibili")
+            self.manager.checkout("bilibili")
         self.assertEqual(cached.read_bytes(), GOOD)
         self.assertEqual(self.manager._load_cache_manifest()["major_minor"], [3, 7])
         self.assertEqual((self.root / DEST).read_bytes(), b"old")

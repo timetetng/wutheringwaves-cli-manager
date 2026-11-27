@@ -77,7 +77,7 @@ def get_hpatchz_path(cache_dir: Path) -> Path:
     except Exception as e:
         if hpatchz_path.exists():
             hpatchz_path.unlink()
-        raise IncrementalError(f"下载 hpatchz.exe 失败: {e}")
+        raise IncrementalError(f"下载 hpatchz.exe 失败: {e}") from e
 
 
 def _krpatch_supported() -> bool:

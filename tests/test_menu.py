@@ -171,9 +171,8 @@ class ResourceMenuTests(unittest.TestCase):
             [MenuShortcut("enter", "删除", "remove")],
             [MenuShortcut("d", "删除", "remove"), MenuShortcut("d", "导出", "export")],
         ):
-            with self.subTest(shortcuts=shortcuts):
-                with self.assertRaisesRegex(ValueError, "快捷键"):
-                    build_selection_menu([MenuOption("hd", "HD")], shortcuts=shortcuts)
+            with self.subTest(shortcuts=shortcuts), self.assertRaisesRegex(ValueError, "快捷键"):
+                build_selection_menu([MenuOption("hd", "HD")], shortcuts=shortcuts)
 
     def test_empty_choices_rejected(self):
         with self.assertRaisesRegex(ValueError, "选项列表不能为空"):

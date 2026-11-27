@@ -675,9 +675,8 @@ class ResourceUpdateTests(unittest.TestCase):
 
     def test_incremental_force_still_rejects_bad_md5(self):
         self.server.payloads[f"/files/{destination('common')}"] = b"x" * len(NEW)
-        with patch.object(self.owner, "available_disk_space", return_value=0):
-            with self.assertRaises(WWError):
-                self.owner.download_incremental(force_space=True)
+        with patch.object(self.owner, "available_disk_space", return_value=0), self.assertRaises(WWError):
+            self.owner.download_incremental(force_space=True)
         self.assertFalse(self.read_json(PLAN)["ready"])
         self.assertEqual(self.owner.resource_pack_version("common"), SOURCE)
 

@@ -103,7 +103,7 @@ def _bad_of(path: Path, chunks: List[Chunk]) -> List[Chunk]:
     if not path.is_file():
         return []
     digests = verify.chunk_digests(path, chunks)
-    return [chunk for chunk, digest in zip(chunks, digests) if digest != chunk[2]]
+    return [chunk for chunk, digest in zip(chunks, digests, strict=True) if digest != chunk[2]]
 
 
 def _fetch_range(url: str, start: int, end: int) -> Optional[bytes]:
@@ -160,7 +160,7 @@ def repair_file(
         return False
     # 一次读取同时得到整文件与各分块摘要，省掉「先按块比对、再算整文件」的第二遍盘。
     whole_md5, digests = verify.scan(path, normalized)
-    bad = [chunk for chunk, digest in zip(normalized, digests) if digest != chunk[2]]
+    bad = [chunk for chunk, digest in zip(normalized, digests, strict=True) if digest != chunk[2]]
     if not bad:
         # 分块全对但整文件名单不同，说明分块表与清单不是同一版，不能认为修好了。
         return expected_md5 is None or whole_md5 == expected_md5.lower()
@@ -188,7 +188,7 @@ def repair_file(
         if whole_md5 != expected_md5.lower():
             logger.warning(f"{name}: 分块已重取但整文件 MD5 仍不符，将整文件重下")
             return False
-    elif any(digest != chunk[2] for chunk, digest in zip(normalized, digests)):
+    elif any(digest != chunk[2] for chunk, digest in zip(normalized, digests, strict=True)):
         logger.warning(f"{name}: 分块 md5 复验失败，将整文件重下")
         return False
     logger.info(f"{name}: 分块修复完成")

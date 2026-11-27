@@ -113,10 +113,9 @@ def get_game_path(ctx: typer.Context) -> Path:
     if not p:
         typer.secho("错误: 未设置游戏路径。请使用 --path 指定。", fg="red")
         raise typer.Exit(1)
-    if not p.exists():
-        if ctx.invoked_subcommand != "download" and ctx.info_name != "download":
-            typer.secho(f"错误: 路径不存在 {p}", fg="red")
-            raise typer.Exit(1)
+    if not p.exists() and ctx.invoked_subcommand != "download" and ctx.info_name != "download":
+        typer.secho(f"错误: 路径不存在 {p}", fg="red")
+        raise typer.Exit(1)
     return p
 
 
@@ -284,7 +283,7 @@ def status(ctx: typer.Context):
         Console().print(table, markup=False)
     except (WWError, OSError, ValueError) as e:
         typer.secho(f"读取状态失败: {e}", fg="red")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
 
 @app.command()
@@ -313,7 +312,7 @@ def sync(
         mgr.remind_resource_tiers()
     except WWError as e:
         typer.secho(f"执行失败: {e}", fg="red")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
 
 def _configure_untested(allowed: bool) -> None:
@@ -398,7 +397,7 @@ def download(
         mgr.remind_resource_tiers()
     except (WWError, OSError) as e:
         typer.secho(f"下载失败: {e}", fg="red")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
 
 def run_resource_menu(manager: WGameManager, *, force_space: bool = False) -> None:
@@ -525,7 +524,7 @@ def resource(
             )
     except (WWError, OSError) as e:
         typer.secho(f"执行失败: {e}", fg="red")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
 
 @app.command()
@@ -555,7 +554,7 @@ def checkout(
         mgr.remind_resource_tiers()
     except WWError as e:
         typer.secho(f"切换失败: {e}", fg="red")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
 
 def _run_incremental(
@@ -601,7 +600,7 @@ def _run_incremental(
 
     except WWError as e:
         typer.secho(f"增量更新操作失败: {e}", fg="red")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
 
 
 @app.command()

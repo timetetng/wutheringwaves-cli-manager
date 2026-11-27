@@ -60,9 +60,9 @@ def base_manifest(resources: Any, tier: str, managed_path: Callable[[str], Path]
                 raise ValueError("不能将资源目录作为文件写入")
             if parts[0].startswith((".", "wwm_", "launcherdownloadconfig")):
                 raise ValueError("基础资源不能覆盖管理记录")
-            if len(parts) >= 3 and parts[:2] == ("client", "content") and parts[2] in RESOURCE_TIERS:
-                if tier != "hd" or parts[2] != "hd":
-                    continue
+            is_tier_file = len(parts) >= 3 and parts[:2] == ("client", "content") and parts[2] in RESOURCE_TIERS
+            if is_tier_file and (tier != "hd" or parts[2] != "hd"):
+                continue
             size = int(item["size"])
             md5 = item["md5"]
             key = rel.as_posix().lower()
