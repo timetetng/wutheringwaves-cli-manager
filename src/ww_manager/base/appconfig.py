@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import platform
+import tempfile
 from pathlib import Path
 from typing import Any, Dict
 
@@ -38,9 +39,21 @@ def load_app_config() -> Dict[str, Any]:
 
 
 def save_app_config(config: Dict[str, Any]) -> None:
+    """原子替换配置文件：写临时文件再 rename，中途失败不会留下半截 JSON。
+
+    以前的普通 ``open(..., "w")`` 一旦进程被杀（更新检查是后台线程，随时可能被
+    主进程回收），用户下次启动就拿到一个读不出来的配置。
+    """
+    temporary = None
     try:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=CONFIG_DIR, prefix="config.", suffix=".tmp", delete=False
+        ) as f:
+            temporary = Path(f.name)
             json.dump(config, f, indent=2)
+        temporary.replace(CONFIG_FILE)
     except Exception as e:
         logging.getLogger("WW_Manager").error(f"无法保存配置 {CONFIG_FILE}: {e}")
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)

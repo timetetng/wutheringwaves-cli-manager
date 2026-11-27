@@ -16,11 +16,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol
 from urllib.parse import quote, urljoin
 
-from ww_manager.base.errors import ConfigError, NetworkError, WWError
-from ww_manager.base.paths import LAUNCHER_CONFIG, SERVER_DIFF_CACHE_VERSION
+from ww_manager.base.errors import ConfigError, NetworkError, as_context
+from ww_manager.base.paths import SERVER_DIFF_CACHE_VERSION
 from ww_manager.base.paths import resource_rel_path as _resource_rel_path
 from ww_manager.base.verify import safe_file_md5
-from ww_manager.config import APPID_TO_SERVER, DIFF_CACHE_SERVERS, SERVER_CONFIGS, parse_major_minor
+from ww_manager.config import DIFF_CACHE_SERVERS, SERVER_CONFIGS, parse_major_minor
+from ww_manager.game.launcher import detect_server
+from ww_manager.game.servers import channel_urls, fetch_channel_info, index_url, pick_cdn_node, resources_base
 
 logger = logging.getLogger("WW_Manager")
 
@@ -120,16 +122,8 @@ def checkout(deps: CheckoutDeps, target_server: str, force_sync: bool = False, f
 
 def _detect_current_server(deps: CheckoutDeps) -> str:
     """从本地配置读取当前已安装服；读不到则回退 deps.server_type。"""
-    cfg_file = deps.game_folder / LAUNCHER_CONFIG
-    if cfg_file.exists():
-        try:
-            d = json.loads(cfg_file.read_text(encoding="utf-8"))
-            srv = APPID_TO_SERVER.get(d.get("appId"))
-            if srv:
-                return srv
-        except Exception:
-            pass
-    return deps.server_type
+    # 与 game.launcher 共用同一个读取实现：这里多一层「回退到本次命令的 server_type」。
+    return detect_server(deps.game_folder, None) or deps.server_type
 
 
 def _fetch_server_context(deps: CheckoutDeps, server: str) -> Dict[str, Any]:
@@ -140,28 +134,19 @@ def _fetch_server_context(deps: CheckoutDeps, server: str) -> Dict[str, Any]:
     if server not in SERVER_CONFIGS:
         raise ConfigError(f"无效的服务器类型: {server}")
     cfg = SERVER_CONFIGS[server]
-    info = None
-    # api_urls 是可选的备用入口列表；统一成字符串再遍历，别把元组里的类型漏进来。
-    urls = [str(u) for u in (cfg.get("api_urls") or (cfg["api_url"],))]
-    for url in urls:
-        data = deps._http_get_json(url)
-        if isinstance(data, dict) and (data.get("default") or data.get("resourcePacks")):
-            info = deps._normalize_channel_index(data)
-            break
+    info = fetch_channel_info(channel_urls(cfg), deps._http_get_json)
     if not info:
         raise NetworkError(f"无法获取 {server} 服启动器配置信息")
     default = info.get("default") or {}
     version = default.get("version", "")
-    nodes = default.get("cdnList", [])
-    valid = [n for n in nodes if n.get("K1") == 1 and n.get("K2") == 1]
-    if not valid:
+    cdn = pick_cdn_node(info)
+    if not cdn:
         raise NetworkError(f"{server} 服没有可用的 CDN 节点")
-    cdn = max(valid, key=lambda x: x["P"])["url"]
-    res_base = (default.get("resourcesBasePath") or default.get("baseUrl") or "").rstrip("/")
-    uri = (default.get("config") or {}).get("indexFile")
-    if not uri:
+    res_base = resources_base(info)
+    url = index_url(info, cdn)
+    if not url:
         raise NetworkError(f"{server} 服配置缺少文件清单地址")
-    idx = deps._http_get_json(urljoin(cdn, uri))
+    idx = deps._http_get_json(url)
     if not idx:
         raise NetworkError(f"无法下载 {server} 服文件清单")
     return {
@@ -323,7 +308,7 @@ def _isolate_src_only(deps: CheckoutDeps, src: str, dest: str) -> None:
     try:
         os.remove(game_path)
     except OSError as e:
-        raise WWError(f"隔离源服文件失败 {game_path}: {e}") from e
+        raise as_context(e, f"隔离源服文件失败 {game_path}: {e}") from e
     deps.md5_cache.clear(game_path)
     logger.debug(f"已隔离仅{src}存在的文件: {dest}")
 

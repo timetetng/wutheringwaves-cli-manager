@@ -85,6 +85,24 @@ class CountingSemaphore:
         self._sem.release()
 
 
+class RecordingProgress:
+    """记录每次 update 的最小假进度条：断言「总条有没有走过头」。"""
+
+    def __init__(self):
+        self.tasks = []
+        self.updates = []
+
+    def add_task(self, description=None, total=None, **kwargs):
+        self.tasks.append(total)
+        return len(self.tasks) - 1
+
+    def update(self, task_id, **kwargs):
+        self.updates.append((task_id, kwargs))
+
+    def remove_task(self, task_id):
+        pass
+
+
 class DownloadSegmentTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -136,6 +154,73 @@ class DownloadSegmentTests(unittest.TestCase):
         self.server.allow_range = False
         self.assertTrue(download_single_file(self.url, dest, len(PAYLOAD), expected_md5=md5(PAYLOAD)))
         self.assertEqual(dest.read_bytes(), PAYLOAD)
+
+    def test_progress_never_rewinds_when_cdn_ignores_range(self):
+        """CDN 忽略 Range 时要从头覆盖：本任务的条可以归零，总进度条只能前进。
+
+        以前 `reported` 同时当「绝对 completed」和「增量累加」用，复位那一下
+        delta 变成负数，总进度条当场倒退。
+        """
+
+        recorded = RecordingProgress()
+        dest = self.root / "resume.pak"
+        resume_from = 1024 * 1024
+        temp = dest.with_suffix(dest.suffix + ".temp")
+        temp.write_bytes(PAYLOAD[:resume_from])
+        self.server.allow_range = False
+        with patch.object(download, "SEGMENT_THRESHOLD", len(PAYLOAD) * 2):
+            self.assertTrue(
+                download_single_file(
+                    self.url,
+                    dest,
+                    len(PAYLOAD),
+                    progress=recorded,  # type: ignore[arg-type]
+                    overall_task_id=1,
+                    expected_md5=md5(PAYLOAD),
+                )
+            )
+        self.assertEqual(dest.read_bytes(), PAYLOAD)
+        overall = [kwargs for task, kwargs in recorded.updates if task == 1]
+        advances = [kwargs["advance"] for kwargs in overall if "advance" in kwargs]
+        self.assertTrue(advances, "总进度条应当收到过增量")
+        self.assertTrue(all(a >= 0 for a in advances), f"总进度条出现倒退: {advances}")
+        self.assertEqual(sum(advances), len(PAYLOAD), "总进度条最终应正好等于文件大小")
+        own = [kwargs["completed"] for task, kwargs in recorded.updates if task == 0 and "completed" in kwargs]
+        self.assertEqual(own[-1], len(PAYLOAD))
+
+    def test_retry_after_failed_segment_does_not_overrun_total(self):
+        """「分段下载完整 → MD5 不符 → 丢弃重下」时总进度条不能超过 100%。
+
+        每次尝试的分段上报都从 0 累加：不封顶的话，重下一次总条就会走过两遍整份文件。
+        第一次写入坏内容，逼出真正的「丢弃 + 重试」分支——只在一个尝试里重复上报是测不到这条路径的。
+        """
+
+        recorded = RecordingProgress()
+        dest = self.root / "retry.pak"
+        attempts = []
+
+        def fake_segmented(url, temp_file, expected_size, report_bytes, session=None):
+            attempts.append(1)
+            report_bytes(expected_size)
+            temp_file.write_bytes(b"\0" * expected_size if len(attempts) == 1 else PAYLOAD)
+            return True
+
+        with patch.object(download, "_download_segmented", side_effect=fake_segmented):
+            self.assertTrue(
+                download_single_file(
+                    self.url,
+                    dest,
+                    len(PAYLOAD),
+                    progress=recorded,  # type: ignore[arg-type]
+                    overall_task_id=1,
+                    expected_md5=md5(PAYLOAD),
+                )
+            )
+        self.assertGreaterEqual(len(attempts), 2, "这条用例必须真的重试一次，否则测不到丢弃分支")
+        self.assertEqual(dest.read_bytes(), PAYLOAD)
+        advances = [kwargs["advance"] for task, kwargs in recorded.updates if task == 1 and "advance" in kwargs]
+        self.assertEqual(sum(advances), len(PAYLOAD), "总进度条被重复累加")
+        self.assertTrue(all(a >= 0 for a in advances), f"总进度条出现倒退: {advances}")
 
     def test_wrong_md5_keeps_no_dest(self):
         dest = self.root / "bad.pak"

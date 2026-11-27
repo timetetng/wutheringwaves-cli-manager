@@ -9,10 +9,8 @@
 既有测试的 patch 静静失效、变成假绿。
 """
 
-import json
 import logging
 import os
-import re
 import sys
 import threading
 import webbrowser
@@ -26,23 +24,18 @@ from typing_extensions import Annotated
 
 from ww_manager.base.appconfig import load_app_config, save_app_config
 from ww_manager.base.http import request_json
+from ww_manager.base.versions import parse_version
 from ww_manager.commands import interactive
 from ww_manager.commands import log as log_commands
 from ww_manager.commands import status as status_commands
 from ww_manager.commands import update as update_commands
 from ww_manager.config import APPID_TO_SERVER
 from ww_manager.core import WGameManager, WWError
-from ww_manager.game.launcher import detect_server
+from ww_manager.game.launcher import detect_server, parse_launcher_config
 
 __version__ = metadata.version("ww-manager")
 
-TIER_NAMES = interactive.TIER_NAMES
 UNTESTED_HELP = "已废弃：国际服已改用官方画质清单，此参数不再生效"
-
-
-def parse_version(version_str: str) -> tuple:
-    """版本号"""
-    return tuple(map(int, re.findall(r"\d+", str(version_str))))
 
 
 def check_pypi_version_silent():
@@ -158,15 +151,6 @@ def _configure_untested(allowed: bool) -> None:
         logger.warning("--allow-untested 已废弃：国际服使用官方画质清单，该参数不再有任何作用")
 
 
-def _read_launcher_config(path: Path) -> dict:
-    """读启动器写的 launcherDownloadConfig.json；不存在就当空。"""
-    cfg_file = path / "launcherDownloadConfig.json"
-    data = json.loads(cfg_file.read_text(encoding="utf-8")) if cfg_file.exists() else {}
-    if not isinstance(data, dict):
-        raise ValueError("本地配置不是 JSON 对象")
-    return data
-
-
 @app.callback()
 def main(
     ctx: typer.Context,
@@ -245,7 +229,8 @@ def status(ctx: typer.Context):
     """查看状态"""
     path = get_game_path(ctx)
     try:
-        data = _read_launcher_config(path)
+        data = parse_launcher_config(path)
+        # data 已在手，别为了 appId 再读文件；detect_server 是给「只有路径」的调用方用的。
         server = APPID_TO_SERVER.get(str(data.get("appId", "")), "cn")
         manager = WGameManager(path, server)
         status_commands.render_status(
@@ -254,7 +239,6 @@ def status(ctx: typer.Context):
             active_tier=manager._read_resource_state()["active_tier"],
             tool_version=__version__,
             latest=load_app_config().get("latest_available_version"),
-            parse_version=parse_version,
         )
     except (WWError, OSError, ValueError) as e:
         typer.secho(f"读取状态失败: {e}", fg="red")

@@ -171,7 +171,6 @@ class UrlAndPathTests(unittest.TestCase):
             self.manager._get_staged_patch_path(download_dir, "Client/a.pak"),
             download_dir / "krpdiff_temp" / "Client" / "a.pak",
         )
-        self.assertIn("full_download_temp", str(self.manager._get_fallback_download_path("Client/a.pak")))
         self.assertIn("repair_download_temp", str(self.manager._get_repair_download_path("Client/a.pak")))
 
     def test_pack_directories_are_namespaced(self):

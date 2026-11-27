@@ -27,7 +27,20 @@ from ww_manager.base.errors import NetworkError
 
 logger = logging.getLogger("WW_Manager")
 
-USER_AGENT = "WW-Manager/2.0"
+
+def _tool_version() -> str:
+    """包里声明的版本号；取不到就退到 ``unknown``（UA 不该让模块 import 失败）。"""
+    try:
+        from importlib.metadata import PackageNotFoundError, version
+
+        return version("ww-manager")
+    except (PackageNotFoundError, ValueError):
+        return "unknown"
+
+
+# UA 只在这里拼一次：chunk_repair 与 download 都从这里导入。
+# 写死版本的旧副本停在 2.0，而包早已是 2.x——发出去的 UA 一直谎报版本。
+USER_AGENT = f"WW-Manager/{_tool_version()}"
 JSON_TIMEOUT = 30.0
 TOOL_TIMEOUT = 60.0
 RETRIES = 3

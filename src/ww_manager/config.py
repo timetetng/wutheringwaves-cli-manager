@@ -96,6 +96,5 @@ def resource_config_urls(server_type: str) -> tuple:
 
 
 # 兼容旧引用（官服）
-RESOURCE_CONFIG_URLS = resource_config_urls("cn")
 
 APPID_TO_SERVER = {v["appId"]: k for k, v in SERVER_CONFIGS.items()}

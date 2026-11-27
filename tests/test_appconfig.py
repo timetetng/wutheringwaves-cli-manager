@@ -62,9 +62,16 @@ class LoadSaveTests(unittest.TestCase):
         self.assertEqual(appconfig.load_app_config()["latest_available_version"], "2.5.0")
 
     def test_write_failure_is_logged_not_raised(self):
-        with patch("builtins.open", side_effect=OSError("只读文件系统")):
+        with patch.object(appconfig.tempfile, "NamedTemporaryFile", side_effect=OSError("只读文件系统")):
             with self.assertLogs("WW_Manager", level="ERROR"):
                 appconfig.save_app_config({"x": 1})
+
+    def test_failed_write_keeps_previous_config_readable(self):
+        appconfig.save_app_config({"default_path": "/tmp/game"})
+        with patch.object(appconfig.tempfile, "NamedTemporaryFile", side_effect=OSError("磁盘满")):
+            appconfig.save_app_config({"default_path": "/tmp/other"})
+        # 原子替换：写失败时旧文件原封不动，而不是半截 JSON 或空文件。
+        self.assertEqual(appconfig.load_app_config(), {"default_path": "/tmp/game"})
 
 
 if __name__ == "__main__":

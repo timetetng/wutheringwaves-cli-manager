@@ -23,10 +23,10 @@ if TYPE_CHECKING:  # 进度条由 ui/ 渲染，这里只借用类型名
 
 from ww_manager.base import verify
 from ww_manager.base.errors import DownloadSpaceError, NetworkError
+from ww_manager.base.http import USER_AGENT
 
 logger = logging.getLogger("WW_Manager")
 
-USER_AGENT = "WW-Manager/2.0"
 
 # 大文件分段下载参数，与 aria2 默认习惯对齐（-x16 -s16）；可用环境变量覆盖。
 DEFAULT_SEGMENTS = 16
@@ -139,14 +139,6 @@ class _DownloadCancelled(Exception):
 
 
 default_session = DownloadSession()
-
-
-def _enter_download() -> None:
-    default_session.enter()
-
-
-def _exit_download() -> None:
-    default_session.exit()
 
 
 def download_cancelled() -> bool:
@@ -447,29 +439,40 @@ def download_single_file(
         task_id = progress.add_task(description=dest.name, total=expected_size if expected_size > 0 else None)
 
     temp_file = dest.with_suffix(dest.suffix + ".temp")
-    reported = 0
+    # 总进度条只进不退：`granted` 记已经累加进去的字节数，是单调递增的高水位。
+    # 分成两个量是因为这里有两种上报方式：绝对量（update_progress，复位时会把
+    # completed 调小）与增量（report_bytes，分段下载）。共用一个变量时，CDN 忽略
+    # Range 触发的复位（resume_byte = 0）会让 delta 变成负数，总进度条当场倒退。
+    granted = 0
     progress_lock = threading.Lock()
 
     def update_progress(completed: int) -> None:
-        nonlocal reported
+        nonlocal granted
         if progress:
             with progress_lock:
-                delta = completed - reported
                 if task_id is not None:
                     progress.update(task_id, completed=completed)
-                if overall_task_id is not None and delta:
-                    progress.update(overall_task_id, advance=delta)
-                reported = completed
+                if overall_task_id is not None and completed > granted:
+                    progress.update(overall_task_id, advance=completed - granted)
+                    granted = completed
 
     def report_bytes(delta: int) -> None:
-        nonlocal reported
+        """分段下载的增量上报：本任务的条按 delta 走，总条按「还剩多少」封顶。
+
+        不封顶的话，一次「下载完整 → MD5 不符 → 丢弃重下」会让总条多走一整份文件
+        （每次尝试都从 0 开始累加），进度能到 200%。expected_size <= 0 表示大小未知，
+        此时无从封顶，按原样累加。
+        """
+        nonlocal granted
         if progress:
             with progress_lock:
                 if task_id is not None:
                     progress.update(task_id, advance=delta)
                 if overall_task_id is not None:
-                    progress.update(overall_task_id, advance=delta)
-                reported += delta
+                    step = delta if expected_size <= 0 else max(min(delta, expected_size - granted), 0)
+                    if step:
+                        progress.update(overall_task_id, advance=step)
+                        granted += step
 
     verified_digest: List[Optional[str]] = [None]
 
@@ -494,8 +497,10 @@ def download_single_file(
 
     def accept() -> bool:
         """校验通过后落盘，并把已算出的摘要回报给调用方（名单没给 md5 时不回报）。"""
-        clear_segment_state(temp_file)
+        # 先替换再清状态：替换失败时临时文件与分段状态都还在，续传能接着用；
+        # 反过来先清状态，文件没换成，下次就只剩一个来历不明的 .temp。
         temp_file.replace(dest)
+        clear_segment_state(temp_file)
         update_progress(expected_size)
         digest = verified_digest[0]
         if on_verified is not None and digest and expected_md5 is not None and digest == expected_md5.lower():

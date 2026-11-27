@@ -37,6 +37,24 @@ PACK_PLAN = f"{INCREMENTAL_DIR}/{PACKS_SUBDIR}/plan.json"
 PACK_HISTORY = f"{CACHE_DIR}/{PACKS_SUBDIR}/plan.json"
 
 # 增量下载目录内固定文件名
+# 档位内容目录：清单里的 dest 与磁盘上的相对路径都以它为前缀。
+#
+# 这是**路径布局**而不是游戏规则：base 只负责「归档到哪个目录」，档位的顺序、
+# 中文名与语义都在 game/tiers.py（那边用 tuple(TIER_CONTENT_DIRS) 取键集，
+# 所以加档位只有这一张表要改）。此前字符串散在 commands/{resource,interactive}
+# 与 incremental/engine 的包名校验里，共 5 处各拼一次。
+TIER_CONTENT_DIRS = {
+    "hd": "Client/Content/HD",
+    "sd": "Client/Content/SD",
+    "uhd": "Client/Content/UHD",
+}
+
+
+def tier_content_dir(tier: str) -> str:
+    """档位的内容目录（POSIX 相对路径，无结尾斜杠）。"""
+    return TIER_CONTENT_DIRS[tier]
+
+
 INDEX_FILE = "indexFile.json"
 VERSION_INFO = "version_info.json"
 

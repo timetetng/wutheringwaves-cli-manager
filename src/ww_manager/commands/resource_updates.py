@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Protocol
 
 from ww_manager.base.chunk_repair import repair_file as _repair_file
 from ww_manager.base.download import download_cancelled
-from ww_manager.base.errors import ConfigError, IncrementalError, NetworkError, WWError
+from ww_manager.base.errors import ConfigError, IncrementalError, NetworkError, WWError, as_context
 from ww_manager.base.paths import (
     CACHE_DIR,
     INCREMENTAL_DIR,
@@ -18,6 +18,7 @@ from ww_manager.base.paths import (
     PACK_HISTORY,
     PACK_PLAN,
     PACKS_SUBDIR,
+    TIER_CONTENT_DIRS,
     VERSION_INFO,
 )
 from ww_manager.base.verify import check_files
@@ -75,6 +76,9 @@ class UpdaterDeps(Protocol):
 class PackIncrementalManager(IncrementalManager):
     """给现有引擎绑定独立包的版本、配置和缓存，禁止写主版本。"""
 
+    # 基类的 pack_name 可以是 None（整体更新），这里永远有值。
+    pack_name: str
+
     def __init__(self, owner: UpdaterDeps, name: str, entry: Dict, plan: Dict, *, force_space: bool = False):
         self.owner = owner
         self.pack_name = name
@@ -115,7 +119,7 @@ class PackIncrementalManager(IncrementalManager):
             if installed:
                 prefix = tuple(p.lower() for p in rel.parts[:3])
                 if self.pack_name == "common":
-                    if prefix[:2] == ("client", "content") and prefix[2:] in (("hd",), ("sd",), ("uhd",)):
+                    if prefix[:2] == ("client", "content") and len(prefix) > 2 and prefix[2] in TIER_CONTENT_DIRS:
                         raise ConfigError(f"common 清单越界到档位目录: {dest}")
                     if rel.parts[0].startswith((".", "wwm_", "launcherDownloadConfig")):
                         raise ConfigError(f"common 清单试图覆盖管理记录: {dest}")
@@ -251,7 +255,9 @@ class PackIncrementalManager(IncrementalManager):
         self.owner._record_resource_pack(self.pack_name, version)
 
     def _apply_delete_files(self, delete_files):
-        existing = sum((self.game_folder / _resource_rel_path(dest)).exists() for dest in delete_files)
+        # 只数普通文件：父类会跳过目录与非法路径，用 exists() 计数会把目录算成
+        # 「该删却没删」，整次 apply 因此被判定失败。
+        existing = sum((self.game_folder / _resource_rel_path(dest)).is_file() for dest in delete_files)
         removed = super()._apply_delete_files(delete_files)
         if removed != existing:
             raise IncrementalError(f"{self.pack_name} 废弃资源未能全部删除，未登记新版本")
@@ -465,7 +471,7 @@ class ResourceUpdater:
                 logger.info("预下载完成；版本正式开放（维护结束）前请勿 apply，也不要启动游戏")
             return True
         except (OSError, IncrementalError) as e:
-            raise WWError(f"分包增量下载失败: {e}") from e
+            raise as_context(e, f"分包增量下载失败: {e}") from e
 
     def _validate_sources(self, plan: Dict) -> None:
         for name, entry in plan["packs"].items():
@@ -487,8 +493,12 @@ class ResourceUpdater:
                     continue
                 engine = PackIncrementalManager(self.owner, name, entry, plan, force_space=force_space)
                 directory = engine.download_dir
-                info = json.loads((directory / "version_info.json").read_text(encoding="utf-8"))
-                index = json.loads((directory / "indexFile.json").read_text(encoding="utf-8"))
+                try:
+                    info = json.loads((directory / "version_info.json").read_text(encoding="utf-8"))
+                    index = json.loads((directory / "indexFile.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError) as e:
+                    # 带上包名与文件名：否则只会得到一句「分包增量应用失败: ...」
+                    raise ConfigError(f"{name} 缓存元数据无法读取（{directory}）: {e}") from e
                 if (
                     info
                     != {
@@ -541,10 +551,10 @@ class ResourceUpdater:
                         progress.remove_task(overall)
 
                         for name, engine, _groups in prepared:
-                            stats.add(name, results.get(id(engine), {}))
+                            stats.add(name, results.get(engine.result_key, {}))
                         done, failed = [], []
                         for name, engine, _groups in prepared:
-                            own = results.get(id(engine), {})
+                            own = results.get(engine.result_key, {})
                             if any(r in ("failed", "partial_failed") for r in own.values()):
                                 failed.append(name)
                             else:
@@ -569,11 +579,13 @@ class ResourceUpdater:
             )
             self.owner._write_local_json(LAUNCHER_CONFIG, cfg)
             self.owner._write_local_json(HISTORY, plan)
-            self.owner._managed_path(PLAN).unlink()
+            # 计划文件可能已被外部删掉（用户手动清理、上一次跑完没写历史）；
+            # 此时更新其实已经成功，不该因为最后一步而报失败。
+            self.owner._managed_path(PLAN).unlink(missing_ok=True)
             report_apply(stats)
             return True
         except (OSError, ValueError, IncrementalError) as e:
-            raise WWError(f"分包增量应用失败: {e}；请勿启动游戏，可重跑命令继续") from e
+            raise as_context(e, f"分包增量应用失败: {e}；请勿启动游戏，可重跑命令继续") from e
 
     def verify(self, *, force_space: bool = False) -> bool:
         if self.has_pending_plan():

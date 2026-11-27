@@ -9,13 +9,15 @@
 
 import logging
 import sys
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, List, Optional
 
 import typer
 from prompt_toolkit.application import Application
 
 from ww_manager.base.errors import WWError
+from ww_manager.base.paths import tier_content_dir
 from ww_manager.game.launcher import detect_server
+from ww_manager.game.tiers import DEFAULT_TIER, TIER_MENU_ORDER, TIER_NAMES
 from ww_manager.ui.menu import MenuOption, MenuShortcut, build_selection_menu
 
 if TYPE_CHECKING:  # 仅供类型标注：真实对象由 cli.py 注入，避免这一层 import core。
@@ -23,7 +25,6 @@ if TYPE_CHECKING:  # 仅供类型标注：真实对象由 cli.py 注入，避免
 
 logger = logging.getLogger("WW_Manager")
 
-TIER_NAMES = {"sd": "流畅", "hd": "高清", "uhd": "极致"}
 SERVER_NAMES = {"cn": "官服", "bilibili": "哔哩哔哩服", "global": "国际服"}
 
 
@@ -58,11 +59,11 @@ def select_server(path, *, title: str) -> Optional[str]:
     return selected.key if selected is not None else None
 
 
-def select_tier(title: str, *, current: str = "hd") -> Optional[str]:
+def select_tier(title: str, *, current: str = DEFAULT_TIER) -> Optional[str]:
     """档位菜单；用于首次下载时挑一个档位。"""
     choice = run_menu(
         build_selection_menu(
-            [MenuOption(key, f"{key.upper()} · {name}") for key, name in TIER_NAMES.items()],
+            [MenuOption(tier, f"{tier.upper()} · {TIER_NAMES[tier]}") for tier in TIER_MENU_ORDER],
             current,
             title=title,
             current_label="默认下载",
@@ -73,7 +74,7 @@ def select_tier(title: str, *, current: str = "hd") -> Optional[str]:
 
 def confirm_resource_removal(manager: "WGameManager", tier: str) -> bool:
     """删档位前的确认；把「删哪些东西」写清楚，默认是「不删」。"""
-    directory = manager.game_folder / "Client" / "Content" / tier.upper()
+    directory = manager.game_folder / tier_content_dir(tier)
     try:
         return typer.confirm(
             f"确定删除 {tier.upper()} · {TIER_NAMES[tier]} 档位吗？\n目录：{directory}\n"
@@ -92,8 +93,13 @@ def run_resource_menu(manager: "WGameManager", *, force_space: bool = False) -> 
     不可选，避免用户点进去才在下载阶段被拒。
     """
     focused_key = None
+    rows: List[dict] = []
+    stale = True
     while True:
-        rows = manager.resource_menu_data()
+        # 预检会对每个未安装档位算 MD5，只在磁盘状态变了（删档位）之后重算。
+        if stale:
+            rows = manager.resource_menu_data()
+            stale = False
         free = manager.available_disk_space()
         options = []
         for row in rows:
@@ -142,6 +148,7 @@ def run_resource_menu(manager: "WGameManager", *, force_space: bool = False) -> 
             focused_key = selected.key
             if confirm_resource_removal(manager, selected.key):
                 manager.remove_resource_tier(selected.key)
+                stale = True
             continue
         row = next(row for row in rows if row["tier"] == selected.key)
         manager.select_resource_tier(selected.key, row["prepared"], force_space=force_space)

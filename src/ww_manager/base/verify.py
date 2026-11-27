@@ -291,8 +291,7 @@ def check_files(
 
         不承这笔差额的话，命中缓存的部分永远不会被推进，进度条最终停在半途。
         """
-        key, verdict, expected = result
-        status[key] = verdict
+        key, _verdict, expected = result
         if bar is None or task_id is None:
             return
         if byte_mode:

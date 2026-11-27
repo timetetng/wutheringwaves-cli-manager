@@ -15,8 +15,10 @@ from unittest.mock import patch
 from typer.testing import CliRunner
 
 from ww_manager.cli import app
+from ww_manager.commands import resource_updates as updates_module
 from ww_manager.commands.resource_updates import HISTORY, PLAN, PackIncrementalManager, ResourceUpdater
 from ww_manager.core import ConfigError, DiskSpaceError, NetworkError, WGameManager, WWError
+from ww_manager.incremental import engine as engine_module
 
 OLD = b"old-release-data"
 NEW = b"new-release-resource-content"
@@ -511,6 +513,45 @@ class ResourceUpdateTests(unittest.TestCase):
         (self.root / ".ww_manager/state.json").unlink()
         self.assertEqual(self.owner.current_resource_tier(), "hd")
 
+    def test_state_without_active_tier_key_is_treated_as_no_selection(self):
+        # 旧版本写过的文件没有这个键。以前校验用 .get() 放行、返回的 dict 却不补键，
+        # 于是所有消费者下标访问时抛 KeyError——那不是 WWError，CLI 接不住。
+        self.owner._write_local_json(".ww_manager/state.json", {"versions": {}, "incomplete": []})
+        self.assertIsNone(self.owner._read_resource_state()["active_tier"])
+        self.assertEqual({s["tier"] for s in self.owner.resource_tier_status()}, {"hd", "sd", "uhd"})
+
+    def test_delete_entry_that_is_a_directory_is_refused_before_apply(self):
+        # deleteFiles 里出现目录时，校验阶段就拒绝（父类会跳过目录，子类却按 exists()
+        # 计数——两种口径对不上就会把成功的 apply 说成失败）。这里锁住「更早拒绝」这条线。
+        stale_dir = self.root / "Client/Content/UHD/stale_dir"
+        stale_dir.mkdir(parents=True, exist_ok=True)
+        (stale_dir / "inner.pak").write_bytes(OLD)
+        self.set_index(
+            "uhd",
+            {
+                "resource": [file_item(destination("uhd"))],
+                "deleteFiles": ["Client/Content/UHD/stale_dir"],
+            },
+        )
+        with self.assertRaisesRegex(ConfigError, "不是普通文件"):
+            self.updater.download()
+        self.assertTrue(stale_dir.is_dir())
+
+    def test_apply_succeeds_when_plan_file_vanished_mid_run(self):
+        # 计划文件在 apply 期间被外部删掉（用户清理、或上次跑完没写历史）时，
+        # 更新其实已经做完；末尾的 unlink 不该把成功变成失败。
+        self.assertTrue(self.updater.download())
+        original = ResourceUpdater._validate_sources
+
+        def validate_then_lose_plan(updater, plan):
+            original(updater, plan)
+            (self.root / PLAN).unlink(missing_ok=True)
+
+        with patch.object(ResourceUpdater, "_validate_sources", autospec=True, side_effect=validate_then_lose_plan):
+            self.assertTrue(self.owner.apply_incremental())
+        self.assertEqual(self.read_json("launcherDownloadConfig.json")["version"], TARGET)
+        self.assertFalse((self.root / PLAN).exists())
+
     def test_pending_verify_cannot_promote_version(self):
         self.assertTrue(self.updater.download())
         with self.assertRaisesRegex(ConfigError, "尚未应用"):
@@ -709,8 +750,6 @@ class ResourceUpdateTests(unittest.TestCase):
         with patch.object(self.owner, "available_disk_space", return_value=0):
             with self.assertRaises(DiskSpaceError):
                 engine._download_full_file_to_stage(item, staged)
-            with self.assertRaises(DiskSpaceError):
-                engine._download_full_file(item, self.root / destination("uhd"))
         self.assertEqual(staged.read_bytes(), b"partial")
         self.assertEqual((self.root / destination("uhd")).read_bytes(), OLD)
         self.assertEqual(self.server.requested, [])
@@ -718,9 +757,12 @@ class ResourceUpdateTests(unittest.TestCase):
     def test_fallback_force_reaches_download_and_verification(self):
         plan = self.updater._create_plan(None)
         engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan, force_space=True)
+        staged = self.root / ".ww_manager/cache/uhd-fallback.pak"
         with patch.object(self.owner, "available_disk_space", return_value=0):
-            self.assertTrue(engine._download_full_file(file_item(destination("uhd")), self.root / destination("uhd")))
-        self.assertEqual((self.root / destination("uhd")).read_bytes(), NEW)
+            self.assertTrue(engine._download_full_file_to_stage(file_item(destination("uhd")), staged))
+        self.assertEqual(staged.read_bytes(), NEW)
+        # 回退下载只写缓存，游戏目录要等迁移阶段才动。
+        self.assertEqual((self.root / destination("uhd")).read_bytes(), OLD)
 
     def test_global_incremental_checks_space_and_supports_force(self):
         self.owner.server_type = "global"
@@ -732,6 +774,31 @@ class ResourceUpdateTests(unittest.TestCase):
             self.assertFalse(any(url.startswith("/files/") for url in self.server.requested))
             self.assertTrue(self.owner.download_incremental(force_space=True))
         self.assertEqual((self.root / ".ww_manager/download/packs/hd/resources" / destination("hd")).read_bytes(), NEW)
+
+    def test_cached_files_are_hashed_once_per_run(self):
+        """缓存齐全时，同一份文件在一次命令里只该算一次 MD5。
+
+        预检、plan_download 的 krpdiff 判断、完整文件的 game/staged 双路径校验
+        原本各算一遍；现在全部复用预检那一遍。
+        """
+        self.assertTrue(self.updater.download())
+        seen = {}
+        real_check = engine_module.check_files
+
+        def counting_check(entries, **kwargs):
+            for _key, path, _size, _md5 in entries:
+                seen[path] = seen.get(path, 0) + 1
+            return real_check(entries, **kwargs)
+
+        with (
+            # 两个模块各自 `from ... import check_files`，只 patch 一个会漏掉另一半调用点。
+            patch.object(engine_module, "check_files", side_effect=counting_check),
+            patch.object(updates_module, "check_files", side_effect=counting_check),
+            patch.object(engine_module, "_calculate_file_md5", side_effect=AssertionError("不该重复算 MD5")),
+        ):
+            self.assertTrue(self.updater.download())
+        repeated = {path: count for path, count in seen.items() if count > 1}
+        self.assertEqual(repeated, {}, f"这些文件被重复校验: {repeated}")
 
     def test_patch_transport_size_not_output_size_is_checked(self):
         diff = b"patch"

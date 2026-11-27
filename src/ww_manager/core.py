@@ -3,7 +3,6 @@ import json
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import urljoin
 
 from rich.progress import (
     Progress,
@@ -43,7 +42,8 @@ from ww_manager.config import (
 )
 from ww_manager.game.hashes import MD5Cache
 from ww_manager.game.official import base_manifest, normalize_channel_index, tier_manifest
-from ww_manager.game.tiers import RESOURCE_TIERS, validate_tier
+from ww_manager.game.servers import channel_urls, fetch_channel_info, index_url, pick_cdn_node
+from ww_manager.game.tiers import DEFAULT_TIER, RESOURCE_TIERS, validate_tier
 from ww_manager.ui.progress import create_download_progress
 
 logger = logging.getLogger("WW_Manager")
@@ -99,32 +99,28 @@ class WGameManager:
     def launcher_info(self):
         if not self._launcher_info:
             logger.info(f"正在获取 {self.server_type} 服配置...")
-            for url in (str(u) for u in (self.config.get("api_urls") or (self.config["api_url"],))):
-                data = self._http_get_json(url)
-                if isinstance(data, dict) and (data.get("default") or data.get("resourcePacks")):
-                    self._launcher_info = self._normalize_channel_index(data)
-                    break
-            if not self._launcher_info:
+            info = fetch_channel_info(channel_urls(self.config), self._http_get_json)
+            if not info:
                 raise NetworkError("无法获取启动器配置信息")
+            self._launcher_info = info
         return self._launcher_info
 
     @property
     def cdn_node(self):
         if not self._cdn_node:
-            nodes = self.launcher_info["default"].get("cdnList", [])
-            valid_nodes = [n for n in nodes if n.get("K1") == 1 and n.get("K2") == 1]
-            if not valid_nodes:
+            node = pick_cdn_node(self.launcher_info)
+            if not node:
                 raise NetworkError("没有可用的 CDN 节点")
-            best = max(valid_nodes, key=lambda x: x["P"])
-            self._cdn_node = best["url"]
+            self._cdn_node = node
             logger.info(f"使用 CDN: {self._cdn_node}")
         return self._cdn_node
 
     @property
     def game_index(self):
         if not self._game_index:
-            uri = self.launcher_info["default"]["config"]["indexFile"]
-            url = urljoin(self.cdn_node, uri)
+            url = index_url(self.launcher_info, self.cdn_node)
+            if not url:
+                raise NetworkError("启动器配置缺少文件清单地址")
             logger.info("下载文件清单 (Index)...")
             self._game_index = self._http_get_json(url)
             if not self._game_index:
@@ -213,16 +209,14 @@ class WGameManager:
         return self.workspace.path(relative)
 
     def _read_local_config(self) -> Dict[str, Any]:
-        path = self._managed_path(LAUNCHER_CONFIG)
-        if not path.exists():
-            return {}
+        """读游戏原生配置；损坏就拒绝覆盖（下游会写回去，不能拿空 dict 顶）。"""
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or not isinstance(data.get("bundles", {}), dict):
-                raise ValueError("配置或 bundles 不是 JSON 对象")
-            return data
-        except (OSError, ValueError) as e:
+            data = self.workspace.read_json(LAUNCHER_CONFIG) or {}
+        except ConfigError as e:
             raise ConfigError(f"无法读取本地配置，拒绝覆盖: {e}") from e
+        if not isinstance(data, dict) or not isinstance(data.get("bundles", {}), dict):
+            raise ConfigError("无法读取本地配置，拒绝覆盖: 配置或 bundles 不是 JSON 对象")
+        return data
 
     def _write_local_json(self, relative: str, data: Dict[str, Any]) -> None:
         """原子替换单个配置文件，失败时保留旧文件。"""
@@ -232,13 +226,18 @@ class WGameManager:
         """档位选择由工具显式维护，不从目录或游戏启动参数推断。"""
         path = self._managed_path(STATE)
         if not path.exists():
-            return {"active_tier": "hd", "versions": {}, "incomplete": []}
+            return {"active_tier": DEFAULT_TIER, "versions": {}, "incomplete": []}
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict) or data.get("active_tier") not in (*RESOURCE_TIERS, None):
                 raise ValueError("当前档位非法")
             if not isinstance(data.get("versions"), dict) or not isinstance(data.get("incomplete", []), list):
                 raise ValueError("分包版本记录非法")
+            # 老版本写过的文件可能没有这个键：缺字段等同于「没选档位」，而不是损坏。
+            # 不能只靠上面的 .get() 放行——调用方都是直接下标访问，缺键会抛 KeyError，
+            # 那不是 WWError，cli 一层接不住。
+            data.setdefault("active_tier", None)
+            data.setdefault("incomplete", [])
             if any(not isinstance(v, str) or not v for v in data["versions"].values()):
                 raise ValueError("分包版本必须为非空字符串")
             return data
@@ -305,9 +304,6 @@ class WGameManager:
         return resource_cmd._resource_download_tasks(
             self, tier, prepared, force_check_md5, cache=cache, progress=progress
         )
-
-    def _tier_is_current(self, tier: str, version: str) -> bool:
-        return resource_cmd._tier_is_current(self, tier, version)
 
     def resource_menu_data(self) -> List[dict]:
         """只读获取官方清单与本地情况；不保存哈希缓存或改变安装记录。"""

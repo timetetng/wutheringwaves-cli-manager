@@ -17,11 +17,17 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol
 from urllib.parse import quote, urljoin
 
-from ww_manager.base.errors import ConfigError, NetworkError, WWError
-from ww_manager.base.paths import LAUNCHER_CONFIG, STATE, md5_cache_for_tier, tier_marker
+from ww_manager.base.errors import ConfigError, NetworkError, WWError, as_context
+from ww_manager.base.paths import (
+    LAUNCHER_CONFIG,
+    STATE,
+    md5_cache_for_tier,
+    tier_content_dir,
+    tier_marker,
+)
 from ww_manager.base.verify import check_files
 from ww_manager.game.hashes import MD5Cache
-from ww_manager.game.tiers import RESOURCE_TIERS
+from ww_manager.game.tiers import RESOURCE_TIERS, TIER_MENU_ORDER
 
 logger = logging.getLogger("WW_Manager")
 
@@ -159,9 +165,10 @@ def _resource_download_tasks(
     return tasks
 
 
-def _tier_is_current(deps: ResourceDeps, tier: str, version: str) -> bool:
-    state = next(s for s in deps.resource_tier_status() if s["tier"] == tier)
-    return state["state"] == "已安装" and state["version"] == version
+def _tier_is_current(states: Dict[str, dict], tier: str, version: str) -> bool:
+    """按已取到的档位状态表判断（状态表的读取含读 marker 与配置，不要每档位重读一次）。"""
+    state = states.get(tier) or {}
+    return state.get("state") == "已安装" and state.get("version") == version
 
 
 def resource_menu_data(deps: ResourceDeps) -> List[dict]:
@@ -170,11 +177,11 @@ def resource_menu_data(deps: ResourceDeps) -> List[dict]:
     bundle = deps.get_bundle_config()
     logger.info("正在读取各档位清单与本地文件，首次可能需要一些时间...")
     rows = []
-    for tier in ("sd", "hd", "uhd"):
+    for tier in TIER_MENU_ORDER:
         state = states[tier]
         try:
             prepared = deps._prepare_resource_tier(tier, bundle=bundle)
-            installed = _tier_is_current(deps, tier, prepared["version"])
+            installed = _tier_is_current(states, tier, prepared["version"])
             tasks = [] if installed else deps._resource_download_tasks(tier, prepared)
             rows.append(
                 {
@@ -194,7 +201,7 @@ def resource_menu_data(deps: ResourceDeps) -> List[dict]:
 def select_resource_tier(deps: ResourceDeps, tier: str, prepared: dict, force_space: bool = False) -> None:
     """菜单确认：同版本完整登记仅切换默认；其它情况校验、修复后选定。"""
     tier = deps._validate_tier(tier)
-    if _tier_is_current(deps, tier, prepared["version"]):
+    if _tier_is_current({s["tier"]: s for s in deps.resource_tier_status()}, tier, prepared["version"]):
         state = deps._read_resource_state()
         state["active_tier"] = tier
         deps._write_local_json(STATE, state)
@@ -303,7 +310,7 @@ def _install_resource_tier(
 def _cleanup_tier_stale_files(deps: ResourceDeps, tier: str, resources: List[dict], cache: MD5Cache) -> None:
     """仅删除独立缓存里曾管理过的旧资源，保留用户自行放置的文件。"""
     expected = {i["dest"] for i in resources}
-    prefix = f"Client/Content/{tier.upper()}/"
+    prefix = f"{tier_content_dir(tier)}/"
     for relative in list(cache.cache):
         if relative in expected or not relative.startswith(prefix):
             continue
@@ -314,7 +321,7 @@ def _cleanup_tier_stale_files(deps: ResourceDeps, tier: str, resources: List[dic
                 logger.debug(f"已清理档位旧文件: {relative}")
             cache.clear(path)
         except OSError as e:
-            raise WWError(f"清理档位旧文件失败 {relative}: {e}") from e
+            raise as_context(e, f"清理档位旧文件失败 {relative}: {e}") from e
 
 
 def _register_installed_tier(deps: ResourceDeps, tier: str, version: str, bundle: Dict[str, Any]) -> None:
@@ -350,7 +357,7 @@ def resource_tier_status(deps: ResourceDeps) -> List[dict]:
     for tier in RESOURCE_TIERS:
         record = cfg.get("bundles", {}).get(tier.upper(), {})
         marker = deps._managed_path(tier_marker(tier))
-        directory = deps._managed_path(f"Client/Content/{tier.upper()}")
+        directory = deps._managed_path(tier_content_dir(tier))
         try:
             data = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
             if not isinstance(data, dict):
@@ -385,7 +392,7 @@ def remove_resource_tier(deps: ResourceDeps, tier: str) -> None:
         selection["active_tier"] = None
     deps._write_local_json(STATE, selection)
     cfg = deps._read_local_config()
-    directory = deps._managed_path(f"Client/Content/{tier.upper()}")
+    directory = deps._managed_path(tier_content_dir(tier))
     cache = deps._managed_path(md5_cache_for_tier(tier))
     deps._managed_path(tier_marker(tier))
     # 先撤销完整安装标记，即使删除中途失败也不谎报完整。
@@ -395,7 +402,7 @@ def remove_resource_tier(deps: ResourceDeps, tier: str) -> None:
             shutil.rmtree(directory)
         cache.unlink(missing_ok=True)
     except OSError as e:
-        raise WWError(f"删除 {tier.upper()} 档位失败: {e}") from e
+        raise as_context(e, f"删除 {tier.upper()} 档位失败: {e}") from e
     logger.info(f"已移除 {tier.upper()} 档位；其它档位与基础资源未修改")
 
 
