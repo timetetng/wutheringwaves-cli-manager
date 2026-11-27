@@ -2,7 +2,6 @@
 import json
 import logging
 import os
-import re
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -46,6 +45,8 @@ from ww_manager.config import (
     resource_config_urls,
 )
 from ww_manager.game.hashes import MD5Cache
+from ww_manager.game.official import base_manifest, normalize_channel_index, tier_manifest
+from ww_manager.game.tiers import RESOURCE_TIERS, validate_tier
 from ww_manager.incremental import IncrementalManager
 from ww_manager.ui.progress import create_download_progress
 
@@ -100,34 +101,6 @@ class WGameManager:
             if not self._launcher_info:
                 raise NetworkError("无法获取启动器配置信息")
         return self._launcher_info
-
-    @staticmethod
-    def _normalize_channel_index(data: Dict[str, Any]) -> Dict[str, Any]:
-        """3.8 起启动器 index 改版：顶层 resourcePacks/cdnList，不再有 default。
-
-        合成 default 段，让基础版本、基础文件清单和 CDN 选择的旧路径继续可用。
-        """
-        if not isinstance(data, dict) or "default" in data:
-            return data
-        packs = data.get("resourcePacks")
-        common = packs.get("common") if isinstance(packs, dict) else None
-        if not isinstance(common, dict):
-            return data
-        cdn_list = data.get("cdnList") if isinstance(data.get("cdnList"), list) else []
-        data["default"] = {
-            "version": common.get("version"),
-            "cdnList": cdn_list,
-            "baseUrl": (common.get("baseUrl") or "").rstrip("/"),
-            "resourcesBasePath": (common.get("baseUrl") or "").rstrip("/"),
-            "resources": common.get("indexFile"),
-            "config": {
-                "version": common.get("version"),
-                "indexFile": common.get("indexFile"),
-                "baseUrl": (common.get("baseUrl") or "").rstrip("/"),
-                "patchConfig": common.get("patchConfig", []),
-            },
-        }
-        return data
 
     @property
     def cdn_node(self):
@@ -314,50 +287,24 @@ class WGameManager:
         # UE 会挂载 Paks 目录下所有 .pak，过期文件会覆盖新文件导致启动失败。
         self._cleanup_stale_files(res_list)
 
-    def _base_manifest(self, resources: Any, tier: str) -> List[dict]:
-        """保留当前渠道的公共文件；非 HD 安装不带入全量清单中的 HD。"""
-        if not isinstance(resources, list) or not resources:
-            raise ConfigError("基础资源清单为空或格式错误")
-        result = []
-        seen = set()
-        for item in resources:
-            try:
-                dest = item["dest"]
-                if not isinstance(dest, str) or dest.startswith(("/", "\\")):
-                    raise ValueError("dest 必须为相对路径")
-                rel = _resource_rel_path(dest)
-                parts = tuple(p.lower() for p in rel.parts)
-                if parts in (("client",), ("client", "content")):
-                    raise ValueError("不能将资源目录作为文件写入")
-                if parts[0].startswith((".", "wwm_", "launcherdownloadconfig")):
-                    raise ValueError("基础资源不能覆盖管理记录")
-                if len(parts) >= 3 and parts[:2] == ("client", "content") and parts[2] in self.RESOURCE_TIERS:
-                    if tier != "hd" or parts[2] != "hd":
-                        continue
-                size = int(item["size"])
-                md5 = item["md5"]
-                key = rel.as_posix().lower()
-                if size < 0 or not isinstance(md5, str) or not re.fullmatch(r"[0-9a-fA-F]{32}", md5):
-                    raise ValueError("文件大小或 MD5 非法")
-                if key in seen or any(":" in p or "\x00" in p for p in rel.parts):
-                    raise ValueError("重复或非法路径")
-                path = self._managed_path(rel.as_posix())
-                self._managed_path(rel.as_posix() + ".temp")
-                if path.exists() and not path.is_file():
-                    raise ValueError("目标不是普通文件")
-                seen.add(key)
-                result.append({**item, "dest": rel.as_posix(), "size": size, "md5": md5.lower()})
-            except (KeyError, TypeError, ValueError, IncrementalError) as e:
-                raise ConfigError(f"非法基础资源清单项 {item!r}: {e}") from e
-        if not result:
-            raise ConfigError("基础资源清单未包含公共文件")
-        if any(parent.as_posix().lower() in seen for i in result for parent in Path(i["dest"]).parents):
-            raise ConfigError("基础资源清单包含文件/目录路径冲突")
-        return result
-
     # --- 3.7+ 资源档位 (HD/SD/UHD) 基础包下载 ---
 
-    RESOURCE_TIERS = ("hd", "sd", "uhd")
+    @staticmethod
+    def _normalize_channel_index(data: Dict[str, Any]) -> Dict[str, Any]:
+        """官方 index 改版后的结构归一化，规则见 game/official.py。"""
+        return normalize_channel_index(data)
+
+    def _base_manifest(self, resources: Any, tier: str) -> List[dict]:
+        """基础清单校验，规则见 game/official.py。"""
+        return base_manifest(resources, tier, self._managed_path)
+
+    def _tier_manifest(self, tier: str, resources: Any, version: Optional[str] = None) -> List[dict]:
+        """档位清单校验，规则见 game/official.py。"""
+        return tier_manifest(tier, resources, version, self._managed_path)
+
+    @staticmethod
+    def _validate_tier(tier: str) -> str:
+        return validate_tier(tier)
 
     def get_bundle_config(self, config_url: Optional[str] = None) -> Dict[str, Any]:
         """获取当前渠道的画质配置；优先复用 index 自带的 resourcePacks。"""
@@ -386,12 +333,6 @@ class WGameManager:
                 return data
         raise NetworkError("无法获取有效的官方画质配置，请检查网络或更新工具后重试")
 
-    def _validate_tier(self, tier: str) -> str:
-        tier = tier.lower()
-        if tier not in self.RESOURCE_TIERS:
-            raise ConfigError(f"无效的资源档位: {tier} (可选: {', '.join(self.RESOURCE_TIERS)})")
-        return tier
-
     def _managed_path(self, relative: str) -> Path:
         """游戏目录内的受限路径：拒绝路径穿越与软链接，避免写到管理范围之外。"""
         return self.workspace.path(relative)
@@ -419,7 +360,7 @@ class WGameManager:
             return {"active_tier": "hd", "versions": {}, "incomplete": []}
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or data.get("active_tier") not in (*self.RESOURCE_TIERS, None):
+            if not isinstance(data, dict) or data.get("active_tier") not in (*RESOURCE_TIERS, None):
                 raise ValueError("当前档位非法")
             if not isinstance(data.get("versions"), dict) or not isinstance(data.get("incomplete", []), list):
                 raise ValueError("分包版本记录非法")
@@ -467,51 +408,6 @@ class WGameManager:
             pending.discard(pack)
         state["incomplete"] = sorted(pending)
         self._write_local_json(STATE, state)
-
-    def _tier_manifest(self, tier: str, resources: Any, version: Optional[str] = None) -> List[dict]:
-        """先验证整份清单，再允许创建文件、清理旧包或登记安装。"""
-        if not isinstance(resources, list) or not resources:
-            raise ConfigError("档位清单为空或格式错误")
-        result = []
-        seen = set()
-        for item in resources:
-            try:
-                dest = item["dest"]
-                if not isinstance(dest, str) or dest.startswith(("/", "\\")):
-                    raise ValueError("dest 必须为相对路径")
-                rel = _resource_rel_path(dest)
-                prefix = tuple(p.lower() for p in rel.parts[:3])
-                if len(rel.parts) > 4 and prefix == ("client", "saved", "resources"):
-                    # 3.8.0+ 官方把版本化可选包放 Client/Saved/Resources/<版本>/；只允许本档位目标版本目录。
-                    if not version or rel.parts[3] != version:
-                        raise ValueError("文件不在本版本 Saved/Resources 目录中")
-                    canonical = rel.as_posix()
-                elif len(rel.parts) < 4 or prefix != ("client", "content", tier):
-                    raise ValueError("文件不在当前档位目录中")
-                else:
-                    # Windows 清单可包含反斜杠，磁盘目录统一为 Client/Content/<TIER>。
-                    canonical = Path("Client", "Content", tier.upper(), *rel.parts[3:]).as_posix()
-                if canonical.lower() in seen:
-                    raise ValueError("存在重复文件路径")
-                if any(":" in p or "\x00" in p for p in rel.parts):
-                    raise ValueError("非法路径字符")
-                size = int(item["size"])
-                md5 = item["md5"]
-                if size < 0 or not isinstance(md5, str) or not re.fullmatch(r"[0-9a-fA-F]{32}", md5):
-                    raise ValueError("文件大小或 MD5 非法")
-                path = self._managed_path(canonical)
-                self._managed_path(canonical + ".temp")
-                if path.exists() and not path.is_file():
-                    raise ValueError("目标不是普通文件")
-                result.append({**item, "dest": canonical, "source": rel.as_posix(), "size": size, "md5": md5.lower()})
-                seen.add(canonical.lower())
-            except (KeyError, TypeError, ValueError, IncrementalError) as e:
-                raise ConfigError(f"非法档位清单项 {item!r}: {e}") from e
-        # 不允许同时将一个路径当作文件和目录。
-        paths = {i["dest"].lower() for i in result}
-        if any(parent.as_posix().lower() in paths for i in result for parent in Path(i["dest"]).parents):
-            raise ConfigError("档位清单包含文件/目录路径冲突")
-        return result
 
     def download_resource_tier(
         self,
@@ -759,7 +655,7 @@ class WGameManager:
         cfg = self._read_local_config()
         selection = self._read_resource_state()
         states = []
-        for tier in self.RESOURCE_TIERS:
+        for tier in RESOURCE_TIERS:
             record = cfg.get("bundles", {}).get(tier.upper(), {})
             marker = self._managed_path(tier_marker(tier))
             directory = self._managed_path(f"Client/Content/{tier.upper()}")
@@ -856,7 +752,7 @@ class WGameManager:
                 dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "Saved"]
                 relative = Path(dirpath).relative_to(self.game_folder)
                 if tuple(p.lower() for p in relative.parts) == ("client", "content"):
-                    dirnames[:] = [d for d in dirnames if d.lower() not in self.RESOURCE_TIERS]
+                    dirnames[:] = [d for d in dirnames if d.lower() not in RESOURCE_TIERS]
                 for name in filenames:
                     if name.startswith(".") or name.endswith((".temp", ".bak", ".tmp")):
                         continue

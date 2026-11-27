@@ -22,7 +22,8 @@ from ww_manager.base.appconfig import load_app_config, save_app_config
 from ww_manager.base.http import request_json
 from ww_manager.config import APPID_TO_SERVER
 from ww_manager.core import WGameManager, WWError
-from ww_manager.game.install import decrypt_client_log, detect_server, is_log_encrypted
+from ww_manager.game.launcher import detect_server
+from ww_manager.game.logs import decrypt_client_log, is_log_encrypted
 from ww_manager.ui.menu import MenuOption, MenuShortcut, build_selection_menu
 
 __version__ = metadata.version("ww-manager")

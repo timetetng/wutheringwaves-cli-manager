@@ -287,7 +287,7 @@ ww_manager/
 |---|---|---|
 | 3a | `base/`：errors paths fs http download chunk_repair verify | `ww_manager.download`→`base.download`（3）、`ww_manager.http`→`base.http` |
 | 3b | `ui/`：menu + 下载/apply 进度条与统计 | `ww_manager.cli.run_resource_menu` 等菜单接缝 |
-| 3c | `game/`：从 core.py 抽规则五模块 | `ww_manager.core.*`（10） |
+| 3c | `game/`：从 core.py 抽规则（hashes/launcher/logs/official/tiers） | `ww_manager.core.*`（10） |
 | 3d | `commands/`：拆 cli.py 9 命令 + 削 core.py 用例 | `ww_manager.cli.*`（49）、`resource_updates`（4） |
 | 3e | `incremental/`：拆包五模块 | `ww_manager.incremental.*`（23） |
 
@@ -304,7 +304,7 @@ ww_manager/
 | 2 | `http.py` 收敛 urllib/requests；`DownloadSession` 替代 `download.py` 全局状态 | 已完成（285 用例绿） |
 | 3a | `base/` 收拢外设地层（errors paths fs http download chunk_repair verify） | 已完成（287 用例绿） |
 | 3b | `ui/` 收拢展示层（menu / 进度条 / 统计文案） | 已完成（287 用例绿） |
-| 3c | `game/` 从 `core.py` 抽规则五模块 | 待做 |
+| 3c | `game/` 从 `core.py` 抽规则 | 已完成（287 用例绿） |
 | 3d | `commands/` 拆 `cli.py` 9 个命令，`core.py` 淡出为用例 | 待做 |
 | 3e | `incremental/` 拆包（remote protocol appliers engine scheduler） | 待做 |
 | 4 | CI：mypy（窄范围）、ruff `B/SIM/RUF`、coverage 报告 | 待做 |
@@ -379,6 +379,20 @@ ww_manager/
   流式落盘与 hasher、HEAD 被拒时返回 None、`request_bytes` 抛 `NetworkError`。
 
 ### 阶段 3 记录
+
+- **3c 完成（game/ 落地）**：`core.py` 从 1388 行降到 1137 行，抽出的规则模块：
+  - `game/hashes.py` —— MD5Cache（按 mtime_ns/ctime_ns/size 判新鲜）
+  - `game/launcher.py` —— `detect_server`（读 launcherDownloadConfig.json 的 appId）
+  - `game/logs.py` —— `_LOG_HEAD` / `decrypt_client_log` / `is_log_encrypted`
+  - `game/official.py` —— `normalize_channel_index`、`base_manifest`、`tier_manifest`
+  - `game/tiers.py` —— `RESOURCE_TIERS`、`validate_tier`
+- **命名返工**：第一版叫 `game/install.py`，但内容是日志解密与渠道判定，与「安装」无关；
+  用户指出后拆成 `launcher.py` + `logs.py`。
+- 清单校验函数从方法变成自由函数，把 `self._managed_path` 显式传成 `managed_path` 参数，
+  规则代码因此不持有管理器引用；`core.py` 保留三行委托，调用点与测试一行没改。
+- `config.py` 地位经用户拍板：仍是「游戏侧数据表」的唯一入口（服务器/CDN/资源路径/版本解析/
+  APPID 映射）；只有 `~/.config/ww_manager/config.json` 的读写移到 `base/appconfig.py`。
+  依赖守卫因此仍允许 `game` import `ww_manager.config`（纯数据 leaf）。
 
 - **3b 完成（ui/ 落地）**：`menu.py` 整体搬到 `ui/menu.py`；从 `incremental.py` 搬出
   四个列组件、`GroupActivityTracker`、`create_apply_progress`、`emit_progress_log`
