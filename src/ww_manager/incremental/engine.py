@@ -1,4 +1,4 @@
-# incremental.py
+# incremental/engine.py
 """
 增量更新模块：处理 krpdiff 增量包的下载和应用
 
@@ -19,11 +19,9 @@ import subprocess
 import tempfile
 import threading
 import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
-from dataclasses import dataclass, field
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import quote
 
 from rich.progress import (
     BarColumn,
@@ -35,27 +33,10 @@ from rich.progress import (
     TransferSpeedColumn,
 )
 
-from ww_manager.appliers import (
-    # 兼容重导出：这几个名字已搬到 appliers.py，cli/core/测试仍从本模块导入。
-    HPATCHZ_FILENAME,
-    HPATCHZ_REPO,
-    HPATCHZ_VERSION,
-    KRPATCH_BIN_NAME,
-    KRPATCH_FILENAME,
-    KRPATCH_RECORD,
-    KRPATCH_VERSION,
-    check_hpatchz_requirements,
-    check_patch_applier,
-    check_wine_available,
-    find_cached_krpatch,
-    get_hpatchz_path,
-    get_krpatch_path,
-)
 from ww_manager.base.chunk_repair import repair_file as _repair_file
 from ww_manager.base.download import (
     DownloadSpaceError,
     available_disk_space,
-    cancel_downloads,
     check_space_requirement,
     download_cancelled,
     download_single_file,
@@ -66,41 +47,32 @@ from ww_manager.base.paths import CACHE_DIR, INCREMENTAL_DIR, INDEX_FILE, LAUNCH
 from ww_manager.base.paths import is_diff_resource as _is_diff_resource
 from ww_manager.base.paths import resource_rel_path as _resource_rel_path
 from ww_manager.base.verify import check_files, file_matches, file_md5
+from ww_manager.incremental.appliers import (
+    check_hpatchz_requirements,
+    check_patch_applier,
+    get_hpatchz_path,
+    get_krpatch_path,
+)
+from ww_manager.incremental.protocol import (
+    build_index_url,
+    build_krpdiff_url,
+    group_size,
+    join_resource_url,
+    merge_patch_configs,
+    pick_patch,
+)
+from ww_manager.incremental.run import ApplyRun, ApplyStats
+from ww_manager.incremental.scheduler import APPLY_MAX_WORKERS, DownloadBatch, run_apply_jobs
 from ww_manager.ui.progress import (
     GroupActivityTracker,
     create_apply_progress,
-    create_download_progress,
     emit_progress_log,
 )
 from ww_manager.ui.report import report_apply
 
 logger = logging.getLogger("WW_Manager")
 
-__all__ = [
-    # 主体
-    "IncrementalManager",
-    "DownloadBatch",
-    "ApplyStats",
-    "APPLY_MAX_WORKERS",
-    # 已搬到 appliers.py 的兼容重导出
-    "HPATCHZ_FILENAME",
-    "HPATCHZ_REPO",
-    "HPATCHZ_VERSION",
-    "KRPATCH_BIN_NAME",
-    "KRPATCH_FILENAME",
-    "KRPATCH_RECORD",
-    "KRPATCH_VERSION",
-    "check_hpatchz_requirements",
-    "check_patch_applier",
-    "check_wine_available",
-    "find_cached_krpatch",
-    "get_hpatchz_path",
-    "get_krpatch_path",
-]
-
-# 应用阶段同时运行的增量包数量：取 4 是因为单组已经是多线程读写，
-# 再高只会让 md5 与写盘抢同一批带宽。
-APPLY_MAX_WORKERS = 4
+__all__ = ["IncrementalManager"]
 
 
 def _calculate_file_md5(file_path: Path) -> str:
@@ -130,44 +102,6 @@ def _repair_chunked(path: Path, url: Optional[str], item: Dict[str, Any], md5: O
 def _backup_path(path: Path) -> Path:
     """获取替换文件时使用的备份路径"""
     return path.with_suffix(path.suffix + ".bak")
-
-
-class ApplyStats:
-    """一次 apply 的合并统计。多个包共用一份，结束时只输出一次。"""
-
-    def __init__(self) -> None:
-        self.packs: List[str] = []
-        self.groups = 0
-        self.success = 0
-        self.skipped = 0
-        self.failed = 0
-        self.failed_groups: List[str] = []
-        self.moved = 0
-        self.reused = 0
-        self._started = time.monotonic()
-
-    def add(self, label: Optional[str], results: Dict[str, str]) -> None:
-        if label and label not in self.packs:
-            self.packs.append(label)
-        self.groups += len(results)
-        self.success += sum(1 for r in results.values() if r == "success")
-        self.skipped += sum(1 for r in results.values() if r == "skipped")
-        failed = [dest for dest, r in results.items() if r in ("failed", "partial_failed")]
-        self.failed += len(failed)
-        self.failed_groups += [f"{label}:{dest}" if label else dest for dest in failed]
-
-    @property
-    def elapsed(self) -> float:
-        return time.monotonic() - self._started
-
-    def describe(self) -> str:
-        scope = " + ".join(self.packs) if self.packs else "增量包"
-        if self.groups:
-            merged = f"合并 成功={self.success} 跳过={self.skipped} 失败={self.failed}（{self.groups} 组）"
-        else:
-            merged = "无差分合并组"
-        migrated = f"迁移 更新={self.moved} 已是目标版本={self.reused}"
-        return f"{scope} 增量完成: {merged}；{migrated}（用时 {self.elapsed:.1f}s）"
 
 
 def _safe_replace_file(src: Path, dest: Path, error_callback: Optional[Callable[[str], None]] = None) -> bool:
@@ -201,40 +135,6 @@ def _safe_replace_file(src: Path, dest: Path, error_callback: Optional[Callable[
             else:
                 logger.error(message)
         return False
-
-
-@dataclass
-class ApplyRun:
-    """一次「应用增量包」的全部可变状态。
-
-    以前这些字段直接挂在管理器上（`manager.applier`、`manager._apply_version_info`…），
-    但它们的寿命只是「一次 apply」：`prepare_apply` 写、`migrate_outputs` 读，
-    中途谁改了都看不出来，重跑一次还会继承上次的已验证记录。收在一个对象里后，
-    生命周期是显式的：`prepare_apply` 新建一份，调用链带着它走。
-    """
-
-    version_info: Dict[str, Any] = field(default_factory=dict)
-    # "krpatch"（原生）或 "hpatchz"（wine）；由 prepare_apply 决定。
-    applier: Optional[str] = None
-    krpatch_path: Optional[Path] = None
-    hpatchz_path: Optional[Path] = None
-    _verified_staged: set = field(default_factory=set)
-    _verified_lock: threading.Lock = field(default_factory=threading.Lock)
-
-    @property
-    def target_version(self) -> Optional[str]:
-        """本次要升到的版本；版本文件里没写就是 None。"""
-        return self.version_info.get("to_version")
-
-    def mark_staged_verified(self, dest: str) -> None:
-        """记录本次 apply 中已完成 MD5 校验的增量输出缓存。"""
-        with self._verified_lock:
-            self._verified_staged.add(dest)
-
-    def is_staged_verified(self, dest: str) -> bool:
-        """只看记录，不查文件；文件是否还在由调用方判。"""
-        with self._verified_lock:
-            return dest in self._verified_staged
 
 
 class IncrementalManager:
@@ -304,83 +204,54 @@ class IncrementalManager:
         return request_json(index_url)
 
     def _get_all_patch_configs(self) -> List[Dict]:
-        """获取所有 patchConfig，合并 predownload 和 default 两个来源"""
-        configs = []
-        predownload_configs = self.predownload_config.get("patchConfig", [])
-        if predownload_configs:
-            configs.extend(predownload_configs)
-            logger.debug(
-                f"从 predownload.config 获取 {len(predownload_configs)} 个 patchConfig: "
-                f"{[p.get('version') for p in predownload_configs[:5]]}..."
-            )
-        default_configs = self.default_config.get("patchConfig", [])
-        if default_configs:
-            # 避免重复（以 predownload 的为准）
-            predownload_versions = {p.get("version") for p in predownload_configs}
-            new_from_default = [p for p in default_configs if p.get("version") not in predownload_versions]
-            configs.extend(new_from_default)
-            logger.debug(
-                f"从 default.config 获取 {len(default_configs)} 个 patchConfig，去重后新增 {len(new_from_default)} 个"
-            )
-        return configs
+        """predownload 与 default 的 patchConfig 合并（同版本以 predownload 为准）。"""
+        return merge_patch_configs(self.predownload_config, self.default_config)
 
     def _find_matching_patch(self) -> Optional[Dict]:
-        """从 patchConfig 中找到匹配当前版本的增量配置（合并 predownload 和 default 来源）"""
-        patch_configs = self._get_all_patch_configs()
-        if not patch_configs:
+        """从 patchConfig 中找到匹配当前版本的增量配置。"""
+        configs = self._get_all_patch_configs()
+        if not configs:
             logger.debug("patchConfig 为空（predownload 和 default 均无 patchConfig）")
             return None
-
         current_version = self.get_current_version()
         if not current_version:
             logger.debug("无法获取当前游戏版本（launcherDownloadConfig.json 不存在或无效）")
             return None
-
-        for patch in patch_configs:
-            if patch.get("version") == current_version:
-                logger.debug(
-                    f"匹配到增量配置: version={current_version}, "
-                    f"indexFile={patch.get('indexFile', 'N/A')[:80]}, "
-                    f"baseUrl={patch.get('baseUrl', 'N/A')}, "
-                    f"size={patch.get('size', 0) / 1024 / 1024:.0f}MB"
-                )
-                return patch
-
-        available = [p.get("version") for p in patch_configs]
+        patch = pick_patch(configs, current_version)
+        if patch is None:
+            available = [p.get("version") for p in configs]
+            logger.debug(
+                f"当前版本 {current_version} 不在 {len(available)} 个 patchConfig 中，"
+                f"可用版本范围: {available[0]} ~ {available[-1]}"
+            )
+            return None
         logger.debug(
-            f"当前版本 {current_version} 不在 {len(available)} 个 patchConfig 中，"
-            f"可用版本范围: {available[0]} ~ {available[-1]}"
+            f"匹配到增量配置: version={current_version}, "
+            f"indexFile={patch.get('indexFile', 'N/A')[:80]}, "
+            f"baseUrl={patch.get('baseUrl', 'N/A')}, "
+            f"size={patch.get('size', 0) / 1024 / 1024:.0f}MB"
         )
-        return None
+        return patch
 
     def _build_index_url(self, patch_info: Dict) -> Optional[str]:
         """构建 indexFile URL"""
-        index_file_path = patch_info.get("indexFile")
-        if not index_file_path:
+        url = build_index_url(self.cdn_base, patch_info)
+        if url is None:
             logger.debug("patch_info 中缺少 indexFile 字段")
             return None
-        url = f"{self.cdn_base}/{index_file_path.lstrip('/')}"
         logger.debug(f"indexFile URL: {url}")
         return url
 
     def _build_krpdiff_url(self, krpdiff_name: str) -> str:
         """构建 krpdiff 下载 URL"""
-        patch_info = self._find_matching_patch()
-        if patch_info:
-            base_url = patch_info.get("baseUrl", "")
-            if base_url:
-                url = f"{self.cdn_base}/{base_url.strip('/')}/{quote(krpdiff_name, safe='/:')}"
-                logger.debug(f"krpdiff URL (patch): {url}")
-                return url
-
-        # 回退到 default config 的 baseUrl
-        default_base = self.default_config.get("baseUrl", "")
-        if default_base:
-            url = f"{self.cdn_base}/{default_base.strip('/')}/{quote(krpdiff_name, safe='/:')}"
-            logger.debug(f"krpdiff URL (default): {url}")
-            return url
-        logger.debug(f"krpdiff URL (fallback): {self.cdn_base}/resources/{krpdiff_name}")
-        return f"{self.cdn_base}/resources/{quote(krpdiff_name, safe='/:')}"
+        url = build_krpdiff_url(
+            self.cdn_base,
+            krpdiff_name,
+            patch_info=self._find_matching_patch(),
+            default_base_url=self.default_config.get("baseUrl", ""),
+        )
+        logger.debug(f"krpdiff URL: {url}")
+        return url
 
     def get_current_version(self) -> Optional[str]:
         """获取当前版本"""
@@ -411,18 +282,8 @@ class IncrementalManager:
         return self._build_index_url(patch_info)
 
     def _get_group_size(self, group: Dict) -> int:
-        """输出总量，用作“大组先跑”的排序键。
-
-        真实 index 的 groupInfos 没有 size 字段，只看 dstFiles[0] 的话，多文件组的
-        首个文件往往只有 0.1 MiB，1–2 GiB 的组会被排到最后，收尾时只剩它单独在跑。
-        """
-        if group.get("size"):
-            return int(group["size"])
-        for key in ("dstFiles", "srcFiles"):
-            total = sum(int(f.get("size") or 0) for f in group.get(key) or [])
-            if total:
-                return total
-        return 0
+        """输出总量，用作「大组先跑」的排序键。"""
+        return group_size(group)
 
     def _get_resource_base_for_item(self, item: Dict, fallback_base: Optional[str] = None) -> Optional[str]:
         """获取单个资源文件的下载路径前缀，优先使用资源自己的 fromFolder"""
@@ -438,7 +299,7 @@ class IncrementalManager:
         res_base = self._get_resource_base_for_item(item, fallback_base)
         if not res_base:
             return None
-        return f"{self.cdn_base}/{res_base}/{quote(item['dest'], safe='/:')}"
+        return join_resource_url(self.cdn_base, res_base, item["dest"])
 
     def _full_resource_base(self) -> Optional[str]:
         """完整资源文件所在的全量目录。
@@ -1020,74 +881,8 @@ class IncrementalManager:
         overall_task: Optional[TaskID] = None,
         tag: str = "",
     ) -> Dict[int, Dict[str, str]]:
-        """在共享进度条上应用 (engine, group) 作业，返回按引擎聚合的结果。
-
-        作业列表可以同时包含 common 与画质包：排序由调用方负责，这里只调度。
-        """
-        results: Dict[int, Dict[str, str]] = {}
-        if not jobs:
-            return results
-        max_workers = max(1, min(APPLY_MAX_WORKERS, len(jobs)))
-        own_task = overall_task is None
-        if own_task:
-            overall_task = progress.add_task(f"{tag}[bold cyan]应用增量包", total=len(jobs), kind="overall")
-
-        def apply_wrapper(engine: "IncrementalManager", group: Dict) -> tuple:
-            dest = group.get("dest")
-
-            def emit(kind: str, msg: Optional[str] = None):
-                tracker.push(kind, dest, msg)
-
-            def emit_log(level: str, msg: str):
-                tracker.push("log", level, msg)
-
-            def update_status(msg: str):
-                emit("status", msg)
-
-            def log_info(_msg):
-                # 普通成功日志不在 Rich 进度条期间输出，避免刷屏。
-                pass
-
-            def log_warning(msg):
-                emit_log("WARNING", msg)
-
-            def log_error(msg):
-                emit_log("ERROR", msg)
-
-            emit("start", "开始处理")
-            try:
-                group_dest, result = engine._apply_single_group(
-                    group,
-                    engine.download_dir,
-                    log_info,
-                    log_warning,
-                    log_error,
-                    update_status,
-                )
-                return engine, group_dest, result
-            except Exception as e:
-                log_error(f"应用增量包异常: {e}")
-                return engine, dest, "failed"
-            finally:
-                emit("finish")
-
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            pending = {executor.submit(apply_wrapper, engine, group): (engine, group) for engine, group in jobs}
-            while pending:
-                done, pending_futures = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
-                pending = pending_futures
-                tracker.drain()
-
-                for future in done:
-                    engine, dest, result = future.result()
-                    results.setdefault(id(engine), {})[dest] = result
-                    progress.update(overall_task, advance=1)
-
-                tracker.drain()
-
-        if own_task:
-            progress.remove_task(overall_task)
-        return results
+        """把作业交给 scheduler 的线程池驱动；保留方法形式是为已有的 patch 接缝。"""
+        return run_apply_jobs(jobs, progress, tracker, overall_task, tag)
 
     def migrate_outputs(self, progress: Progress, stats: "ApplyStats", label: Optional[str] = None) -> bool:
         """迁移已校验的输出、删除废弃补丁、登记版本并清理下载目录。"""
@@ -2108,123 +1903,3 @@ class IncrementalManager:
                 logger.info(f"本地版本已更新: {new_version}")
             except Exception as e:
                 logger.error(f"更新本地版本失败: {e}")
-
-
-class DownloadBatch:
-    """一次命令里的全部待下载资源：多个分包共用一条进度条与一个线程池。
-
-    以前 common 与画质包各自跑一轮检查和下载，界面上会出现两段列表、两条进度条，
-    分组之间还有一次吞吐掉底。合并后统一按作业大小降序提交，大包先起飞。
-    """
-
-    MAX_WORKERS = 8
-
-    def __init__(self, engines: List["IncrementalManager"], plans: List[Dict[str, Any]]):
-        if len(engines) != len(plans):
-            raise ValueError("engines 与 plans 数量不一致")
-        self.pairs = list(zip(engines, plans))
-        self.patch_total = sum(p["patch_total"] for p in plans)
-        self.patch_done = sum(p["patch_skipped"] for p in plans)
-        self.complete_total = sum(p["complete_total"] for p in plans)
-        self.complete_done = sum(p["complete_ready"] for p in plans)
-        self.total_bytes = sum(p["total_bytes"] for p in plans)
-        self.failed_patches: List[str] = []
-        self.failed_complete_files: List[str] = []
-
-    def has_pending(self) -> bool:
-        return any(p["patch_jobs"] or p["complete_jobs"] for _engine, p in self.pairs)
-
-    def describe(self) -> str:
-        parts = [f"增量包 {self.patch_done}/{self.patch_total}"]
-        if self.complete_total:
-            parts.append(f"完整文件 {self.complete_done}/{self.complete_total}")
-        return f"下载资源 ({'，'.join(parts)})"
-
-    def _jobs(self) -> List[tuple]:
-        jobs = []
-        for engine, plan in self.pairs:
-            for payload in plan["patch_jobs"]:
-                jobs.append((engine, "patch", payload[3] or 0, payload))
-            for task in plan["complete_jobs"]:
-                jobs.append((engine, "complete", task.get("size") or 0, task))
-        # 大作业先跑：否则最后只剩最大的几个在收尾。
-        jobs.sort(key=lambda job: job[2], reverse=True)
-        return jobs
-
-    def run(self) -> bool:
-        if not self.has_pending():
-            logger.info("无需下载，所有增量更新资源已在本地就绪")
-            return True
-
-        n_patch = sum(len(p["patch_jobs"]) for _engine, p in self.pairs)
-        n_complete = sum(len(p["complete_jobs"]) for _engine, p in self.pairs)
-        if n_patch:
-            size = sum(p["pending_patch_bytes"] for _engine, p in self.pairs) / 1024 / 1024
-            logger.info(f"待下载: {n_patch} 个增量包 ({size:.2f} MB)")
-        if n_complete:
-            size = sum(p["pending_complete_bytes"] for _engine, p in self.pairs) / 1024 / 1024
-            logger.info(f"待下载完整文件: {n_complete} 个 ({size:.2f} MB)")
-
-        progress = create_download_progress()
-        executor = ThreadPoolExecutor(max_workers=self.MAX_WORKERS)
-        try:
-            with progress:
-                overall_task = progress.add_task(self.describe(), total=self.total_bytes or None)
-                futures = {}
-                for engine, kind, _size, payload in self._jobs():
-                    if kind == "patch":
-                        group, path, url, size, md5 = payload
-                        future = executor.submit(engine._download_file, url, path, size, md5, progress, overall_task)
-                        futures[future] = ("patch", group.get("dest"))
-                    else:
-                        future = executor.submit(
-                            engine._download_and_verify_complete,
-                            payload["url"],
-                            payload["path"],
-                            payload["size"],
-                            payload["md5"],
-                            progress,
-                            overall_task,
-                        )
-                        futures[future] = ("complete", payload["dest"])
-
-                try:
-                    for future in as_completed(futures):
-                        kind, dest = futures[future]
-                        try:
-                            ok = bool(future.result())
-                        except Exception as e:
-                            emit_progress_log(progress, "ERROR", f"下载任务异常 {dest}: {e}")
-                            ok = False
-                        if ok:
-                            if kind == "patch":
-                                self.patch_done += 1
-                            else:
-                                self.complete_done += 1
-                        elif kind == "patch":
-                            self.failed_patches.append(dest)
-                        else:
-                            self.failed_complete_files.append(dest)
-                        progress.update(overall_task, description=self.describe())
-                except KeyboardInterrupt:
-                    # 先让在飞的下载停手，否则 shutdown(wait=True) 会把它们跑完。
-                    cancel_downloads()
-                    raise
-        finally:
-            executor.shutdown(wait=True)
-
-        if self.failed_patches:
-            logger.error(f"增量包下载失败: {self.failed_patches}")
-        if self.failed_complete_files:
-            logger.error(f"完整文件下载失败: {self.failed_complete_files}")
-        if self.failed_patches or self.failed_complete_files:
-            return False
-
-        if self.complete_total:
-            logger.info(
-                f"下载完成: 增量包 {self.patch_done}/{self.patch_total}, "
-                f"完整文件 {self.complete_done}/{self.complete_total}"
-            )
-        else:
-            logger.info(f"增量包下载完成: {self.patch_done}/{self.patch_total}")
-        return True

@@ -228,12 +228,13 @@ ww_manager/
 │   ├── official.py     #   官方索引 schema 归一化（最易变，schema:1 版本位）
 │   ├── tiers.py        #   SD/HD/UHD 档位语义、互斥、版本登记
 │   └── hashes.py       #   本地文件摘要缓存（原 MD5Cache）
-├── incremental/        # ── 增量补丁子系统：内部再分规则/执行/适配 ──
-│   ├── remote.py       #   patchConfig 解析、URL 构造
-│   ├── protocol.py     #   PackJob / Group / BatchPlan（纯数据 + 判定）
+├── incremental/        # ── 增量补丁子系统：协议 / 补丁器 / 引擎 / 调度 / 运行状态 ──
+│   ├── protocol.py     #   patchConfig 解析、krpdiff 与资源 URL 拼接、分组大小（纯函数）
 │   ├── appliers.py     #   krpatch / hpatchz 获取与环境检查
-│   ├── engine.py       #   plan / prepare / apply / verify 流水线
-│   └── scheduler.py    #   run_apply_jobs / DownloadBatch
+│   ├── engine.py       #   plan / prepare / apply / verify 流水线（IncrementalManager）
+│   ├── scheduler.py    #   run_apply_jobs / DownloadBatch（线程池与进度汇总）
+│   ├── run.py          #   ApplyRun（一次 apply 的可变状态）/ ApplyStats（累计统计）
+│   └── __init__.py     #   对外重导出：外部只依赖这个入口
 ├── base/               # ── 外设与地基：只依赖 errors ──
 │   ├── errors.py       #   异常层级（零依赖）
 │   ├── paths.py        #   托管文件布局（原 layout.py）
@@ -274,9 +275,9 @@ ww_manager/
 | `core.py`：`checkout*`/`_compute_diff_sets`/缓存清单 | `commands/checkout.py` 用例 |
 | `core.py`：`download_incremental`/`apply_incremental`/`verify_new_version` 薄包装 | `commands/incremental.py`，实体在 `incremental/engine.py` |
 | `cli.py` 684：9 个 `@app.command` | `commands/*.py`，`cli.py` 只留装配 |
-| `incremental.py` 2449 | `incremental/` 五模块 |
+| `incremental.py` 2449 | `incremental/` 五模块（3e 已完成） |
 | `resource_updates.py` 563 / `ResourceUpdater` | `commands/`（批量编排属于用例层） |
-| `appliers.py` 163（阶段 3 已抽出，未入库） | `incremental/appliers.py` |
+| `appliers.py` 163（阶段 3 已抽出） | `incremental/appliers.py` |
 
 `core.py` 与 `resource_updates.py` 的循环依赖（`core.py:1378/1384/1413` ↔ `resource_updates.py:10`）
 在拆分后自然消失：两者都是用例，不再互相 import。
@@ -306,7 +307,7 @@ ww_manager/
 | 3b | `ui/` 收拢展示层（menu / 进度条 / 统计文案） | 已完成（287 用例绿） |
 | 3c | `game/` 从 `core.py` 抽规则 | 已完成（287 用例绿） |
 | 3d | `commands/` 收用例（checkout / resource / sync / incremental） | 已完成 |
-| 3e | `incremental/` 拆包（remote protocol appliers engine scheduler） | 待做 |
+| 3e | `incremental/` 拆包：先显式化 ApplyRun，再分 protocol / appliers / engine / scheduler / run | 已完成（306 用例绿） |
 | 4 | CI：mypy（窄范围）、ruff `B/SIM/RUF`、coverage 报告 | 待做 |
 | 5 | 依赖规则自动化：`import-linter` 或 10 行脚本卡住反向依赖 | 待做 |
 
@@ -483,13 +484,34 @@ ww_manager/
 - 先落一步：`appliers.py`（163 行）已从 `incremental.py` 抽出（`check_wine_available` /
   `check_hpatchz_requirements` / `get_hpatchz_path` / `find_cached_krpatch` /
   `get_krpatch_path` / `check_patch_applier` + `HPATCHZ_*` / `KRPATCH_*` 常量），
-  暂时仍在顶层，3e 拆完 `incremental/` 后移入。
-- **patch 路径安全的前提**：`incremental.py` 用 `from ww_manager.appliers import ...` 重导出，
-  `IncrementalManager` 内部的 `check_hpatchz_requirements()` / `get_hpatchz_path()` /
-  `get_krpatch_path()` 调用仍解析到 `incremental` 模块的全局名，所以
-  `tests/test_krpatch.py` / `tests/test_resource_updates.py` 共 17 处
-  `patch("ww_manager.incremental.*")` **无需修改**。这条经验适用于后续 3a–3e：
-  只要调用方经由自身模块的全局名，patch 目标就不必跟着换位置。
+  3e 拆包时移入 `incremental/appliers.py`。
+- **重导出救不了 patch 目标**（早先的判断在 3e 被推翻，记下来）：`patch("a.b.f")` 改的是
+  **`a.b` 模块命名空间里的那个名字**。`incremental/__init__.py` 重导出 `get_hpatchz_path`
+  只让 `from ww_manager.incremental import get_hpatchz_path` 能跑，但 `engine.py` 内部调用的是
+  `engine` 自己的全局名；patch 包上一份不会影响它 → 测试会假绿。所以 3e 改了 22 处 patch 目标
+  （`ww_manager.incremental.get_hpatchz_path` → `...incremental.engine.get_hpatchz_path` 等）。
+  重导出的正当用途只有一个：让外部不依赖包的内部布局，而不是保住 patch。
+
+### 3e：增量模块拆包
+
+- **顺序：先显式化状态，再拆文件**。`ApplyRun`（`incremental/run.py`）收掉原先散在管理器上的
+  6 个 apply 期字段：`version_info` / `applier` / `krpatch_path` / `hpatchz_path` /
+  已验证 staging 集合 + 锁。`prepare_apply` 每次新建一份，顺手修掉「重跑 apply 会继承上次
+  已验证记录」的问题。`ApplyStats` 同放这里——它数业务结果，只是 `describe()` 说人话。
+- 拆包结果（`git mv`，旧 `incremental.py` 变为 `incremental/engine.py`）：
+  - `protocol.py` 85 行纯函数：`merge_patch_configs` / `pick_patch` / `build_index_url` /
+    `build_krpdiff_url` / `group_size` / `join_resource_url` / `resource_base_for_item`；
+    引擎里的同名方法全部变成一行委托（保留 patch 接缝）。新增 `tests/test_incremental_protocol.py`
+    19 例直接测这层，不需要起管理器或联网。
+  - `scheduler.py` 228 行：`run_apply_jobs(...)` 从方法改成模块级函数（它本来就不用 `self`，
+    作业是 `(engine, group)`）+ `DownloadBatch`；`APPLY_MAX_WORKERS` 跟着搬进来，防止
+    scheduler ↔ engine 循环 import。
+  - `engine.py` 1905 行：只剩流水线本体（plan / prepare / apply / verify）。
+  - `__init__.py` 只做重导出，`__all__` 20 个名字，外部（`core` / `commands` / `ui/report.py`）
+    的 import 一行未改。
+- 为何不把 engine 再拆成 apply/download/verify：那些方法读写同一批实例状态（目录、索引缓存、
+  staging 路径），拆成模块级函数就变成「一个 deps 对象被十个函数改」，比现在更难看清楚。
+  先拆纯逻辑，剩下的是真·状态机，等它再变才拆。
 
 ## 不考虑的方向
 

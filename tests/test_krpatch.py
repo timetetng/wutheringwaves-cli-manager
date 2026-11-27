@@ -248,8 +248,8 @@ class KrpatchSelectionTests(unittest.TestCase):
             (cache / "krpatch.version").write_text(KRPATCH_VERSION + "\n")
             with (
                 patch.dict(os.environ, {"WW_KRPATCH": ""}),
-                patch("ww_manager.appliers.shutil.which", return_value=None),
-                patch("ww_manager.appliers.stream_to_file", side_effect=AssertionError("不应联网")),
+                patch("ww_manager.incremental.appliers.shutil.which", return_value=None),
+                patch("ww_manager.incremental.appliers.stream_to_file", side_effect=AssertionError("不应联网")),
             ):
                 self.assertEqual(get_krpatch_path(cache), binary)
 
@@ -258,8 +258,8 @@ class KrpatchSelectionTests(unittest.TestCase):
             manager = IncrementalManager(Path(tmp), "cn", {}, "http://127.0.0.1:1/")
             with (
                 patch.dict(os.environ, {"WW_APPLIER": "hpatchz"}),
-                patch("ww_manager.incremental.get_krpatch_path", side_effect=AssertionError("不应尝试 krpatch")),
-                patch("ww_manager.incremental.check_hpatchz_requirements", return_value=(True, "")),
+                patch("ww_manager.incremental.engine.get_krpatch_path", side_effect=AssertionError("不应尝试 krpatch")),
+                patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
             ):
                 self.assertEqual(manager._select_applier(), "hpatchz")
 
@@ -268,8 +268,8 @@ class KrpatchSelectionTests(unittest.TestCase):
             manager = IncrementalManager(Path(tmp), "cn", {}, "http://127.0.0.1:1/")
             with (
                 patch.dict(os.environ, {"WW_APPLIER": ""}),
-                patch("ww_manager.incremental.get_krpatch_path", return_value=None),
-                patch("ww_manager.incremental.check_hpatchz_requirements", return_value=(False, "no wine")),
+                patch("ww_manager.incremental.engine.get_krpatch_path", return_value=None),
+                patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(False, "no wine")),
             ):
                 self.assertIsNone(manager._select_applier())
 

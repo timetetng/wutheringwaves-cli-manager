@@ -108,7 +108,7 @@ class ResourceUpdateTests(unittest.TestCase):
         mocked = patch.object(self.owner, "get_bundle_config", side_effect=lambda *_: copy.deepcopy(self.bundle))
         mocked.start()
         self.addCleanup(mocked.stop)
-        sleeper = patch("ww_manager.incremental.time.sleep")
+        sleeper = patch("ww_manager.incremental.engine.time.sleep")
         sleeper.start()
         self.addCleanup(sleeper.stop)
         self.updater = ResourceUpdater(self.owner)
@@ -309,7 +309,7 @@ class ResourceUpdateTests(unittest.TestCase):
     def test_empty_tier_update_is_valid_without_wine(self):
         self.set_index("uhd", {"resource": [], "deleteFiles": []})
         with patch(
-            "ww_manager.incremental.check_hpatchz_requirements", side_effect=AssertionError("无差分不需要 wine")
+            "ww_manager.incremental.engine.check_hpatchz_requirements", side_effect=AssertionError("无差分不需要 wine")
         ):
             self.assertTrue(self.updater.download())
             self.assertTrue(self.updater.apply())
@@ -490,7 +490,7 @@ class ResourceUpdateTests(unittest.TestCase):
                 raise PermissionError("模拟临时目录被占用")
             return original(path, *args, **kwargs)
 
-        with patch("ww_manager.incremental.shutil.rmtree", side_effect=fail_download_cleanup):
+        with patch("ww_manager.incremental.engine.shutil.rmtree", side_effect=fail_download_cleanup):
             self.assertTrue(self.updater.apply())
         self.assertEqual(self.read_json("launcherDownloadConfig.json")["version"], TARGET)
         self.assertFalse((self.root / PLAN).exists())
@@ -550,8 +550,8 @@ class ResourceUpdateTests(unittest.TestCase):
             return True
 
         with (
-            patch("ww_manager.incremental.check_hpatchz_requirements", return_value=(True, "")),
-            patch("ww_manager.incremental.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
             patch.object(PackIncrementalManager, "_run_hpatchz", autospec=True, side_effect=simulate_patch),
         ):
             self.assertTrue(self.updater.apply())
@@ -788,7 +788,7 @@ class ResourceUpdateTests(unittest.TestCase):
             path.write_bytes(diff)
             return True
 
-        with patch("ww_manager.incremental._repair_file", side_effect=fake_repair):
+        with patch("ww_manager.incremental.engine._repair_file", side_effect=fake_repair):
             self.assertTrue(self.updater.download())
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][1], 2)
@@ -855,8 +855,8 @@ class ResourceUpdateTests(unittest.TestCase):
         self.server.requested.clear()
         with (
             patch.object(self.owner, "available_disk_space", return_value=0),
-            patch("ww_manager.incremental.check_hpatchz_requirements", return_value=(True, "")),
-            patch("ww_manager.incremental.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
             patch.object(PackIncrementalManager, "_run_hpatchz", return_value=False),
         ):
             with self.assertRaises(WWError):
@@ -888,8 +888,8 @@ class ResourceUpdateTests(unittest.TestCase):
         # 本地文件是另一渠道的原装版本：md5 既不是源也不是目标，应整组回退全量下载。
         self.put(destination("uhd"), b"x" * len(OLD))
         with (
-            patch("ww_manager.incremental.check_hpatchz_requirements", return_value=(True, "")),
-            patch("ww_manager.incremental.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
             patch.object(
                 PackIncrementalManager, "_run_hpatchz", side_effect=AssertionError("源不匹配不应调用 hpatchz")
             ),
@@ -910,8 +910,8 @@ class ResourceUpdateTests(unittest.TestCase):
             return {}
 
         with (
-            patch("ww_manager.incremental.check_hpatchz_requirements", return_value=(True, "")),
-            patch("ww_manager.incremental.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
             patch.object(PackIncrementalManager, "run_apply_jobs", autospec=True, side_effect=fake_jobs),
             patch.object(PackIncrementalManager, "migrate_outputs", autospec=True, return_value=True),
         ):
@@ -946,8 +946,8 @@ class ResourceUpdateTests(unittest.TestCase):
             return True
 
         with (
-            patch("ww_manager.incremental.check_hpatchz_requirements", return_value=(True, "")),
-            patch("ww_manager.incremental.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
             patch.object(PackIncrementalManager, "_run_hpatchz", autospec=True, side_effect=patch_pack),
         ):
             with self.assertRaisesRegex(WWError, "uhd 应用未完成"):
@@ -984,8 +984,8 @@ class ResourceUpdateTests(unittest.TestCase):
         staged.parent.mkdir(parents=True, exist_ok=True)
         staged.write_bytes(NEW)
         with (
-            patch("ww_manager.incremental.check_hpatchz_requirements", return_value=(True, "")),
-            patch("ww_manager.incremental.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
             patch.object(PackIncrementalManager, "_run_hpatchz", side_effect=AssertionError("应复用暂存输出")),
         ):
             self.assertTrue(self.owner.apply_incremental())
@@ -1031,8 +1031,8 @@ class ResourceUpdateTests(unittest.TestCase):
         )
         ok = subprocess.CompletedProcess([], 0, "", "")
         with (
-            patch("ww_manager.incremental.subprocess.run", side_effect=[not_ready, not_ready, ok]) as run,
-            patch("ww_manager.incremental.time.sleep"),
+            patch("ww_manager.incremental.engine.subprocess.run", side_effect=[not_ready, not_ready, ok]) as run,
+            patch("ww_manager.incremental.engine.time.sleep"),
             patch.object(engine, "_run_hpatchz", autospec=True, wraps=engine._run_hpatchz) as wrapped,
         ):
             del wrapped  # 只为确保调用真实实现

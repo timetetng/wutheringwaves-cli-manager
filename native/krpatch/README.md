@@ -175,7 +175,7 @@ wall 在高负载下仍可能明显超出 user（实测有 13 s 的轮次），�
 
 ## 与 `ww predownload --apply` 的配合
 
-仓库里的 Python 侧（`src/ww_manager/incremental.py`）优先用 krpatch 应用补丁，拿不到才回退 wine + `hpatchz.exe`。挑选顺序：`WW_APPLIER` 强制 → `WW_KRPATCH` 指定路径 → `PATH` 里的 `krpatch` → 缓存或本 Release 自动下载（校验 `.sha256`）→ 回退。
+仓库里的 Python 侧（`src/ww_manager/incremental/engine.py`）优先用 krpatch 应用补丁，拿不到才回退 wine + `hpatchz.exe`。挑选顺序：`WW_APPLIER` 强制 → `WW_KRPATCH` 指定路径 → `PATH` 里的 `krpatch` → 缓存或本 Release 自动下载（校验 `.sha256`）→ 回退。
 
 调用方式与这里的设计正好互补：
 

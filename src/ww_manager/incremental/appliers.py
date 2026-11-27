@@ -1,4 +1,4 @@
-# appliers.py
+# incremental/appliers.py
 """增量补丁应用器的获取与环境检查。
 
 两条路线：
@@ -7,7 +7,7 @@
 * ``wine + hpatchz.exe``（跨平台兜底）
 
 这里只管「能不能应用补丁」，不涉及补丁本身的应用流程——那条流水线在
-``incremental.py`` 的 ``IncrementalManager`` 里。
+``incremental/engine.py`` 的 ``IncrementalManager`` 里。
 """
 
 import hashlib
