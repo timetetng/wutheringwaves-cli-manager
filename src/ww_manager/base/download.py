@@ -3,6 +3,8 @@
 通用下载模块：单文件下载（大文件自动多连接分段）与批量并行下载
 """
 
+from __future__ import annotations
+
 import logging
 import os
 import re
@@ -11,21 +13,13 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import TYPE_CHECKING, Callable, List, Optional
 from urllib.request import Request, urlopen
 
-from rich.progress import (
-    BarColumn,
-    DownloadColumn,
-    Progress,
-    Task,
-    TaskID,
-    TextColumn,
-    TimeRemainingColumn,
-    TransferSpeedColumn,
-)
-from rich.progress_bar import ProgressBar
+if TYPE_CHECKING:  # 进度条由 ui/ 渲染，这里只借用类型名
+    from rich.progress import Progress, TaskID
 
 from ww_manager.base import verify
 from ww_manager.base.errors import DownloadSpaceError, NetworkError
@@ -165,25 +159,6 @@ def cancel_downloads() -> None:
     default_session.cancel()
 
 
-RAINBOW_COLORS = [
-    "bright_red",
-    "orange1",
-    "gold1",
-    "yellow",
-    "chartreuse1",
-    "green",
-    "spring_green1",
-    "cyan1",
-    "deep_sky_blue1",
-    "dodger_blue1",
-    "blue",
-    "purple",
-    "magenta",
-    "hot_pink",
-    "deep_pink2",
-]
-
-
 def available_disk_space(target: Path) -> Optional[int]:
     try:
         while not target.exists() and target != target.parent:
@@ -217,30 +192,6 @@ def check_space_requirement(tasks: List[dict], free: Optional[int], force_space:
         if not force_space:
             raise DownloadSpaceError(shortage)
         logger.warning(f"{shortage}；已通过 --force 强制继续，文件校验仍然有效")
-
-
-class RainbowBarColumn(BarColumn):
-    """进度条与文件名使用相同的任务颜色。"""
-
-    def render(self, task: Task) -> ProgressBar:
-        color = RAINBOW_COLORS[task.id % len(RAINBOW_COLORS)]
-        self.complete_style = color
-        self.finished_style = color
-        return super().render(task)
-
-
-def create_download_progress(transient: bool = True) -> Progress:
-    """创建下载进度条"""
-    return Progress(
-        TextColumn("{task.description}", justify="right"),
-        RainbowBarColumn(bar_width=40),
-        "[progress.percentage]{task.percentage:>3.1f}%",
-        DownloadColumn(),
-        TransferSpeedColumn(),
-        TimeRemainingColumn(),
-        expand=True,
-        transient=transient,
-    )
 
 
 # --- 分段下载 ---
@@ -492,9 +443,8 @@ def download_single_file(
 
     task_id = None
     if progress:
+        # 配色由传入的 Progress 决定（ui.progress 会按任务号上色），引擎只提供文件名。
         task_id = progress.add_task(description=dest.name, total=expected_size if expected_size > 0 else None)
-        color = RAINBOW_COLORS[task_id % len(RAINBOW_COLORS)]
-        progress.update(task_id, description=f"[{color}]{dest.name}[/{color}]")
 
     temp_file = dest.with_suffix(dest.suffix + ".temp")
     reported = 0
@@ -666,12 +616,9 @@ def batch_download(
     session = session or default_session
     total_size = sum(t["size"] for t in tasks)
 
-    own_progress = progress is None
-    if own_progress:
-        progress = create_download_progress(transient=True)
-
-    with progress:
-        overall_task = progress.add_task("Total Download", total=total_size)
+    # 不传 progress 就不画进度条：渲染归 ui/，引擎不认识终端。
+    with progress if progress is not None else nullcontext():
+        overall_task = progress.add_task("Total Download", total=total_size) if progress is not None else None
 
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = {}
@@ -707,7 +654,6 @@ def batch_download(
 __all__ = [
     "DownloadSession",
     "default_session",
-    "create_download_progress",
     "cancel_downloads",
     "download_cancelled",
     "download_single_file",
@@ -720,6 +666,4 @@ __all__ = [
     "check_space_requirement",
     "DownloadSpaceError",
     "NetworkError",
-    "RAINBOW_COLORS",
-    "RainbowBarColumn",
 ]

@@ -303,7 +303,7 @@ ww_manager/
 | 1.5 | 托管文件收口到 `.ww_manager/` + 旧布局迁移（用户需求，插队阶段 2 前） | 已完成（275 用例绿） |
 | 2 | `http.py` 收敛 urllib/requests；`DownloadSession` 替代 `download.py` 全局状态 | 已完成（285 用例绿） |
 | 3a | `base/` 收拢外设地层（errors paths fs http download chunk_repair verify） | 已完成（287 用例绿） |
-| 3b | `ui/` 收拢展示层（menu / 进度条 / 统计文案） | 待做 |
+| 3b | `ui/` 收拢展示层（menu / 进度条 / 统计文案） | 已完成（287 用例绿） |
 | 3c | `game/` 从 `core.py` 抽规则五模块 | 待做 |
 | 3d | `commands/` 拆 `cli.py` 9 个命令，`core.py` 淡出为用例 | 待做 |
 | 3e | `incremental/` 拆包（remote protocol appliers engine scheduler） | 待做 |
@@ -379,6 +379,23 @@ ww_manager/
   流式落盘与 hasher、HEAD 被拒时返回 None、`request_bytes` 抛 `NetworkError`。
 
 ### 阶段 3 记录
+
+- **3b 完成（ui/ 落地）**：`menu.py` 整体搬到 `ui/menu.py`；从 `incremental.py` 搬出
+  四个列组件、`GroupActivityTracker`、`create_apply_progress`、`emit_progress_log`
+  到 `ui/progress.py`，以及 `report_apply` 到 `ui/report.py`。`ApplyStats` **没搬**：
+  它数的是业务结果，只是 `describe()` 输出人话，留在引擎里。
+- 重命名去掉前导下划线：`_GroupActivityTracker` `_group_description` `_emit_progress_log`
+  → `GroupActivityTracker` `group_description` `emit_progress_log`（跨模块使用，不该是私有名）。
+- **base → ui 的方向问题**：下载进度条原本长在 `base/download.py`（`RainbowBarColumn`、
+  `RAINBOW_COLORS`、`create_download_progress`），外设层因此认识终端。处理方式：
+  - 三样东西搬到 `ui/progress.py`；
+  - `base/download.py` 不再创建默认进度条：`batch_download(progress=None)` 现在真的不渲染
+    （原来是自动造一个），用 `nullcontext()` 包住 `with` 块；
+  - 文件名上色不靠引擎：`ui` 提供 `RainbowTaskProgress(Progress)`，在 `add_task` 里
+    按任务号上色。引擎只把文件名交出去，四个调用点一行没改。
+- `tests/test_layers.py` 规则扩到 `ui/`：只允许 `ww_manager.base.*` 与 `ww_manager.ui.*`；
+  `if TYPE_CHECKING:` 块放行（`ui/report.py` 只是借 `ApplyStats` 做类型标注）。
+- 未动：`core.py:367` 里还有一段自建 `Progress`（档位检查进度），归 3d 拆 `commands/` 时处理。
 
 - **3a 完成（base/ 落地）**：`errors` `paths` `fs` `http` `download` `verify` `chunk_repair`
   七个模块用 `git mv` 进 `src/ww_manager/base/`，全仓（src + scripts + tests）改 import 路径，

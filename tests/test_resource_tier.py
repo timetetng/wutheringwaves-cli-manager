@@ -18,12 +18,13 @@ from unittest.mock import patch
 
 from typer.testing import CliRunner
 
-from ww_manager.base.download import create_download_progress, download_single_file
+from ww_manager.base.download import download_single_file
 from ww_manager.cli import app
 from ww_manager.config import RESOURCE_CONFIG_URLS, resource_config_urls
 from ww_manager.core import ConfigError, DiskSpaceError, MD5Cache, NetworkError, WGameManager
-from ww_manager.menu import MenuOption
 from ww_manager.resource_updates import ResourceUpdater
+from ww_manager.ui.menu import MenuOption
+from ww_manager.ui.progress import create_download_progress
 
 GOOD = b"official-resource-content"
 DEST = "Client/Content/UHD/test.pak"

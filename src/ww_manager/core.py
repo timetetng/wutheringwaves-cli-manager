@@ -21,7 +21,6 @@ from ww_manager.base.download import (
     available_disk_space,
     batch_download,
     check_space_requirement,
-    create_download_progress,
     format_bytes,
     space_shortage,
 )
@@ -48,6 +47,7 @@ from ww_manager.config import (
     resource_config_urls,
 )
 from ww_manager.incremental import IncrementalManager
+from ww_manager.ui.progress import create_download_progress
 
 logger = logging.getLogger("WW_Manager")
 

@@ -10,7 +10,7 @@ from prompt_toolkit.layout import Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.output import DummyOutput
 
-from ww_manager.menu import MenuOption, MenuShortcut, build_selection_menu
+from ww_manager.ui.menu import MenuOption, MenuShortcut, build_selection_menu
 
 GIB = 1024**3
 CHOICES = (

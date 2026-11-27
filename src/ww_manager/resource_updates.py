@@ -26,12 +26,11 @@ from .incremental import (
     ApplyStats,
     DownloadBatch,
     IncrementalManager,
-    _GroupActivityTracker,
     _is_diff_resource,
     _resource_rel_path,
-    create_apply_progress,
-    report_apply,
 )
+from .ui.progress import GroupActivityTracker, create_apply_progress
+from .ui.report import report_apply
 
 logger = logging.getLogger("WW_Manager")
 PLAN = PACK_PLAN
@@ -501,7 +500,7 @@ class ResourceUpdater:
                             f"并发 {max(1, min(APPLY_MAX_WORKERS, len(jobs)))} 个；"
                             "部分大文件可能耗时数分钟，请勿中断进程。"
                         )
-                        tracker = _GroupActivityTracker(progress)
+                        tracker = GroupActivityTracker(progress)
                         overall = progress.add_task("[bold cyan]应用增量包", total=len(jobs), kind="overall")
                         results = prepared[0][1].run_apply_jobs(jobs, progress, tracker, overall)
                         tracker.close()

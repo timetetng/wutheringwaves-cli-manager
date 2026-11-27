@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 from ww_manager.cli import app
 from ww_manager.config import SERVER_CONFIGS
 from ww_manager.core import WGameManager
-from ww_manager.menu import MenuOption
+from ww_manager.ui.menu import MenuOption
 
 
 class CommandMenuTests(unittest.TestCase):

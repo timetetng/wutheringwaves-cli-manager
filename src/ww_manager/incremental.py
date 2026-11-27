@@ -21,7 +21,6 @@ import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from pathlib import Path
-from queue import Empty, Queue
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
@@ -29,15 +28,11 @@ from rich.progress import (
     BarColumn,
     DownloadColumn,
     Progress,
-    ProgressColumn,
-    SpinnerColumn,
     TaskID,
     TextColumn,
-    TimeElapsedColumn,
     TimeRemainingColumn,
     TransferSpeedColumn,
 )
-from rich.text import Text
 
 from ww_manager.appliers import (
     # 兼容重导出：这几个名字已搬到 appliers.py，cli/core/测试仍从本模块导入。
@@ -57,13 +52,10 @@ from ww_manager.appliers import (
 )
 from ww_manager.base.chunk_repair import repair_file as _repair_file
 from ww_manager.base.download import (
-    RAINBOW_COLORS,
     DownloadSpaceError,
-    RainbowBarColumn,
     available_disk_space,
     cancel_downloads,
     check_space_requirement,
-    create_download_progress,
     download_cancelled,
     download_single_file,
 )
@@ -73,6 +65,13 @@ from ww_manager.base.paths import CACHE_DIR, INCREMENTAL_DIR, INDEX_FILE, LAUNCH
 from ww_manager.base.paths import is_diff_resource as _is_diff_resource
 from ww_manager.base.paths import resource_rel_path as _resource_rel_path
 from ww_manager.base.verify import check_files, file_matches, file_md5
+from ww_manager.ui.progress import (
+    GroupActivityTracker,
+    create_apply_progress,
+    create_download_progress,
+    emit_progress_log,
+)
+from ww_manager.ui.report import report_apply
 
 logger = logging.getLogger("WW_Manager")
 
@@ -82,8 +81,6 @@ __all__ = [
     "DownloadBatch",
     "ApplyStats",
     "APPLY_MAX_WORKERS",
-    "create_apply_progress",
-    "report_apply",
     # 已搬到 appliers.py 的兼容重导出
     "HPATCHZ_FILENAME",
     "HPATCHZ_REPO",
@@ -103,47 +100,6 @@ __all__ = [
 # 应用阶段同时运行的增量包数量：取 4 是因为单组已经是多线程读写，
 # 再高只会让 md5 与写盘抢同一批带宽。
 APPLY_MAX_WORKERS = 4
-
-
-class ApplySpinnerColumn(SpinnerColumn):
-    """只为正在运行的增量包子任务显示 spinner。"""
-
-    def render(self, task):
-        if task.fields.get("kind") == "group":
-            return super().render(task)
-        return Text("")
-
-
-class ApplyRainbowBarColumn(ProgressColumn):
-    """总任务复用下载进度条，子任务只显示状态。"""
-
-    def __init__(self, bar_width=40):
-        super().__init__()
-        self.bar = RainbowBarColumn(bar_width=bar_width)
-
-    def render(self, task):
-        if task.fields.get("kind") == "overall":
-            return self.bar.render(task)
-        return Text("")
-
-
-class ApplyPercentageColumn(ProgressColumn):
-    """只为总任务显示百分比。"""
-
-    def render(self, task):
-        if task.total is None:
-            return Text("")
-        percentage = task.percentage or 0
-        return Text(f"{percentage:>3.1f}%", style="progress.percentage")
-
-
-class ApplyCountColumn(ProgressColumn):
-    """只为总任务显示 (完成数/总数)。"""
-
-    def render(self, task):
-        if task.total is None:
-            return Text("")
-        return Text(f"({int(task.completed)}/{int(task.total)})")
 
 
 def _calculate_file_md5(file_path: Path) -> str:
@@ -173,63 +129,6 @@ def _repair_chunked(path: Path, url: Optional[str], item: Dict[str, Any], md5: O
 def _backup_path(path: Path) -> Path:
     """获取替换文件时使用的备份路径"""
     return path.with_suffix(path.suffix + ".bak")
-
-
-def _group_description(dest: Optional[str], stage: Optional[str] = None, color: str = "cyan") -> str:
-    label = Path(dest).stem if dest else "unknown"
-    if stage:
-        return f"[{color}]{label}[/{color}] [dim]{stage}[/dim]"
-    return f"[{color}]{label}[/{color}]"
-
-
-class _GroupActivityTracker:
-    """把工作线程上报的进度事件翻译成 Rich 子任务；多个分包共用一份，避免颜色与任务号冲突。"""
-
-    def __init__(self, progress: Progress):
-        self.progress = progress
-        self.events: Queue = Queue()
-        self.active: Dict[str, TaskID] = {}
-        self.color_map: Dict[str, int] = {}
-        self.counter = 0
-
-    def push(self, kind: str, target: Optional[str], msg: Optional[str] = None) -> None:
-        self.events.put((kind, target, msg))
-
-    def _color(self, target: str) -> str:
-        return RAINBOW_COLORS[self.color_map.get(target, 0) % len(RAINBOW_COLORS)]
-
-    def drain(self) -> None:
-        while True:
-            try:
-                kind, target, msg = self.events.get_nowait()
-            except Empty:
-                return
-            if kind in ("start", "status"):
-                task_id = self.active.get(target)
-                if task_id is None:
-                    self.color_map[target] = self.counter
-                    self.counter += 1
-                    color = self._color(target)
-                    self.active[target] = self.progress.add_task(
-                        _group_description(target, msg, color), total=None, kind="group"
-                    )
-                else:
-                    self.progress.update(task_id, description=_group_description(target, msg, self._color(target)))
-            elif kind == "log":
-                _emit_progress_log(self.progress, target, msg)
-            elif kind == "finish":
-                task_id = self.active.pop(target, None)
-                self.color_map.pop(target, None)
-                if task_id is not None:
-                    self.progress.remove_task(task_id)
-
-    def close(self) -> None:
-        """兜底清理仍显示的子任务，避免异常路径残留。"""
-        self.drain()
-        for task_id in list(self.active.values()):
-            self.progress.remove_task(task_id)
-        self.active.clear()
-        self.color_map.clear()
 
 
 class ApplyStats:
@@ -268,50 +167,6 @@ class ApplyStats:
             merged = "无差分合并组"
         migrated = f"迁移 更新={self.moved} 已是目标版本={self.reused}"
         return f"{scope} 增量完成: {merged}；{migrated}（用时 {self.elapsed:.1f}s）"
-
-
-def report_apply(stats: ApplyStats) -> None:
-    """整次 apply 只打印一份统计；common 与画质包合并计数。"""
-    logger.info(stats.describe())
-    if stats.failed:
-        logger.warning(f"失败组: {stats.failed_groups}")
-        logger.warning(f"有 {stats.failed} 个增量包应用存在失败。请运行 'ww sync' 修复。")
-        return
-    logger.info("增量更新应用完成。建议运行 'ww sync --new' 做最终校验。")
-
-
-def create_apply_progress() -> Progress:
-    """apply 阶段的统一进度条；多个包共用同一个实例。"""
-    return Progress(
-        ApplySpinnerColumn("dots"),
-        TextColumn("{task.description}"),
-        ApplyRainbowBarColumn(bar_width=40),
-        ApplyPercentageColumn(),
-        ApplyCountColumn(),
-        TimeElapsedColumn(),
-        transient=False,
-        expand=True,
-    )
-
-
-def _format_progress_log(level: str, msg: str) -> str:
-    """生成 Rich Progress 中手动输出日志的统一格式。"""
-    return f"{time.strftime('%H:%M:%S')} [{level}] {msg}"
-
-
-def _emit_progress_log(progress: Optional[Progress], level: str, msg: str) -> None:
-    """在 Rich Progress 上方输出带时间和级别的日志；无 Progress 时回退到 logging。"""
-    style_map = {"INFO": "dim", "WARNING": "yellow", "ERROR": "red"}
-    if progress:
-        progress.console.print(_format_progress_log(level, msg), style=style_map.get(level))
-        return
-
-    if level == "ERROR":
-        logger.error(msg)
-    elif level == "WARNING":
-        logger.warning(msg)
-    else:
-        logger.info(msg)
 
 
 def _safe_replace_file(src: Path, dest: Path, error_callback: Optional[Callable[[str], None]] = None) -> bool:
@@ -915,7 +770,7 @@ class IncrementalManager:
                         if _safe_replace_file(
                             staged_path,
                             game_path,
-                            lambda msg: _emit_progress_log(progress, "ERROR", msg),
+                            lambda msg: emit_progress_log(progress, "ERROR", msg),
                         ):
                             moved_count += 1
                         else:
@@ -926,7 +781,7 @@ class IncrementalManager:
                         skipped_count += 1
                         continue
 
-                    _emit_progress_log(progress, "ERROR", f"完整文件缓存缺失或校验失败: {dest}")
+                    emit_progress_log(progress, "ERROR", f"完整文件缓存缺失或校验失败: {dest}")
                     failed.append(dest)
                 finally:
                     progress.advance(task_id)
@@ -1029,7 +884,7 @@ class IncrementalManager:
                         if _safe_replace_file(
                             staged_path,
                             game_path,
-                            lambda msg: _emit_progress_log(progress, "ERROR", msg),
+                            lambda msg: emit_progress_log(progress, "ERROR", msg),
                         ):
                             moved_count += 1
                         else:
@@ -1040,7 +895,7 @@ class IncrementalManager:
                         if _safe_replace_file(
                             staged_path,
                             game_path,
-                            lambda msg: _emit_progress_log(progress, "ERROR", msg),
+                            lambda msg: emit_progress_log(progress, "ERROR", msg),
                         ):
                             moved_count += 1
                         else:
@@ -1051,7 +906,7 @@ class IncrementalManager:
                         skipped_count += 1
                         continue
 
-                    _emit_progress_log(progress, "ERROR", f"增量输出缓存缺失或校验失败: {dest}")
+                    emit_progress_log(progress, "ERROR", f"增量输出缓存缺失或校验失败: {dest}")
                     failed.append(dest)
                 finally:
                     progress.advance(task_id)
@@ -1134,7 +989,7 @@ class IncrementalManager:
         self,
         jobs: List[tuple],
         progress: Progress,
-        tracker: "_GroupActivityTracker",
+        tracker: "GroupActivityTracker",
         overall_task: Optional[TaskID] = None,
         tag: str = "",
     ) -> Dict[int, Dict[str, str]]:
@@ -1258,7 +1113,7 @@ class IncrementalManager:
             "部分大文件可能耗时数分钟，请勿中断进程。"
         )
 
-        tracker = _GroupActivityTracker(progress)
+        tracker = GroupActivityTracker(progress)
         task_id = progress.add_task(f"{tag}[bold cyan]应用增量包", total=len(group_infos), kind="overall")
         results = self.run_apply_jobs([(self, group) for group in group_infos], progress, tracker, task_id, tag)
         tracker.close()
@@ -2058,7 +1913,7 @@ class IncrementalManager:
 
                 url = self._build_resource_url(item, res_base)
                 if not url:
-                    _emit_progress_log(progress, "ERROR", f"无法构建修复文件下载 URL: {dest}")
+                    emit_progress_log(progress, "ERROR", f"无法构建修复文件下载 URL: {dest}")
                     return False, dest, expected_size
 
                 try:
@@ -2073,7 +1928,7 @@ class IncrementalManager:
                             return False, dest, expected_size
 
                     if not self._is_file_verified(staged_path, expected_size, expected_md5):
-                        _emit_progress_log(progress, "ERROR", f"修复文件校验失败: {dest}")
+                        emit_progress_log(progress, "ERROR", f"修复文件校验失败: {dest}")
                         if staged_path.exists():
                             staged_path.unlink()
                         return False, dest, expected_size
@@ -2081,14 +1936,14 @@ class IncrementalManager:
                     if not _safe_replace_file(
                         staged_path,
                         final_path,
-                        lambda msg: _emit_progress_log(progress, "ERROR", msg),
+                        lambda msg: emit_progress_log(progress, "ERROR", msg),
                     ):
                         return False, dest, expected_size
 
                     return True, dest, expected_size
 
                 except Exception as e:
-                    _emit_progress_log(progress, "ERROR", f"下载失败 {file_name}: {e}")
+                    emit_progress_log(progress, "ERROR", f"下载失败 {file_name}: {e}")
                     if staged_path.exists():
                         staged_path.unlink()
                     return False, dest, expected_size
@@ -2099,10 +1954,10 @@ class IncrementalManager:
                     success, dest, size = future.result()
                     if success:
                         repair_count += 1
-                        _emit_progress_log(progress, "INFO", f"修复成功: {dest}")
+                        emit_progress_log(progress, "INFO", f"修复成功: {dest}")
                     else:
                         fail_count += 1
-                        _emit_progress_log(progress, "ERROR", f"修复失败: {dest}")
+                        emit_progress_log(progress, "ERROR", f"修复失败: {dest}")
                     progress.update(overall_task, advance=size)
 
         logger.info(f"修复完成: 成功={repair_count}, 失败={fail_count}")
@@ -2170,7 +2025,7 @@ class IncrementalManager:
         self.check_download_space([{"path": dest, "size": expected_size}])
         if download_single_file(url, dest, expected_size, progress, overall_task_id, expected_md5=expected_md5):
             return True
-        _emit_progress_log(progress, "ERROR", f"下载失败 {dest.name}")
+        emit_progress_log(progress, "ERROR", f"下载失败 {dest.name}")
         return False
 
     def _download_and_verify(
@@ -2312,7 +2167,7 @@ class DownloadBatch:
                         try:
                             ok = bool(future.result())
                         except Exception as e:
-                            _emit_progress_log(progress, "ERROR", f"下载任务异常 {dest}: {e}")
+                            emit_progress_log(progress, "ERROR", f"下载任务异常 {dest}: {e}")
                             ok = False
                         if ok:
                             if kind == "patch":

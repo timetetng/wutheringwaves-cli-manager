@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from scripts.demo_cli_menus import GIB, DemoManager, main
 from ww_manager.core import WGameManager, WWError
-from ww_manager.menu import MenuOption
+from ww_manager.ui.menu import MenuOption
 
 
 class TerminalBuffer(io.StringIO):
