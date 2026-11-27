@@ -343,7 +343,7 @@ class MD5CacheTests(unittest.TestCase):
         path = self.root / "a.bin"
         path.write_bytes(data)
         self.cache.set(path, md5(data).upper())
-        with patch("ww_manager.core.safe_file_md5", side_effect=AssertionError("不应重算")):
+        with patch("ww_manager.game.hashes.safe_file_md5", side_effect=AssertionError("不应重算")):
             self.assertEqual(self.cache.get(path), md5(data))
 
     def test_touched_file_misses_cache(self):

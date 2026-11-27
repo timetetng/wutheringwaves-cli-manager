@@ -19,6 +19,15 @@ RULES = {
     "ui": ("ww_manager.base", "ww_manager.ui"),
     # config.py 是游戏侧数据表的入口，纯数据、不 import 任何内部模块
     "game": ("ww_manager.base", "ww_manager.game", "ww_manager.config"),
+    # 用例层可以往下用，但不能反过来被下层 import
+    "commands": (
+        "ww_manager.base",
+        "ww_manager.game",
+        "ww_manager.ui",
+        "ww_manager.config",
+        "ww_manager.incremental",
+        "ww_manager.commands",
+    ),
 }
 
 

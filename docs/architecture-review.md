@@ -305,7 +305,7 @@ ww_manager/
 | 3a | `base/` 收拢外设地层（errors paths fs http download chunk_repair verify） | 已完成（287 用例绿） |
 | 3b | `ui/` 收拢展示层（menu / 进度条 / 统计文案） | 已完成（287 用例绿） |
 | 3c | `game/` 从 `core.py` 抽规则 | 已完成（287 用例绿） |
-| 3d | `commands/` 拆 `cli.py` 9 个命令，`core.py` 淡出为用例 | 待做 |
+| 3d | `commands/` 收用例：core.py 逐组拆出（checkout 已完成） | 进行中 |
 | 3e | `incremental/` 拆包（remote protocol appliers engine scheduler） | 待做 |
 | 4 | CI：mypy（窄范围）、ruff `B/SIM/RUF`、coverage 报告 | 待做 |
 | 5 | 依赖规则自动化：`import-linter` 或 10 行脚本卡住反向依赖 | 待做 |
@@ -379,6 +379,26 @@ ww_manager/
   流式落盘与 hasher、HEAD 被拒时返回 None、`request_bytes` 抛 `NetworkError`。
 
 ### 阶段 3 记录
+
+- **3d 开始（commands/ 用例层）**：路径经用户拍板——先拆 `core.py` 的用例，`cli.py` 暂不动，
+  因为 `tests/` 里有 49 处 `patch("ww_manager.cli.*")`，动 cli 会让这些 patch 静默失效。
+- 第一步 `commands/checkout.py`（352 行）：`checkout` + 差异缓存共 13 个方法从 `core.py` 搬出，
+  改成**模块级函数，首参是 `CheckoutDeps` 协议**（`typing.Protocol`），
+  `core.py` 保留 13 个一行委托。`core.py` 1388 → 895 行。
+- **为什么不是 mixin**：第一版写成 `class WGameManager(CheckoutUseCase)`，好处是测试零改动
+  （`patch.object(manager, "_fetch_server_context")` 直接命中），但代价是把「checkout 需要管理器
+  的哪些属性/方法」变成隐式契约——改 core 属性名不会报错，只在运行时炸。用户指出这点后改成协议：
+  - 契约显式写在 `CheckoutDeps` 里，mypy 能查（实测：故意传一个缺属性的类会报
+    `Argument 1 has incompatible type`；协议漏声明 `_detect_current_server` 时 mypy 也报了
+    `"CheckoutDeps" has no attribute`）；
+  - 委托保留方法名，测试里 `patch.object(manager, ...)` 与 `manager._server_cache_path(...)`
+    照旧有效，所以测试仍然零改动；
+  - 搬走的代码只经由 `deps.<方法名>` 调用，未来换真实协作者对象时只改协议与构造点。
+- 附带修正一处失效的 patch 目标：`tests/test_verify.py` 的
+  `patch("ww_manager.core.safe_file_md5")` 改为 `ww_manager.game.hashes.safe_file_md5`
+  （MD5Cache 已在 3c 搬走，原目标只剩一个没人读的转发名）。
+- `tests/test_layers.py` 增加 commands 规则：可 import base/game/ui/config/incremental/commands，
+  不得被下层反向 import。
 
 - **3c 完成（game/ 落地）**：`core.py` 从 1388 行降到 1137 行，抽出的规则模块：
   - `game/hashes.py` —— MD5Cache（按 mtime_ns/ctime_ns/size 判新鲜）
