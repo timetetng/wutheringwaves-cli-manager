@@ -1,28 +1,12 @@
 # config.py
-import json
-import logging
-import os
-import platform
-from pathlib import Path
-from typing import Any, Dict, Optional
+"""游戏侧数据表：服务器入口、CDN 域、资源索引路径。
 
+要换服、换 token、换域名，先看这个文件；重抓流程见 ``docs/launcher-index.md``。
+用户级设置（``~/.config/ww_manager/config.json``）不在这里，见
+:mod:`ww_manager.base.appconfig`。
+"""
 
-# --- 常量定义 ---
-def get_config_dir() -> Path:
-    """根据操作系统获取配置目录"""
-    if platform.system() == "Windows":
-        # Windows
-        appdata = os.getenv("APPDATA")
-        if appdata:
-            return Path(appdata) / "ww_manager"
-        return Path.home() / "AppData" / "Roaming" / "ww_manager"
-    else:
-        # Linux / macOS
-        return Path.home() / ".config" / "ww_manager"
-
-
-CONFIG_DIR = get_config_dir()
-CONFIG_FILE = CONFIG_DIR / "config.json"
+from typing import Optional
 
 # 服务器差异文件缓存：官服(cn)与 B 服(bilibili)切换时复用另一服的文件。
 # 目录与清单文件名在 layout；国际服文件集几乎全异，不参与差异缓存。
@@ -115,24 +99,3 @@ def resource_config_urls(server_type: str) -> tuple:
 RESOURCE_CONFIG_URLS = resource_config_urls("cn")
 
 APPID_TO_SERVER = {v["appId"]: k for k, v in SERVER_CONFIGS.items()}
-
-
-# --- 配置管理 ---
-def load_app_config() -> Dict[str, Any]:
-    if not CONFIG_FILE.exists():
-        return {}
-    try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as e:
-        logging.getLogger("WW_Manager").warning(f"无法加载配置文件 {CONFIG_FILE}: {e}")
-        return {}
-
-
-def save_app_config(config: Dict[str, Any]) -> None:
-    try:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(config, f, indent=2)
-    except Exception as e:
-        logging.getLogger("WW_Manager").error(f"无法保存配置 {CONFIG_FILE}: {e}")

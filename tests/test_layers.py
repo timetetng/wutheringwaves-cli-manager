@@ -17,7 +17,7 @@ PKG = SRC / "ww_manager"
 RULES = {
     "base": ("ww_manager.base",),
     "ui": ("ww_manager.base", "ww_manager.ui"),
-    # config.py 是服务器/档位的数据表，等 3c-2 搬进 game/ 后这一项就可以去掉
+    # config.py 是游戏侧数据表的入口，纯数据、不 import 任何内部模块
     "game": ("ww_manager.base", "ww_manager.game", "ww_manager.config"),
 }
 
