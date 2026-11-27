@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from ww_manager.base import verify
 from ww_manager.base.chunk_repair import repair_file
-from ww_manager.core import MD5Cache
+from ww_manager.game.hashes import MD5Cache
 
 CHUNK = 1024
 
