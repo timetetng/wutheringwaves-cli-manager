@@ -24,11 +24,9 @@ arch=('any')
 url="https://github.com/$REPO"
 license=('MIT')
 depends=(
-  'python'
+  'python>=3.13'
   'python-typer'
   'python-rich'
-  'python-requests'
-  'python-certifi'
   'python-typing_extensions'
   'python-prompt_toolkit'
 )
