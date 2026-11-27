@@ -945,7 +945,7 @@ class ResourceTierTests(unittest.TestCase):
 
     def test_disk_space_uses_nearest_existing_target_parent(self):
         manager = WGameManager(self.root / "new" / "game", "cn")
-        with patch("ww_manager.core.shutil.disk_usage", return_value=SimpleNamespace(free=123)) as usage:
+        with patch("ww_manager.base.download.shutil.disk_usage", return_value=SimpleNamespace(free=123)) as usage:
             self.assertEqual(manager.available_disk_space(), 123)
         usage.assert_called_once_with(self.root)
         self.assertFalse((self.root / "new").exists())
@@ -1031,7 +1031,7 @@ class ResourceTierTests(unittest.TestCase):
 
     def test_unknown_disk_space_warns_without_claiming_sufficient(self):
         with (
-            patch("ww_manager.core.shutil.disk_usage", side_effect=OSError("unavailable")),
+            patch("ww_manager.base.download.shutil.disk_usage", side_effect=OSError("unavailable")),
             patch("ww_manager.core.logger.warning") as warning,
         ):
             self.manager.download_resource_tier("uhd")

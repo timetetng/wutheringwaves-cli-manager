@@ -2,7 +2,6 @@
 import json
 import logging
 import os
-import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote, urljoin
@@ -32,11 +31,11 @@ from ww_manager.base.paths import (
     SERVER_DIFF_CACHE_MANIFEST,
     STATE,
     md5_cache_for_tier,
-    tier_marker,
 )
 from ww_manager.base.paths import resource_rel_path as _resource_rel_path
 from ww_manager.base.verify import check_files
 from ww_manager.commands import checkout as checkout_cmd
+from ww_manager.commands import resource as resource_cmd
 from ww_manager.config import (
     SERVER_CONFIGS,
     resource_config_urls,
@@ -367,32 +366,6 @@ class WGameManager:
         except (OSError, ValueError) as e:
             raise ConfigError(f"无法读取档位选择记录，拒绝猜测当前档位: {e}") from e
 
-    def current_resource_tier(self) -> str:
-        tier = self._read_resource_state()["active_tier"]
-        if tier is None:
-            raise ConfigError("当前档位已被移除，请先运行 ww resource <tier> 选择档位")
-        return tier
-
-    def resource_pack_version(self, pack: str) -> Optional[str]:
-        state = self._read_resource_state()
-        versions = state["versions"]
-        if pack in versions and (pack != "common" or state.get("common_server") == self.server_type):
-            return versions[pack]
-        cfg = self._read_local_config()
-        if pack == "common" or (pack == "hd" and state["active_tier"] == "hd"):
-            # 旧安装默认 HD；显式选择其它档位后不能假定 HD 也已安装。
-            return cfg.get("version")
-        record = cfg.get("bundles", {}).get(pack.upper(), {})
-        marker = self._managed_path(tier_marker(pack))
-        try:
-            data = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
-            if isinstance(data, dict) and isinstance(record, dict):
-                if data.get("packName") == pack and data.get("version") == record.get("version"):
-                    return record.get("version")
-        except (OSError, ValueError):
-            pass
-        return None
-
     def _record_resource_pack(self, pack: str, version: str, incomplete: bool = False) -> None:
         state = self._read_resource_state()
         state["versions"][pack] = version
@@ -406,17 +379,11 @@ class WGameManager:
         state["incomplete"] = sorted(pending)
         self._write_local_json(STATE, state)
 
-    def download_resource_tier(
-        self,
-        tier: str,
-        config_url: Optional[str] = None,
-        force_check_md5: bool = False,
-        force_space: bool = False,
-    ) -> None:
-        """下载并验证档位基础包；force_space 只绕过空间检查。"""
-        tier = self._validate_tier(tier)
-        prepared = self._prepare_resource_tier(tier, config_url)
-        self._install_resource_tier(tier, prepared, force_check_md5, force_space=force_space)
+    def current_resource_tier(self) -> str:
+        return resource_cmd.current_resource_tier(self)
+
+    def resource_pack_version(self, pack: str) -> Optional[str]:
+        return resource_cmd.resource_pack_version(self, pack)
 
     def available_disk_space(self) -> Optional[int]:
         """读取目标目录所在文件系统；未建目录时检查最近的现有父目录。"""
@@ -437,6 +404,16 @@ class WGameManager:
         except DownloadSpaceError as e:
             raise DiskSpaceError(str(e)) from e
 
+    def download_resource_tier(
+        self,
+        tier: str,
+        config_url: Optional[str] = None,
+        force_check_md5: bool = False,
+        force_space: bool = False,
+    ) -> None:
+        """下载并验证档位基础包；force_space 只绕过空间检查。"""
+        resource_cmd.download_resource_tier(self, tier, config_url, force_check_md5, force_space)
+
     def _resource_download_tasks(
         self,
         tier: str,
@@ -446,72 +423,19 @@ class WGameManager:
         cache: Optional[MD5Cache] = None,
         progress: Optional[Progress] = None,
     ) -> List[dict]:
-        """校验档位文件并返回需要下载的项；校验走与基础资源同一套并发逻辑。"""
-        if cache is None:
-            cache = MD5Cache(self._managed_path(md5_cache_for_tier(tier)), self.game_folder)
-        entries = [
-            (item["dest"], self._managed_path(item["dest"]), int(item["size"]), item["md5"])
-            for item in prepared["resources"]
-        ]
-        if force_check_md5:
-            for _, path, _, _ in entries:
-                cache.clear(path)
-        status = check_files(entries, cache=cache, progress=progress, description=f"校验 {tier.upper()} 档位")
-        tasks = []
-        for item in prepared["resources"]:
-            if status.get(item["dest"]) == "ok":
-                continue
-            source = f"{prepared['base'].strip('/')}/{item['source']}"
-            tasks.append(
-                {
-                    "url": quote(urljoin(prepared["cdn"], source), safe=":/"),
-                    "path": self._managed_path(item["dest"]),
-                    "size": item["size"],
-                    "md5": item["md5"],
-                }
-            )
-        return tasks
+        return resource_cmd._resource_download_tasks(
+            self, tier, prepared, force_check_md5, cache=cache, progress=progress
+        )
 
     def _tier_is_current(self, tier: str, version: str) -> bool:
-        state = next(s for s in self.resource_tier_status() if s["tier"] == tier)
-        return state["state"] == "已安装" and state["version"] == version
+        return resource_cmd._tier_is_current(self, tier, version)
 
     def resource_menu_data(self) -> List[dict]:
         """只读获取官方清单与本地情况；不保存哈希缓存或改变安装记录。"""
-        states = {s["tier"]: s for s in self.resource_tier_status()}
-        bundle = self.get_bundle_config()
-        logger.info("正在读取各档位清单与本地文件，首次可能需要一些时间...")
-        rows = []
-        for tier in ("sd", "hd", "uhd"):
-            state = states[tier]
-            try:
-                prepared = self._prepare_resource_tier(tier, bundle=bundle)
-                installed = self._tier_is_current(tier, prepared["version"])
-                tasks = [] if installed else self._resource_download_tasks(tier, prepared)
-                rows.append(
-                    {
-                        **state,
-                        "installed": installed,
-                        "prepared": prepared,
-                        "total_size": sum(i["size"] for i in prepared["resources"]),
-                        "download_size": sum(t["size"] for t in tasks),
-                        "error": None,
-                    }
-                )
-            except (WWError, OSError) as e:
-                rows.append({**state, "installed": False, "prepared": None, "error": str(e)})
-        return rows
+        return resource_cmd.resource_menu_data(self)
 
     def select_resource_tier(self, tier: str, prepared: dict, force_space: bool = False) -> None:
-        """菜单确认：同版本完整登记仅切换默认；其它情况校验、修复后选定。"""
-        tier = self._validate_tier(tier)
-        if self._tier_is_current(tier, prepared["version"]):
-            state = self._read_resource_state()
-            state["active_tier"] = tier
-            self._write_local_json(STATE, state)
-            logger.info(f"已选定 {tier.upper()} 默认档位（未重复校验）；游戏仍需以 -krqlv={tier} 启动")
-        else:
-            self._install_resource_tier(tier, prepared, force_space=force_space)
+        resource_cmd.select_resource_tier(self, tier, prepared, force_space)
 
     def _prepare_resource_tier(
         self,
@@ -520,42 +444,7 @@ class WGameManager:
         *,
         bundle: Optional[dict] = None,
     ) -> dict:
-        """只读预检，组合安装须在公共文件下载前确认画质清单有效。"""
-        self._read_resource_state()
-        bundle = self.get_bundle_config(config_url) if bundle is None else bundle
-        if not isinstance(bundle, dict):
-            raise ConfigError("资源档位配置必须为 JSON 对象")
-        packs = bundle.get("resourcePacks") or {}
-        if not isinstance(packs, dict):
-            raise ConfigError("resourcePacks 必须为 JSON 对象")
-        bundles = bundle.get("bundles", {})
-        if not isinstance(bundles, dict) or not isinstance(bundles.get(tier.upper(), {}), dict):
-            raise ConfigError("bundles 档位登记配置错误")
-        if tier not in packs:
-            raise ConfigError(f"当前渠道不提供 {tier} 档位包，可用: {', '.join(packs) or '无'}")
-        pack = packs[tier]
-        if not isinstance(pack, dict):
-            raise ConfigError("档位配置必须为 JSON 对象")
-        try:
-            version = pack["version"]
-            base = pack["baseUrl"]
-            index = pack["indexFile"]
-            if not all(isinstance(v, str) and v for v in (version, base, index)):
-                raise ValueError("档位版本、资源路径或清单地址为空")
-            nodes = [n for n in bundle.get("cdnList", []) if n.get("K1") == 1 and n.get("K2") == 1]
-            if not nodes:
-                raise ValueError("没有可用的 CDN 节点")
-            cdn = max(nodes, key=lambda n: n["P"])["url"]
-        except (KeyError, TypeError, ValueError) as e:
-            raise ConfigError(f"档位配置错误: {e}") from e
-        manifest = self._http_get_json(urljoin(cdn, index))
-        if not isinstance(manifest, dict):
-            raise NetworkError("无法下载资源档位清单")
-        resources = self._tier_manifest(tier, manifest.get("resource"), version)
-        self._read_local_config()
-        self._managed_path(tier_marker(tier))
-        self._managed_path(md5_cache_for_tier(tier))
-        return {"bundle": bundle, "version": version, "resources": resources, "cdn": cdn, "base": base}
+        return resource_cmd._prepare_resource_tier(self, tier, config_url, bundle=bundle)
 
     def _install_resource_tier(
         self,
@@ -567,155 +456,36 @@ class WGameManager:
         cache: Optional[MD5Cache] = None,
         tasks: Optional[List[dict]] = None,
     ) -> None:
-        bundle, version = prepared["bundle"], prepared["version"]
-        resources = prepared["resources"]
-        cfg = self._read_local_config()
-        cache_path = self._managed_path(md5_cache_for_tier(tier))
-        if cache is None:
-            cache = MD5Cache(cache_path, self.game_folder)
-        if tasks is None:
-            logger.info(f"正在校验 {tier.upper()} v{version}: {len(resources)} 个文件")
-            tasks = self._resource_download_tasks(tier, prepared, force_check_md5, cache=cache)
-        self._check_download_space(tasks, force_space)
-        self.game_folder.mkdir(parents=True, exist_ok=True)
-        if tasks:
-            # 正式文件即将改变，旧安装标记不能继续宣称该档位完整。
-            self._record_resource_pack(tier, self.resource_pack_version(tier) or version, incomplete=True)
-            self._unregister_installed_tier(tier, cfg)
-            failed = self._batch_download(tasks, cache=cache)
-            if failed:
-                cache.save()
-                raise NetworkError(f"{failed} 个文件下载失败，{tier} 档位未完成；请重跑 ww resource {tier} 续传")
-
-        # 对所有正式文件校验，确保下载器结果与清单一致后才清理、登记。
-        # 刚下载的文件命中下载器回填的摘要，这里只比大小，不再重读一遍大盘。
-        status = check_files(
-            [(item["dest"], self._managed_path(item["dest"]), int(item["size"]), item["md5"]) for item in resources],
+        resource_cmd._install_resource_tier(
+            self,
+            tier,
+            prepared,
+            force_check_md5,
+            force_space=force_space,
             cache=cache,
-            description=f"复核 {tier.upper()} 档位",
+            tasks=tasks,
         )
-        bad = next((dest for dest, state in status.items() if state != "ok"), None)
-        if bad is not None:
-            self._unregister_installed_tier(tier, cfg)
-            cache.save()
-            raise NetworkError(f"档位文件校验失败: {bad}")
-        self._cleanup_tier_stale_files(tier, resources, cache)
-        cache.save()
-        self._register_installed_tier(tier, version, bundle)
-        self._record_resource_pack(tier, version)
-        state = self._read_resource_state()
-        state["active_tier"] = tier
-        self._write_local_json(STATE, state)
-        logger.info(f"{tier.upper()} 档位已验证并设为工具当前档位。游戏仍需以 -krqlv={tier} 启动。")
 
     def _cleanup_tier_stale_files(self, tier: str, resources: List[dict], cache: MD5Cache) -> None:
-        """仅删除独立缓存里曾管理过的旧资源，保留用户自行放置的文件。"""
-        expected = {i["dest"] for i in resources}
-        prefix = f"Client/Content/{tier.upper()}/"
-        for relative in list(cache.cache):
-            if relative in expected or not relative.startswith(prefix):
-                continue
-            path = self._managed_path(relative)
-            try:
-                if path.is_file():
-                    path.unlink()
-                    logger.debug(f"已清理档位旧文件: {relative}")
-                cache.clear(path)
-            except OSError as e:
-                raise WWError(f"清理档位旧文件失败 {relative}: {e}") from e
+        resource_cmd._cleanup_tier_stale_files(self, tier, resources, cache)
 
     def _register_installed_tier(self, tier: str, version: str, bundle: Dict[str, Any]) -> None:
-        """全部校验成功后更新两处官方启动器记录，保留其它配置。"""
-        cfg = self._read_local_config()
-        packs = bundle.get("bundles", {}).get(tier.upper(), {}).get("resourcePacks") or [tier]
-        cfg.setdefault("bundles", {})[tier.upper()] = {
-            "version": version,
-            "state": "",
-            "resourcePacks": packs,
-        }
-        self._write_local_json(tier_marker(tier), {"packName": tier, "version": version})
-        self._write_local_json(LAUNCHER_CONFIG, cfg)
+        resource_cmd._register_installed_tier(self, tier, version, bundle)
 
     def _unregister_installed_tier(self, tier: str, cfg: Dict[str, Any]) -> None:
-        """使残缺档位不再保留有效安装标记，不影响其它档位和基础版本。"""
-        marker = self._managed_path(tier_marker(tier))
-        try:
-            marker.unlink(missing_ok=True)
-        except OSError as e:
-            raise ConfigError(f"移除档位版本标记失败: {e}") from e
-        if tier.upper() in cfg.get("bundles", {}):
-            del cfg["bundles"][tier.upper()]
-            self._write_local_json(LAUNCHER_CONFIG, cfg)
+        resource_cmd._unregister_installed_tier(self, tier, cfg)
 
     def resource_tier_status(self) -> List[dict]:
         """只读取本地登记与目录，不联网，也不把目录存在等同于完整安装。"""
-        cfg = self._read_local_config()
-        selection = self._read_resource_state()
-        states = []
-        for tier in RESOURCE_TIERS:
-            record = cfg.get("bundles", {}).get(tier.upper(), {})
-            marker = self._managed_path(tier_marker(tier))
-            directory = self._managed_path(f"Client/Content/{tier.upper()}")
-            try:
-                data = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
-                if not isinstance(data, dict):
-                    data = {}
-            except (OSError, ValueError):
-                data = {}
-            version = record.get("version", "") if isinstance(record, dict) else ""
-            registered = bool(version and data.get("version") == version and data.get("packName") == tier)
-            present = directory.is_dir() and any(directory.iterdir())
-            state = "已安装" if registered and present else ("未登记/不完整" if present or version else "未安装")
-            if tier in selection.get("incomplete", []):
-                state = "更新未完成"
-            states.append(
-                {
-                    "tier": tier,
-                    "version": version,
-                    "state": state,
-                    "present": present,
-                    "active": selection["active_tier"] == tier,
-                }
-            )
-        return states
+        return resource_cmd.resource_tier_status(self)
 
     def remove_resource_tier(self, tier: str) -> None:
         """删除用户明确选择的整个档位目录、独立缓存及两处安装记录。"""
-        tier = self._validate_tier(tier)
-        selection = self._read_resource_state()
-        selection["versions"].pop(tier, None)
-        selection["incomplete"] = [p for p in selection.get("incomplete", []) if p != tier]
-        if selection["active_tier"] == tier:
-            selection["active_tier"] = None
-        self._write_local_json(STATE, selection)
-        cfg = self._read_local_config()
-        directory = self._managed_path(f"Client/Content/{tier.upper()}")
-        cache = self._managed_path(md5_cache_for_tier(tier))
-        self._managed_path(tier_marker(tier))
-        # 先撤销完整安装标记，即使删除中途失败也不谎报完整。
-        self._unregister_installed_tier(tier, cfg)
-        try:
-            if directory.exists():
-                shutil.rmtree(directory)
-            cache.unlink(missing_ok=True)
-        except OSError as e:
-            raise WWError(f"删除 {tier.upper()} 档位失败: {e}") from e
-        logger.info(f"已移除 {tier.upper()} 档位；其它档位与基础资源未修改")
+        resource_cmd.remove_resource_tier(self, tier)
 
     def remind_resource_tiers(self) -> None:
         """仅提醒版本落后或更新中断的档位，同版本切服不重复警告。"""
-        version = self._read_local_config().get("version")
-        outdated = [
-            state["tier"]
-            for state in self.resource_tier_status()
-            if (state["present"] or state["version"])
-            and (state["version"] != version or state["state"] == "更新未完成")
-        ]
-        if outdated:
-            logger.warning(
-                f"档位 {', '.join(t.upper() for t in outdated)} 未确认与基础版本 {version} 同步；"
-                "请用 ww resource 查看，ww resource <tier> 校验修复"
-            )
+        resource_cmd.remind_resource_tiers(self)
 
     def _cleanup_stale_files(self, res_list) -> None:
         """删除本工具管理过、但已不在当前 manifest 中的旧文件（Issue #19）。

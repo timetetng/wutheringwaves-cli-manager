@@ -399,6 +399,20 @@ ww_manager/
   （MD5Cache 已在 3c 搬走，原目标只剩一个没人读的转发名）。
 - `tests/test_layers.py` 增加 commands 规则：可 import base/game/ui/config/incremental/commands，
   不得被下层反向 import。
+- **3d 第二步 `commands/resource.py`（411 行）**：SD/HD/UHD 档位的预检、安装、校验、切换、
+  移除、提醒共 15 个函数从 `core.py` 搬出，首参 `ResourceDeps`；`core.py` 895 → 665 行。
+  同一套做法：`core.py` 留 15 个一行委托，`manager.download_resource_tier(...)`、
+  `patch.object(manager, "_prepare_resource_tier")` 等接缝全部原样有效。搬走后仍留在
+  `core.py` 的是「多用途的托管状态读写」：`_managed_path`、`_read_local_config`、
+  `_write_local_json`、`_read_resource_state`、`_record_resource_pack`、磁盘空间三件套。
+- 两处测试改动，都是搬移后**必然失效**的 patch 目标（不是顺手改）：
+  - `tests/test_resource_tier.py` 2 处 `patch("ww_manager.core.shutil.disk_usage")`
+    → `patch("ww_manager.base.download.shutil.disk_usage")`。`core` 里已不再 import
+    `shutil`，而这 2 个用例靠「patch 模块对象属性会影响所有 import 方」生效，
+    必须把目标指到真正调用 `disk_usage` 的模块。
+  - `ww_manager.core.logger` 的 5 处 patch 无需改动：新模块用的是同名 logger
+    `logging.getLogger("WW_Manager")`，`patch` 打的是 logger 对象的 `warning` 属性，
+    拿到的是同一个单例。
 
 - **3c 完成（game/ 落地）**：`core.py` 从 1388 行降到 1137 行，抽出的规则模块：
   - `game/hashes.py` —— MD5Cache（按 mtime_ns/ctime_ns/size 判新鲜）
