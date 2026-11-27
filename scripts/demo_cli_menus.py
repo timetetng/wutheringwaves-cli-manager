@@ -140,7 +140,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         stack.enter_context(
             patch(
-                "ww_manager.cli._local_server",
+                "ww_manager.commands.interactive.local_server",
                 return_value=None if args.command == "download" else "bilibili",
             )
         )

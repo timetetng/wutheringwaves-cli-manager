@@ -451,8 +451,8 @@ class ResourceTierTests(unittest.TestCase):
         self.use_global_server()
         self.prepare_full_download("uhd")
         with (
-            patch("ww_manager.cli._interactive_terminal", return_value=True),
-            patch("ww_manager.cli.build_selection_menu") as menu,
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=True),
+            patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.return_value = None
             result = self.invoke("resource", "--force")
@@ -574,7 +574,7 @@ class ResourceTierTests(unittest.TestCase):
         with (
             patch("ww_manager.cli.WGameManager") as manager,
             patch("ww_manager.cli.get_game_path", return_value=self.root),
-            patch("ww_manager.cli._interactive_terminal", return_value=False),
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=False),
         ):
             result = CliRunner().invoke(app, ["download"])
         self.assertNotEqual(result.exit_code, 0)
@@ -1068,8 +1068,8 @@ class ResourceTierTests(unittest.TestCase):
 
     def test_menu_cancel_is_read_only(self):
         with (
-            patch("ww_manager.cli._interactive_terminal", return_value=True),
-            patch("ww_manager.cli.build_selection_menu") as menu,
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=True),
+            patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.return_value = None
             result = self.invoke("resource")
@@ -1083,8 +1083,8 @@ class ResourceTierTests(unittest.TestCase):
 
     def test_menu_select_uninstalled_downloads_and_registers(self):
         with (
-            patch("ww_manager.cli._interactive_terminal", return_value=True),
-            patch("ww_manager.cli.build_selection_menu") as menu,
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=True),
+            patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.return_value = MenuOption("uhd", "UHD")
             result = self.invoke("resource")
@@ -1094,9 +1094,9 @@ class ResourceTierTests(unittest.TestCase):
 
     def test_menu_force_unblocks_space_but_not_unavailable_tiers(self):
         with (
-            patch("ww_manager.cli._interactive_terminal", return_value=True),
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=True),
             patch.object(self.manager, "available_disk_space", return_value=0),
-            patch("ww_manager.cli.build_selection_menu") as menu,
+            patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.return_value = None
             result = self.invoke("resource")
@@ -1111,9 +1111,9 @@ class ResourceTierTests(unittest.TestCase):
 
     def test_menu_force_passes_through_to_real_installer(self):
         with (
-            patch("ww_manager.cli._interactive_terminal", return_value=True),
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=True),
             patch.object(self.manager, "available_disk_space", return_value=0),
-            patch("ww_manager.cli.build_selection_menu") as menu,
+            patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.return_value = MenuOption("uhd", "UHD")
             result = self.invoke("resource", "--force")
@@ -1124,8 +1124,8 @@ class ResourceTierTests(unittest.TestCase):
         self.manager.download_resource_tier("uhd")
         before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         with (
-            patch("ww_manager.cli._interactive_terminal", return_value=True),
-            patch("ww_manager.cli.build_selection_menu") as menu,
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=True),
+            patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.side_effect = [MenuOption("uhd", "极致", action="remove"), None]
             result = self.invoke("resource", "--force", input="\n")
@@ -1144,8 +1144,8 @@ class ResourceTierTests(unittest.TestCase):
         hd = self.put("Client/Content/HD/keep.pak", b"keep-hd")
         common = self.put("Client/Content/Paks/common.pak", b"keep-common")
         with (
-            patch("ww_manager.cli._interactive_terminal", return_value=True),
-            patch("ww_manager.cli.build_selection_menu") as menu,
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=True),
+            patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.side_effect = [MenuOption("uhd", "极致", action="remove"), None]
             result = self.invoke("resource", input="y\n")
@@ -1164,8 +1164,8 @@ class ResourceTierTests(unittest.TestCase):
         self.manager.download_resource_tier("uhd")
         self.bundle["resourcePacks"].clear()
         with (
-            patch("ww_manager.cli._interactive_terminal", return_value=True),
-            patch("ww_manager.cli.build_selection_menu") as menu,
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=True),
+            patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.side_effect = [MenuOption("uhd", "极致", action="remove"), None]
             result = self.invoke("resource", input="y\n")
