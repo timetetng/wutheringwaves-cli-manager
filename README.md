@@ -1,7 +1,7 @@
 <div align="center">
   <h1>WutheringWaves CLI Manager</h1>
   <h3>鸣潮命令行管理器</h3>
-  <a href="https://python.org"><img src="https://img.shields.io/badge/Python-3.13%2B-blue.svg" alt="Python 3.13+"></a>&nbsp;<a href="https://github.com/astral-sh/uv"><img src="https://img.shields.io/badge/Tool-uv-purple.svg" alt="uv"></a>&nbsp;<img src="https://img.shields.io/badge/Version-2.4.2-brightgreen.svg" alt="version 2.4.2">
+  <a href="https://python.org"><img src="https://img.shields.io/badge/Python-3.13%2B-blue.svg" alt="Python 3.13+"></a>&nbsp;<a href="https://github.com/astral-sh/uv"><img src="https://img.shields.io/badge/Tool-uv-purple.svg" alt="uv"></a>&nbsp;<img src="https://img.shields.io/badge/Version-2.5.0-brightgreen.svg" alt="version 2.5.0">
 </div>
 
 <p align="center">
@@ -139,7 +139,7 @@ ww checkout cn
 
 菜单使用 ↑↓ 选择、回车确认、Esc 取消。资源菜单中按 `d` 可以删除高亮档位，删除前需要确认。
 
-服务器参数：`cn` 官服、`bilibili` B 服、`global` 国际服。`incremental` 是 `predownload` 的别名。
+服务器参数：`cn` 官服、`bilibili` B 服、`global` 国际服。第一次切换到国际服（或从国际服切回官/B 服）会弹出缓存策略菜单：`full` 保留两服完整缓存，切换最快，在支持 reflink 的文件系统上额外占用较小，其他文件系统会接近完整文件大小；`patch` 只保留补丁和必要整文件，磁盘占用较小，切换较慢；`auto` 按文件系统自动选择。选择会保存在游戏目录并沿用；国际服切换时传 `--cache-mode` 可覆盖并修改默认。`incremental` 是 `predownload` 的别名。切换完成后日志会打印缓存文件数、逻辑空间和实际占用。
 
 查看具体参数：
 

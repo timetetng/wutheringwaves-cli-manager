@@ -37,12 +37,12 @@ def run_apply_jobs(
     tracker: "GroupActivityTracker",
     overall_task: Optional[TaskID] = None,
     tag: str = "",
-) -> Dict[int, Dict[str, str]]:
-    """在共享进度条上应用 (engine, group) 作业，返回按引擎聚合的结果。
+) -> Dict[str, Dict[str, str]]:
+    """在共享进度条上应用 (engine, group) 作业，返回按分包聚合的结果。
 
     作业列表可以同时包含 common 与画质包：排序由调用方负责，这里只调度。
     """
-    results: Dict[int, Dict[str, str]] = {}
+    results: Dict[str, Dict[str, str]] = {}
     if not jobs:
         return results
     max_workers = max(1, min(APPLY_MAX_WORKERS, len(jobs)))
@@ -97,7 +97,7 @@ def run_apply_jobs(
 
             for future in done:
                 engine, dest, result = future.result()
-                results.setdefault(id(engine), {})[dest] = result
+                results.setdefault(engine.result_key, {})[dest] = result
                 progress.update(task, advance=1)
 
             tracker.drain()
@@ -175,7 +175,7 @@ class DownloadBatch:
                         futures[future] = ("patch", group.get("dest"))
                     else:
                         future = executor.submit(
-                            engine._download_and_verify_complete,
+                            engine._download_and_verify,
                             payload["url"],
                             payload["path"],
                             payload["size"],

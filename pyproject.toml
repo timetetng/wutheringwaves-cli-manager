@@ -1,6 +1,6 @@
 [project]
 name = "ww-manager"
-version = "2.4.2"
+version = "2.5.0"
 description = "鸣潮命令行管理器"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -27,6 +27,9 @@ packages = ["src/ww_manager"]
 [tool.ruff]
 line-length = 120
 target-version = "py313"
+# 文档里的代码块是「示意」不是「源码」：评审与 README 由人手写，
+# 让 formatter 去重排它们的缩进只会制造无意义的 diff（ruff 会去格式化 .md 里的代码块）。
+extend-exclude = ["docs/"]
 
 [tool.ruff.lint]
 select = ["F", "E", "W", "I", "B", "SIM", "RUF"]

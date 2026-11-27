@@ -18,10 +18,10 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from . import verify
+from .http import USER_AGENT
 
 logger = logging.getLogger("WW_Manager")
 
-USER_AGENT = "WW-Manager/2.0"
 RANGE_READ_SIZE = 1024 * 1024
 RANGE_TIMEOUT = 30
 

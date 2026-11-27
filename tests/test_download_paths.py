@@ -208,11 +208,11 @@ class DownloadPathTests(unittest.TestCase):
         self.assertEqual(krpdiff.read_bytes(), BIG)
 
         complete = self.game / "complete.pak"
-        self.assertTrue(inc._download_and_verify_complete(url, complete, len(BIG), md5(BIG)))
+        self.assertTrue(inc._download_and_verify(url, complete, len(BIG), md5(BIG)))
         self.assertEqual(complete.read_bytes(), BIG)
 
         bad = self.game / "bad.pak"
-        self.assertFalse(inc._download_and_verify_complete(url, bad, len(BIG), "0" * 32))
+        self.assertFalse(inc._download_and_verify(url, bad, len(BIG), "0" * 32))
         self.assertFalse(bad.exists(), "校验失败的完整文件不得留在正式路径")
 
     def test_incremental_orchestration_end_to_end(self):

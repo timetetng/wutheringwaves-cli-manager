@@ -10,9 +10,9 @@ from typing import Any, Dict, Optional
 from rich.console import Console
 from rich.table import Table
 
+from ww_manager.base.versions import parse_version
 from ww_manager.config import APPID_TO_SERVER
-
-TIER_NAMES = {"sd": "流畅", "hd": "高清", "uhd": "极致"}
+from ww_manager.game.tiers import TIER_NAMES
 
 
 def render_status(
@@ -22,14 +22,13 @@ def render_status(
     active_tier: Optional[str],
     tool_version: str,
     latest: Optional[str] = None,
-    parse_version=None,
     console: Optional[Console] = None,
 ) -> None:
     """把「装在哪、哪个服、什么版本、默认哪个档位」打成一张表。"""
     app_id = str(launcher_data.get("appId", ""))
     version_note = tool_version
     # 只有字符串才算「记得住的最新版本」：配置可能被手改成数字，那种值不该被当真。
-    if isinstance(latest, str) and latest and parse_version is not None:
+    if isinstance(latest, str) and latest:
         try:
             if parse_version(latest) > parse_version(tool_version):
                 version_note = f"{tool_version} → {latest}（可更新：ww update）"

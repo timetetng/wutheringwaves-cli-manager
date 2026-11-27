@@ -1,11 +1,11 @@
-"""`commands/checkout.py` 的派发逻辑：差异缓存、全量同步、同服与非法目标。
+"""`commands/checkout` 的派发逻辑：差异缓存、全量同步、同服与非法目标。
 
 真正的差异计算与下载无法脱机跑（要两服索引），但「选哪条路」是纯分支：
 走错一次就是几小时的全量重新下载，或国际服套用了不适用的缓存。
 """
 
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from ww_manager.base.errors import ConfigError
 from ww_manager.commands.checkout import checkout
@@ -50,17 +50,29 @@ class CheckoutDispatchTests(unittest.TestCase):
         deps.sync_files.assert_called_once_with(force_check_md5=True, force_space=True)
         deps._update_local_config.assert_called_once()
 
-    def test_global_target_falls_back_to_full_sync(self):
+    @patch("ww_manager.commands.checkout.use_case.checkout_delta", return_value=True)
+    def test_global_target_uses_delta_before_full_sync(self, delta):
         deps = make_deps("cn")
         checkout(deps, "global")
+        delta.assert_called_once()
         deps._checkout_via_cache.assert_not_called()
-        deps.sync_files.assert_called_once_with(force_check_md5=True, force_space=False)
+        deps.sync_files.assert_not_called()
 
-    def test_switching_away_from_global_skips_diff_cache(self):
+    @patch("ww_manager.commands.checkout.use_case.checkout_delta", return_value=True)
+    def test_switching_away_from_global_uses_delta(self, delta):
         deps = make_deps("global")
         checkout(deps, "cn")
+        delta.assert_called_once()
         deps._checkout_via_cache.assert_not_called()
-        deps.sync_files.assert_called_once()
+        deps.sync_files.assert_not_called()
+
+    @patch("ww_manager.commands.checkout.use_case.checkout_delta", return_value=False)
+    def test_global_delta_failure_falls_back_to_full_sync(self, delta):
+        deps = make_deps("cn")
+        checkout(deps, "global")
+        delta.assert_called_once()
+        deps._checkout_via_cache.assert_not_called()
+        deps.sync_files.assert_called_once_with(force_check_md5=True, force_space=False)
 
     def test_deps_are_rebound_to_target_server(self):
         deps = make_deps("cn")

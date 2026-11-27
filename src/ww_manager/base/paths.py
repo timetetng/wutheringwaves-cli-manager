@@ -25,6 +25,8 @@ LAUNCHER_CONFIG = "launcherDownloadConfig.json"
 # --- 状态与摘要缓存 ---
 STATE = f"{TOOL_DIR}/state.json"
 MD5_CACHE = f"{TOOL_DIR}/md5_cache.json"
+# 玩家选择的国际服缓存策略；独立于 state，避免档位状态损坏影响切换。
+CHECKOUT_CACHE_MODE = f"{TOOL_DIR}/checkout_cache_mode.json"
 
 # --- 子目录 ---
 CACHE_DIR = f"{TOOL_DIR}/cache"
@@ -37,11 +39,29 @@ PACK_PLAN = f"{INCREMENTAL_DIR}/{PACKS_SUBDIR}/plan.json"
 PACK_HISTORY = f"{CACHE_DIR}/{PACKS_SUBDIR}/plan.json"
 
 # 增量下载目录内固定文件名
+# 档位内容目录：清单里的 dest 与磁盘上的相对路径都以它为前缀。
+#
+# 这是**路径布局**而不是游戏规则：base 只负责「归档到哪个目录」，档位的顺序、
+# 中文名与语义都在 game/tiers.py（那边用 tuple(TIER_CONTENT_DIRS) 取键集，
+# 所以加档位只有这一张表要改）。此前字符串散在 commands/{resource,interactive}
+# 与 incremental/engine 的包名校验里，共 5 处各拼一次。
+TIER_CONTENT_DIRS = {
+    "hd": "Client/Content/HD",
+    "sd": "Client/Content/SD",
+    "uhd": "Client/Content/UHD",
+}
+
+
+def tier_content_dir(tier: str) -> str:
+    """档位的内容目录（POSIX 相对路径，无结尾斜杠）。"""
+    return TIER_CONTENT_DIRS[tier]
+
+
 INDEX_FILE = "indexFile.json"
 VERSION_INFO = "version_info.json"
 
 # 服务器差异缓存：官服(cn)与 B 服(bilibili)切换时复用另一服的文件。
-# 国际服文件集几乎全异，不适用，见 config.DIFF_CACHE_SERVERS。
+# 国际服文件 md5 全异但数据区多数相同，走 diff_cache/delta 的字节区间补丁。
 SERVER_DIFF_CACHE_DIR = f"{TOOL_DIR}/diff_cache"
 SERVER_DIFF_CACHE_MANIFEST = "manifest.json"
 SERVER_DIFF_CACHE_VERSION = 1  # 缓存格式版本，结构变更时递增以触发重建

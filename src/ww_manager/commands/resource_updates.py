@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Protocol
 
 from ww_manager.base.chunk_repair import repair_file as _repair_file
 from ww_manager.base.download import download_cancelled
-from ww_manager.base.errors import ConfigError, IncrementalError, NetworkError, WWError
+from ww_manager.base.errors import ConfigError, IncrementalError, NetworkError, WWError, as_context
 from ww_manager.base.paths import (
     CACHE_DIR,
     INCREMENTAL_DIR,
@@ -18,6 +18,7 @@ from ww_manager.base.paths import (
     PACK_HISTORY,
     PACK_PLAN,
     PACKS_SUBDIR,
+    TIER_CONTENT_DIRS,
     VERSION_INFO,
 )
 from ww_manager.base.verify import check_files
@@ -75,6 +76,9 @@ class UpdaterDeps(Protocol):
 class PackIncrementalManager(IncrementalManager):
     """给现有引擎绑定独立包的版本、配置和缓存，禁止写主版本。"""
 
+    # 基类的 pack_name 可以是 None（整体更新），这里永远有值。
+    pack_name: str
+
     def __init__(self, owner: UpdaterDeps, name: str, entry: Dict, plan: Dict, *, force_space: bool = False):
         self.owner = owner
         self.pack_name = name
@@ -115,7 +119,7 @@ class PackIncrementalManager(IncrementalManager):
             if installed:
                 prefix = tuple(p.lower() for p in rel.parts[:3])
                 if self.pack_name == "common":
-                    if prefix[:2] == ("client", "content") and prefix[2:] in (("hd",), ("sd",), ("uhd",)):
+                    if prefix[:2] == ("client", "content") and len(prefix) > 2 and prefix[2] in TIER_CONTENT_DIRS:
                         raise ConfigError(f"common 清单越界到档位目录: {dest}")
                     if rel.parts[0].startswith((".", "wwm_", "launcherDownloadConfig")):
                         raise ConfigError(f"common 清单试图覆盖管理记录: {dest}")
@@ -183,19 +187,6 @@ class PackIncrementalManager(IncrementalManager):
         for dest in index.get("deleteFiles", []):
             if path(dest) in outputs or path(dest) in group_outputs:
                 raise ConfigError(f"补丁同时写入并删除同一路径: {dest}")
-        if self.pack_name == "common" and self.owner.server_type == "bilibili":
-            channel_index = self.entry.get("channel_index")
-            if not isinstance(channel_index, dict) or not isinstance(channel_index.get("resource"), list):
-                raise ConfigError("尚无 B 服目标清单证明 common 兼容，拒绝借用官服基础文件")
-            target = {_resource_rel_path(item["dest"]).as_posix().lower(): item for item in channel_index["resource"]}
-            writes = [r for r in index.get("resource", []) if not _is_diff_resource(r["dest"])]
-            writes += list(group_outputs.values())
-            for item in writes:
-                expected = target.get(path(item["dest"]))
-                if not expected or any(item[k] != expected.get(k) for k in ("size", "md5")):
-                    raise ConfigError(f"common 文件与 B 服目标清单不符: {item['dest']}")
-            if any(path(dest) in target for dest in index.get("deleteFiles", [])):
-                raise ConfigError("common 试图删除 B 服目标版本仍需要的文件")
 
     def get_group_infos(self):
         self.validate_index(self.index_file)
@@ -251,7 +242,9 @@ class PackIncrementalManager(IncrementalManager):
         self.owner._record_resource_pack(self.pack_name, version)
 
     def _apply_delete_files(self, delete_files):
-        existing = sum((self.game_folder / _resource_rel_path(dest)).exists() for dest in delete_files)
+        # 只数普通文件：父类会跳过目录与非法路径，用 exists() 计数会把目录算成
+        # 「该删却没删」，整次 apply 因此被判定失败。
+        existing = sum((self.game_folder / _resource_rel_path(dest)).is_file() for dest in delete_files)
         removed = super()._apply_delete_files(delete_files)
         if removed != existing:
             raise IncrementalError(f"{self.pack_name} 废弃资源未能全部删除，未登记新版本")
@@ -266,16 +259,6 @@ class ResourceUpdater:
 
     def has_pending_plan(self) -> bool:
         return self.owner._managed_path(PLAN).is_file()
-
-    @staticmethod
-    def _common_deferred(plan: Dict) -> bool:
-        """B 服预下载时 common 因目标清单未开放被跳过（from == to）。"""
-        entry = plan["packs"].get("common")
-        return (
-            plan.get("server") == "bilibili"
-            and isinstance(entry, dict)
-            and entry.get("from_version") == entry.get("to_version")
-        )
 
     def _read_plan(self, relative=PLAN) -> Dict:
         path = self.owner._managed_path(relative)
@@ -380,33 +363,6 @@ class ResourceUpdater:
                     f"{name} 暂无 {current} → {target} 的匹配补丁（未开放或源版本不支持）；"
                     "请等待预下载渠道，或明确选择全量修复；不会自动下载 HD"
                 )
-            if name == "common" and self.owner.server_type == "bilibili":
-                # 只共用画质包；common 的每一项变更还须符合 B 服目标全量清单。
-                section = next(
-                    (
-                        s
-                        for s in (self.owner.launcher_info.get(k) for k in ("predownload", "default"))
-                        if isinstance(s, dict) and s.get("version") == target
-                    ),
-                    None,
-                )
-                uri = section.get("config", {}).get("indexFile") if section else None
-                if not isinstance(uri, str):
-                    if not is_predownload:
-                        raise ConfigError(f"B 服 {target} 目标清单尚未开放，不能确认 common 兼容性")
-                    # B 服还没发布目标版本清单：先只预下载画质包，common 等 B 服开放预下载后再补。
-                    logger.warning(
-                        f"B 服 {target} 预下载清单尚未开放，本次只预下载画质包；"
-                        f"common 保持 {current}，等 B 服开放后重跑 ww incremental 即可补上"
-                    )
-                    entry["to_version"] = current
-                    continue
-                from urllib.parse import urljoin
-
-                channel_index = self.owner._http_get_json(urljoin(self.owner.cdn_node, uri))
-                if not isinstance(channel_index, dict):
-                    raise NetworkError("无法获取 B 服目标清单，未修改游戏")
-                entry["channel_index"] = channel_index
             engine = PackIncrementalManager(self.owner, name, entry, plan)
             url = engine.get_index_url()
             index = self.owner._http_get_json(url) if url else None
@@ -422,20 +378,7 @@ class ResourceUpdater:
     def download(self, config_url: Optional[str] = None, *, force_space: bool = False) -> bool:
         try:
             # 已有计划按原目标续传，避免预下载维护前后线上配置改变导致缓存串用。
-            if not self.has_pending_plan():
-                plan = self._create_plan(config_url)
-            else:
-                plan = self._read_plan()
-                # B 服预下载时 common 可能因目标清单未开放被跳过；B 服开放后重建计划把它补上。
-                if self._common_deferred(plan):
-                    try:
-                        candidate = self._create_plan(config_url)
-                    except WWError:
-                        candidate = None
-                    if candidate is not None and (
-                        candidate["packs"]["common"]["from_version"] != candidate["packs"]["common"]["to_version"]
-                    ):
-                        plan = candidate
+            plan = self._create_plan(config_url) if not self.has_pending_plan() else self._read_plan()
             self._validate_sources(plan)
             engines = []
             pending = []
@@ -465,7 +408,7 @@ class ResourceUpdater:
                 logger.info("预下载完成；版本正式开放（维护结束）前请勿 apply，也不要启动游戏")
             return True
         except (OSError, IncrementalError) as e:
-            raise WWError(f"分包增量下载失败: {e}") from e
+            raise as_context(e, f"分包增量下载失败: {e}") from e
 
     def _validate_sources(self, plan: Dict) -> None:
         for name, entry in plan["packs"].items():
@@ -487,8 +430,12 @@ class ResourceUpdater:
                     continue
                 engine = PackIncrementalManager(self.owner, name, entry, plan, force_space=force_space)
                 directory = engine.download_dir
-                info = json.loads((directory / "version_info.json").read_text(encoding="utf-8"))
-                index = json.loads((directory / "indexFile.json").read_text(encoding="utf-8"))
+                try:
+                    info = json.loads((directory / "version_info.json").read_text(encoding="utf-8"))
+                    index = json.loads((directory / "indexFile.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError) as e:
+                    # 带上包名与文件名：否则只会得到一句「分包增量应用失败: ...」
+                    raise ConfigError(f"{name} 缓存元数据无法读取（{directory}）: {e}") from e
                 if (
                     info
                     != {
@@ -541,10 +488,10 @@ class ResourceUpdater:
                         progress.remove_task(overall)
 
                         for name, engine, _groups in prepared:
-                            stats.add(name, results.get(id(engine), {}))
+                            stats.add(name, results.get(engine.result_key, {}))
                         done, failed = [], []
                         for name, engine, _groups in prepared:
-                            own = results.get(id(engine), {})
+                            own = results.get(engine.result_key, {})
                             if any(r in ("failed", "partial_failed") for r in own.values()):
                                 failed.append(name)
                             else:
@@ -569,11 +516,13 @@ class ResourceUpdater:
             )
             self.owner._write_local_json(LAUNCHER_CONFIG, cfg)
             self.owner._write_local_json(HISTORY, plan)
-            self.owner._managed_path(PLAN).unlink()
+            # 计划文件可能已被外部删掉（用户手动清理、上一次跑完没写历史）；
+            # 此时更新其实已经成功，不该因为最后一步而报失败。
+            self.owner._managed_path(PLAN).unlink(missing_ok=True)
             report_apply(stats)
             return True
         except (OSError, ValueError, IncrementalError) as e:
-            raise WWError(f"分包增量应用失败: {e}；请勿启动游戏，可重跑命令继续") from e
+            raise as_context(e, f"分包增量应用失败: {e}；请勿启动游戏，可重跑命令继续") from e
 
     def verify(self, *, force_space: bool = False) -> bool:
         if self.has_pending_plan():

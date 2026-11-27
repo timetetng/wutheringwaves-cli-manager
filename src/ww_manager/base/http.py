@@ -27,7 +27,20 @@ from ww_manager.base.errors import NetworkError
 
 logger = logging.getLogger("WW_Manager")
 
-USER_AGENT = "WW-Manager/2.0"
+
+def _tool_version() -> str:
+    """包里声明的版本号；取不到就退到 ``unknown``（UA 不该让模块 import 失败）。"""
+    try:
+        from importlib.metadata import PackageNotFoundError, version
+
+        return version("ww-manager")
+    except (PackageNotFoundError, ValueError):
+        return "unknown"
+
+
+# UA 只在这里拼一次：chunk_repair 与 download 都从这里导入。
+# 写死版本的旧副本停在 2.0，而包早已是 2.x——发出去的 UA 一直谎报版本。
+USER_AGENT = f"WW-Manager/{_tool_version()}"
 JSON_TIMEOUT = 30.0
 TOOL_TIMEOUT = 60.0
 RETRIES = 3
@@ -142,6 +155,37 @@ def stream_to_file(
     except Exception as e:
         raise NetworkError(f"下载失败 {url}: {e}") from e
     return written
+
+
+def request_range(
+    url: str,
+    start: int,
+    end: Optional[int] = None,
+    *,
+    timeout: float = TOOL_TIMEOUT,
+    retries: int = RETRIES,
+) -> bytes:
+    """按字节区间下载（含 ``start``、含 ``end``）。
+
+    只接受 206；CDN 忽略 Range 返回 200 时直接失败，避免把整个文件读进内存。
+    """
+    if start < 0 or (end is not None and end < start):
+        raise ValueError(f"非法字节区间: {start}-{end}")
+
+    def once() -> bytes:
+        headers = {"Range": f"bytes={start}-{'' if end is None else end}"}
+        req = _build_request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as rsp:
+            if rsp.status != 206:
+                raise NetworkError(f"服务器未按 Range 返回 206: {url} (status={rsp.status})")
+            return rsp.read()
+
+    try:
+        return _with_retries(once, retries=retries)
+    except NetworkError:
+        raise
+    except Exception as e:
+        raise NetworkError(f"区间下载失败 {url} [{start}-{end}]: {e}") from e
 
 
 def content_length(url: str, *, timeout: float = 10.0) -> Optional[int]:

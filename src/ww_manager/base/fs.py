@@ -14,6 +14,7 @@
 
 import json
 import logging
+import os
 import shutil
 import tempfile
 from contextlib import suppress
@@ -24,6 +25,48 @@ from ww_manager.base.errors import ConfigError, IncrementalError
 from ww_manager.base.paths import LEGACY_DIRS, LEGACY_PATHS, TOOL_DIR, resource_rel_path
 
 logger = logging.getLogger("WW_Manager")
+
+FICLONE = 0x40049409
+
+
+def reflink_or_copy(src: Path, dst: Path) -> None:
+    """优先用 btrfs/XFS reflink 复制，失败时退回普通复制。
+
+    缓存与游戏目录通常在同一文件系统；reflink 让大体积完整缓存只占元数据，
+    切换时也不用真的搬字节。跨文件系统或 ext4 会自动退回 ``copy2``。
+    """
+    if src.resolve() == dst.resolve():
+        raise ValueError(f"源和目标不能是同一路径: {src}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        import fcntl
+
+        with open(src, "rb") as source, open(dst, "wb") as target:
+            fcntl.ioctl(target.fileno(), FICLONE, source.fileno())
+        shutil.copystat(src, dst)
+        return
+    except (OSError, ImportError):
+        shutil.copy2(src, dst)
+
+
+def supports_reflink(directory: Path) -> bool:
+    """探测目录所在文件系统是否支持 reflink（不依赖文件系统类型猜测）。"""
+    directory.mkdir(parents=True, exist_ok=True)
+    source = directory / f".reflink-probe-{os.getpid()}-src"
+    target = directory / f".reflink-probe-{os.getpid()}-dst"
+    try:
+        source.write_bytes(b"x")
+        import fcntl
+
+        with open(source, "rb") as s, open(target, "wb") as d:
+            fcntl.ioctl(d.fileno(), FICLONE, s.fileno())
+        return True
+    except (OSError, ImportError):
+        return False
+    finally:
+        for path in (source, target):
+            with suppress(OSError):
+                path.unlink()
 
 
 class Workspace:

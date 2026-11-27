@@ -9,10 +9,8 @@
 既有测试的 patch 静静失效、变成假绿。
 """
 
-import json
 import logging
 import os
-import re
 import sys
 import threading
 import webbrowser
@@ -26,23 +24,20 @@ from typing_extensions import Annotated
 
 from ww_manager.base.appconfig import load_app_config, save_app_config
 from ww_manager.base.http import request_json
+from ww_manager.base.versions import parse_version
 from ww_manager.commands import interactive
 from ww_manager.commands import log as log_commands
 from ww_manager.commands import status as status_commands
 from ww_manager.commands import update as update_commands
+from ww_manager.commands.checkout import resolve_checkout_cache_mode
+from ww_manager.commands.checkout.policy import CACHE_MODES
 from ww_manager.config import APPID_TO_SERVER
 from ww_manager.core import WGameManager, WWError
-from ww_manager.game.launcher import detect_server
+from ww_manager.game.launcher import detect_server, parse_launcher_config
 
 __version__ = metadata.version("ww-manager")
 
-TIER_NAMES = interactive.TIER_NAMES
 UNTESTED_HELP = "已废弃：国际服已改用官方画质清单，此参数不再生效"
-
-
-def parse_version(version_str: str) -> tuple:
-    """版本号"""
-    return tuple(map(int, re.findall(r"\d+", str(version_str))))
 
 
 def check_pypi_version_silent():
@@ -158,15 +153,6 @@ def _configure_untested(allowed: bool) -> None:
         logger.warning("--allow-untested 已废弃：国际服使用官方画质清单，该参数不再有任何作用")
 
 
-def _read_launcher_config(path: Path) -> dict:
-    """读启动器写的 launcherDownloadConfig.json；不存在就当空。"""
-    cfg_file = path / "launcherDownloadConfig.json"
-    data = json.loads(cfg_file.read_text(encoding="utf-8")) if cfg_file.exists() else {}
-    if not isinstance(data, dict):
-        raise ValueError("本地配置不是 JSON 对象")
-    return data
-
-
 @app.callback()
 def main(
     ctx: typer.Context,
@@ -245,7 +231,8 @@ def status(ctx: typer.Context):
     """查看状态"""
     path = get_game_path(ctx)
     try:
-        data = _read_launcher_config(path)
+        data = parse_launcher_config(path)
+        # data 已在手，别为了 appId 再读文件；detect_server 是给「只有路径」的调用方用的。
         server = APPID_TO_SERVER.get(str(data.get("appId", "")), "cn")
         manager = WGameManager(path, server)
         status_commands.render_status(
@@ -254,7 +241,6 @@ def status(ctx: typer.Context):
             active_tier=manager._read_resource_state()["active_tier"],
             tool_version=__version__,
             latest=load_app_config().get("latest_available_version"),
-            parse_version=parse_version,
         )
     except (WWError, OSError, ValueError) as e:
         typer.secho(f"读取状态失败: {e}", fg="red")
@@ -382,12 +368,20 @@ def checkout(
     server: Annotated[Optional[ServerType], typer.Argument(help="目标服务器；省略进入选择菜单")] = None,
     force_sync: Annotated[bool, typer.Option("--force-sync", help="切换后强制同步")] = False,
     force: Annotated[bool, typer.Option("--force", help="仅绕过下载空间检查，不跳过文件校验")] = False,
+    cache_mode: Annotated[
+        Optional[str],
+        typer.Option(
+            "--cache-mode",
+            help=f"国际服缓存策略：{' / '.join(CACHE_MODES)}；省略时沿用已保存选择",
+        ),
+    ] = None,
     allow_untested: Annotated[bool, typer.Option("--allow-untested", help=UNTESTED_HELP)] = False,
 ):
     """切换服务器
 
     不带参数时选择目标服务器；也可直接指定，如 ww checkout bilibili。
-    官服与 B 服优先复用差异缓存，国际服使用全量校验同步。
+    官服与 B 服优先复用差异缓存；国际服首次切换用尾部差分，
+    --cache-mode 决定之后使用完整缓存还是补丁缓存。
     """
     path = get_game_path(ctx)
     try:
@@ -399,9 +393,22 @@ def checkout(
             server_key = selected
         else:
             server_key = server.value
+        if cache_mode is not None and cache_mode not in CACHE_MODES:
+            raise typer.BadParameter(f"仅支持 {'/'.join(CACHE_MODES)}")
         mgr = WGameManager(path, server_key)
         _configure_untested(allow_untested)
-        mgr.checkout(server_key, force_sync=force_sync, force_space=force)
+        resolved_mode = resolve_checkout_cache_mode(
+            mgr,
+            server_key,
+            cache_mode,
+            ask=interactive.select_cache_mode,
+            interactive=interactive.interactive_terminal(),
+        )
+        if resolved_mode is None:
+            typer.echo("已取消")
+            return
+        mgr.checkout(server_key, force_sync=force_sync, force_space=force, cache_mode=resolved_mode)
+        mgr.report_checkout_cache_usage()
         mgr.remind_resource_tiers()
     except WWError as e:
         typer.secho(f"切换失败: {e}", fg="red")

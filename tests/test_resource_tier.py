@@ -19,11 +19,13 @@ from unittest.mock import patch
 from typer.testing import CliRunner
 
 from ww_manager.base.download import download_single_file
+from ww_manager.base.paths import TIER_CONTENT_DIRS, tier_content_dir
 from ww_manager.cli import app
 from ww_manager.commands.resource_updates import ResourceUpdater
-from ww_manager.config import RESOURCE_CONFIG_URLS, resource_config_urls
+from ww_manager.config import resource_config_urls
 from ww_manager.core import ConfigError, DiskSpaceError, NetworkError, WGameManager
 from ww_manager.game.hashes import MD5Cache
+from ww_manager.game.tiers import DEFAULT_TIER, RESOURCE_TIERS, TIER_MENU_ORDER, TIER_NAMES
 from ww_manager.ui.menu import MenuOption
 from ww_manager.ui.progress import create_download_progress
 
@@ -72,6 +74,25 @@ class LocalCDN(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload) - offset))
         self.end_headers()
         self.wfile.write(payload[offset:])
+
+
+class TierTableConsistencyTests(unittest.TestCase):
+    """档位集合只该有一处定义：目录表 + 顺序/中文名三张表必须互相相容。"""
+
+    def test_tier_tables_agree(self):
+        self.assertEqual(set(TIER_CONTENT_DIRS), set(RESOURCE_TIERS))
+        self.assertEqual(set(TIER_MENU_ORDER), set(RESOURCE_TIERS))
+        self.assertEqual(set(TIER_NAMES), set(RESOURCE_TIERS))
+        self.assertEqual(len(TIER_MENU_ORDER), len(RESOURCE_TIERS), "菜单顺序不能漏项或重复")
+
+    def test_default_tier_is_first_in_resource_tiers(self):
+        # 没有任何地方「选过档位」时用的就是 RESOURCE_TIERS[0]。
+        self.assertEqual(RESOURCE_TIERS[0], DEFAULT_TIER)
+
+    def test_content_dirs_match_tier_names(self):
+        for tier, directory in TIER_CONTENT_DIRS.items():
+            self.assertEqual(directory, f"Client/Content/{tier.upper()}")
+            self.assertEqual(tier_content_dir(tier), directory)
 
 
 class ResourceTierTests(unittest.TestCase):
@@ -404,7 +425,7 @@ class ResourceTierTests(unittest.TestCase):
         manager = WGameManager(self.root, "cn")
         with patch.object(manager, "_http_get_json", side_effect=[None, {}, self.bundle]) as fetch:
             self.assertEqual(manager.get_bundle_config(), self.bundle)
-        self.assertEqual([call.args[0] for call in fetch.call_args_list], list(RESOURCE_CONFIG_URLS))
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], list(resource_config_urls("cn")))
 
     def test_invalid_auto_config_fails_without_writing_files(self):
         manager = WGameManager(self.root, "cn")
@@ -427,7 +448,7 @@ class ResourceTierTests(unittest.TestCase):
         with patch.object(manager, "_http_get_json", return_value=copy.deepcopy(self.bundle)) as fetch:
             self.assertEqual(manager.get_bundle_config(), self.bundle)
         fetch.assert_called_once_with(resource_config_urls("global")[0])
-        self.assertNotIn(resource_config_urls("global")[0], RESOURCE_CONFIG_URLS)
+        self.assertNotIn(resource_config_urls("global")[0], resource_config_urls("cn"))
 
     def use_global_server(self):
         self.manager.server_type = "global"
@@ -478,7 +499,7 @@ class ResourceTierTests(unittest.TestCase):
         with patch.object(self.manager, "_http_get_json", return_value=self.bundle) as fetch:
             self.assertEqual(self.manager.get_bundle_config(), self.bundle)
         fetch.assert_called_once_with(resource_config_urls("global")[0])
-        self.assertNotEqual(resource_config_urls("global")[0], RESOURCE_CONFIG_URLS[0])
+        self.assertNotEqual(resource_config_urls("global")[0], resource_config_urls("cn")[0])
 
     def test_global_resource_preserves_channel_and_selected_tier(self):
         self.use_global_server()
