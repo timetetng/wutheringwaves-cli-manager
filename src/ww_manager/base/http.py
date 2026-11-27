@@ -23,7 +23,7 @@ from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Callable, Optional, TypeVar
 
-from ww_manager.errors import NetworkError
+from ww_manager.base.errors import NetworkError
 
 logger = logging.getLogger("WW_Manager")
 

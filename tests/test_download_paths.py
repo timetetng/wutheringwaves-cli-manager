@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from ww_manager import download
+from ww_manager.base import download
 from ww_manager.core import WGameManager
 from ww_manager.incremental import IncrementalManager
 

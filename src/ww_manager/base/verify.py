@@ -1,7 +1,7 @@
 # verify.py
 """统一校验模块：MD5 计算、按文件并行核对、按分块比对。
 
-下载侧早已集中在 :mod:`ww_manager.download`，校验侧却散落在 core、incremental、
+下载侧早已集中在 :mod:`ww_manager.base.download`，校验侧却散落在 core、incremental、
 resource_updates、chunk_repair 与 download 各自维护一份块大小和线程数。这里只留
 一份实现：块大小、线程上限、摘要构造方式都在本文件定义，其余模块一律调用它，
 所以换块大小或调并行度只改这一处。

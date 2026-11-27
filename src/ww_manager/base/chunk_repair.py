@@ -86,7 +86,7 @@ def _as_list(value: object) -> Iterable:
 
 
 def file_md5(path: Path) -> str:
-    """整文件 MD5；分块修复的所有摘要计算都走 :mod:`ww_manager.verify`。"""
+    """整文件 MD5；分块修复的所有摘要计算都走 :mod:`ww_manager.base.verify`。"""
     return verify.file_md5(path)
 
 

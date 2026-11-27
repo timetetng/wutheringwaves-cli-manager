@@ -16,14 +16,7 @@ from rich.progress import (
     TimeRemainingColumn,
 )
 
-from ww_manager.config import (
-    APPID_TO_SERVER,
-    DIFF_CACHE_SERVERS,
-    SERVER_CONFIGS,
-    parse_major_minor,
-    resource_config_urls,
-)
-from ww_manager.download import (
+from ww_manager.base.download import (
     DownloadSpaceError,
     available_disk_space,
     batch_download,
@@ -32,10 +25,10 @@ from ww_manager.download import (
     format_bytes,
     space_shortage,
 )
-from ww_manager.errors import ConfigError, DiskSpaceError, IncrementalError, NetworkError, WWError
-from ww_manager.http import request_json
-from ww_manager.incremental import IncrementalManager
-from ww_manager.layout import (
+from ww_manager.base.errors import ConfigError, DiskSpaceError, IncrementalError, NetworkError, WWError
+from ww_manager.base.fs import Workspace
+from ww_manager.base.http import request_json
+from ww_manager.base.paths import (
     LAUNCHER_CONFIG,
     MD5_CACHE,
     SERVER_DIFF_CACHE_DIR,
@@ -45,9 +38,16 @@ from ww_manager.layout import (
     md5_cache_for_tier,
     tier_marker,
 )
-from ww_manager.layout import resource_rel_path as _resource_rel_path
-from ww_manager.verify import check_files, safe_file_md5
-from ww_manager.workspace import Workspace
+from ww_manager.base.paths import resource_rel_path as _resource_rel_path
+from ww_manager.base.verify import check_files, safe_file_md5
+from ww_manager.config import (
+    APPID_TO_SERVER,
+    DIFF_CACHE_SERVERS,
+    SERVER_CONFIGS,
+    parse_major_minor,
+    resource_config_urls,
+)
+from ww_manager.incremental import IncrementalManager
 
 logger = logging.getLogger("WW_Manager")
 

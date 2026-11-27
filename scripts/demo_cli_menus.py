@@ -18,9 +18,9 @@ from unittest.mock import patch
 
 import typer
 
+from ww_manager.base.download import format_bytes, space_shortage
 from ww_manager.cli import app
 from ww_manager.core import WWError
-from ww_manager.download import format_bytes, space_shortage
 
 GIB = 1024**3
 SIZES = {"sd": 12 * GIB, "hd": 24 * GIB, "uhd": 48 * GIB}

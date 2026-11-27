@@ -13,8 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ww_manager.core import WGameManager
-from ww_manager.layout import (
+from ww_manager.base.paths import (
     CACHE_DIR,
     INCREMENTAL_DIR,
     MD5_CACHE,
@@ -23,6 +22,7 @@ from ww_manager.layout import (
     TIERS_DIR,
     md5_cache_for_tier,
 )
+from ww_manager.core import WGameManager
 
 
 class MigrationTests(unittest.TestCase):

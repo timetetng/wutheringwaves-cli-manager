@@ -18,9 +18,9 @@ from rich.console import Console
 from rich.table import Table
 from typing_extensions import Annotated
 
+from ww_manager.base.http import request_json
 from ww_manager.config import APPID_TO_SERVER, load_app_config, save_app_config
 from ww_manager.core import WGameManager, WWError, decrypt_client_log, detect_server, is_log_encrypted
-from ww_manager.http import request_json
 from ww_manager.menu import MenuOption, MenuShortcut, build_selection_menu
 
 __version__ = metadata.version("ww-manager")

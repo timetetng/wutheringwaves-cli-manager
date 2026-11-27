@@ -12,8 +12,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from ww_manager import http
-from ww_manager.errors import NetworkError
+from ww_manager.base import http
+from ww_manager.base.errors import NetworkError
 
 PAYLOAD = json.dumps({"resource": [{"dest": "Client/Content/Paks/common.pak", "size": 4096}]}).encode()
 BINARY = os.urandom(300 * 1024)

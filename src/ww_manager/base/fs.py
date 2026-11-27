@@ -3,7 +3,7 @@
 把三条规则收在一处，避免每个调用点各写一份：
 
 1. 相对路径必须落在游戏目录内（拒绝绝对路径、``..``、Windows 盘符，见
-   :func:`ww_manager.layout.resource_rel_path`）；
+   :func:`ww_manager.base.paths.resource_rel_path`）；
 2. 路径上任何一级是软链接都拒绝，否则下载、清理或登记可能写到管理范围之外；
 3. 写 JSON 走同目录临时文件 + 原子替换，失败时保留旧文件。
 
@@ -19,8 +19,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Tuple
 
-from ww_manager.errors import ConfigError, IncrementalError
-from ww_manager.layout import LEGACY_DIRS, LEGACY_PATHS, TOOL_DIR, resource_rel_path
+from ww_manager.base.errors import ConfigError, IncrementalError
+from ww_manager.base.paths import LEGACY_DIRS, LEGACY_PATHS, TOOL_DIR, resource_rel_path
 
 logger = logging.getLogger("WW_Manager")
 

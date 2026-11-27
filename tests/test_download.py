@@ -11,8 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from ww_manager import download
-from ww_manager.download import download_single_file
+from ww_manager.base import download
+from ww_manager.base.download import download_single_file
 
 PAYLOAD = os.urandom(4 * 1024 * 1024)
 BLOCK = 256 * 1024
@@ -118,7 +118,7 @@ class DownloadSegmentTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         download.default_session.reset_connection_budget()
         self.addCleanup(download.default_session.reset_connection_budget)
-        sleeper = patch("ww_manager.download.time.sleep")
+        sleeper = patch("ww_manager.base.download.time.sleep")
         sleeper.start()
         self.addCleanup(sleeper.stop)
 

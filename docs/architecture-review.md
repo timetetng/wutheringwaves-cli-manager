@@ -302,7 +302,7 @@ ww_manager/
 | 1 | `errors.py` / `layout.py` / `workspace.py`；删 `core.apply_incremental_update`；抽 `detect_server()` | 已完成（275 用例绿） |
 | 1.5 | 托管文件收口到 `.ww_manager/` + 旧布局迁移（用户需求，插队阶段 2 前） | 已完成（275 用例绿） |
 | 2 | `http.py` 收敛 urllib/requests；`DownloadSession` 替代 `download.py` 全局状态 | 已完成（285 用例绿） |
-| 3a | `base/` 收拢外设地层（errors paths fs http download chunk_repair verify） | 待做 |
+| 3a | `base/` 收拢外设地层（errors paths fs http download chunk_repair verify） | 已完成（287 用例绿） |
 | 3b | `ui/` 收拢展示层（menu / 进度条 / 统计文案） | 待做 |
 | 3c | `game/` 从 `core.py` 抽规则五模块 | 待做 |
 | 3d | `commands/` 拆 `cli.py` 9 个命令，`core.py` 淡出为用例 | 待做 |
@@ -379,6 +379,16 @@ ww_manager/
   流式落盘与 hasher、HEAD 被拒时返回 None、`request_bytes` 抛 `NetworkError`。
 
 ### 阶段 3 记录
+
+- **3a 完成（base/ 落地）**：`errors` `paths` `fs` `http` `download` `verify` `chunk_repair`
+  七个模块用 `git mv` 进 `src/ww_manager/base/`，全仓（src + scripts + tests）改 import 路径，
+  不加兼容 shim——这个包不是库，旧路径直接消失比留一层转发更干净。
+- 改名两处：`layout.py` → `base/paths.py`、`workspace.py` → `base/fs.py`（原名说的是「文件名叫什么」，
+  新名说的是「干哪类活」）。包内 docstring 里的 `:mod:ww_manager.download` 一类旧引用同步改掉。
+- **依赖方向守卫**：新增 `tests/test_layers.py`（ast 静态扫 import，含相对导入的绝对化）。
+  现在只守 `base/` 一条规则：只能依赖 `ww_manager.base.*`。后续 3b–3e 把同样规则加进去即可，
+  比引入 import-linter 少一个依赖。已验证该测试能抓住 `from ww_manager.core import X`
+  与 `from ..core import Y` 两种写法。
 
 - **布局重定（用户要求）**：第一版目标结构仍是一堆平铺 `.py`（技术上按错误/路径/网络分层），
   看不出职责。改为按「规则 / 用例 / 外设 / 展示」四类分包，验收标准固定为三问：

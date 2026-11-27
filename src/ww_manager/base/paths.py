@@ -9,12 +9,12 @@
 旧版本曾把状态、缓存和下载目录直接放在根目录，迁移逻辑见 :meth:`Workspace.migrate`。
 
 路径合法性（绝对路径、``..``、Windows 盘符）的规范化也放在这里；软链接检查依赖具体
-根目录，属于 :mod:`ww_manager.workspace`。
+根目录，属于 :mod:`ww_manager.base.fs`。
 """
 
 from pathlib import Path, PurePosixPath
 
-from ww_manager.errors import IncrementalError
+from ww_manager.base.errors import IncrementalError
 
 # 工具私有目录：游戏根目录下唯一属于本工具的条目。
 TOOL_DIR = ".ww_manager"

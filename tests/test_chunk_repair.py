@@ -8,8 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from ww_manager.chunk_repair import bad_chunks, chunk_map, normalize_chunks, repair_file
-from ww_manager.download import download_single_file
+from ww_manager.base.chunk_repair import bad_chunks, chunk_map, normalize_chunks, repair_file
+from ww_manager.base.download import download_single_file
 
 CHUNK = 1024
 PAYLOAD = bytes(range(256)) * 12  # 3072 字节，正好 3 个 CHUNK
@@ -167,7 +167,7 @@ class ChunkRepairTests(unittest.TestCase):
         dest = self.root / "f.bin"
         dest.write_bytes(PAYLOAD)
         self.corrupt(dest, CHUNK)
-        with patch("ww_manager.download.probe_range_support", return_value=None):
+        with patch("ww_manager.base.download.probe_range_support", return_value=None):
             self.assertTrue(
                 download_single_file(
                     self.url,

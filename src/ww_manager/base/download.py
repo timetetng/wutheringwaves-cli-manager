@@ -27,8 +27,8 @@ from rich.progress import (
 )
 from rich.progress_bar import ProgressBar
 
-from ww_manager import verify
-from ww_manager.errors import DownloadSpaceError, NetworkError
+from ww_manager.base import verify
+from ww_manager.base.errors import DownloadSpaceError, NetworkError
 
 logger = logging.getLogger("WW_Manager")
 

@@ -55,8 +55,8 @@ from ww_manager.appliers import (
     get_hpatchz_path,
     get_krpatch_path,
 )
-from ww_manager.chunk_repair import repair_file as _repair_file
-from ww_manager.download import (
+from ww_manager.base.chunk_repair import repair_file as _repair_file
+from ww_manager.base.download import (
     RAINBOW_COLORS,
     DownloadSpaceError,
     RainbowBarColumn,
@@ -67,12 +67,12 @@ from ww_manager.download import (
     download_cancelled,
     download_single_file,
 )
-from ww_manager.errors import IncrementalError
-from ww_manager.http import content_length, request_json
-from ww_manager.layout import CACHE_DIR, INCREMENTAL_DIR, INDEX_FILE, LAUNCHER_CONFIG, PACKS_SUBDIR, VERSION_INFO
-from ww_manager.layout import is_diff_resource as _is_diff_resource
-from ww_manager.layout import resource_rel_path as _resource_rel_path
-from ww_manager.verify import check_files, file_matches, file_md5
+from ww_manager.base.errors import IncrementalError
+from ww_manager.base.http import content_length, request_json
+from ww_manager.base.paths import CACHE_DIR, INCREMENTAL_DIR, INDEX_FILE, LAUNCHER_CONFIG, PACKS_SUBDIR, VERSION_INFO
+from ww_manager.base.paths import is_diff_resource as _is_diff_resource
+from ww_manager.base.paths import resource_rel_path as _resource_rel_path
+from ww_manager.base.verify import check_files, file_matches, file_md5
 
 logger = logging.getLogger("WW_Manager")
 

@@ -6,10 +6,21 @@ import logging
 import re
 from typing import Any, Dict, Optional
 
-from .chunk_repair import repair_file as _repair_file
+from .base.chunk_repair import repair_file as _repair_file
+from .base.download import download_cancelled
+from .base.errors import IncrementalError
+from .base.paths import (
+    CACHE_DIR,
+    INCREMENTAL_DIR,
+    INDEX_FILE,
+    LAUNCHER_CONFIG,
+    PACK_HISTORY,
+    PACK_PLAN,
+    PACKS_SUBDIR,
+    VERSION_INFO,
+)
+from .base.verify import check_files
 from .core import ConfigError, NetworkError, WGameManager, WWError
-from .download import download_cancelled
-from .errors import IncrementalError
 from .incremental import (
     APPLY_MAX_WORKERS,
     ApplyStats,
@@ -21,17 +32,6 @@ from .incremental import (
     create_apply_progress,
     report_apply,
 )
-from .layout import (
-    CACHE_DIR,
-    INCREMENTAL_DIR,
-    INDEX_FILE,
-    LAUNCHER_CONFIG,
-    PACK_HISTORY,
-    PACK_PLAN,
-    PACKS_SUBDIR,
-    VERSION_INFO,
-)
-from .verify import check_files
 
 logger = logging.getLogger("WW_Manager")
 PLAN = PACK_PLAN

@@ -18,10 +18,10 @@ from unittest.mock import patch
 
 from typer.testing import CliRunner
 
+from ww_manager.base.download import create_download_progress, download_single_file
 from ww_manager.cli import app
 from ww_manager.config import RESOURCE_CONFIG_URLS, resource_config_urls
 from ww_manager.core import ConfigError, DiskSpaceError, MD5Cache, NetworkError, WGameManager
-from ww_manager.download import create_download_progress, download_single_file
 from ww_manager.menu import MenuOption
 from ww_manager.resource_updates import ResourceUpdater
 
@@ -102,7 +102,7 @@ class ResourceTierTests(unittest.TestCase):
         self.bundle_patch.start()
         self.addCleanup(self.bundle_patch.stop)
         # 失败测试仍走真实 HTTP；只省略三次重试之间的等待。
-        sleeper = patch("ww_manager.download.time.sleep")
+        sleeper = patch("ww_manager.base.download.time.sleep")
         sleeper.start()
         self.addCleanup(sleeper.stop)
         # CLI 回调的补全安装、版本检查和用户配置必须隔离，避免离线测试产生全局副作用。

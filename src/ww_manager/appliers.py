@@ -18,8 +18,8 @@ import shutil
 from pathlib import Path
 from typing import Optional, Tuple
 
-from ww_manager.errors import IncrementalError
-from ww_manager.http import request_bytes, stream_to_file
+from ww_manager.base.errors import IncrementalError
+from ww_manager.base.http import request_bytes, stream_to_file
 
 logger = logging.getLogger("WW_Manager")
 
