@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
@@ -202,6 +203,40 @@ def _safe_replace_file(src: Path, dest: Path, error_callback: Optional[Callable[
         return False
 
 
+@dataclass
+class ApplyRun:
+    """一次「应用增量包」的全部可变状态。
+
+    以前这些字段直接挂在管理器上（`manager.applier`、`manager._apply_version_info`…），
+    但它们的寿命只是「一次 apply」：`prepare_apply` 写、`migrate_outputs` 读，
+    中途谁改了都看不出来，重跑一次还会继承上次的已验证记录。收在一个对象里后，
+    生命周期是显式的：`prepare_apply` 新建一份，调用链带着它走。
+    """
+
+    version_info: Dict[str, Any] = field(default_factory=dict)
+    # "krpatch"（原生）或 "hpatchz"（wine）；由 prepare_apply 决定。
+    applier: Optional[str] = None
+    krpatch_path: Optional[Path] = None
+    hpatchz_path: Optional[Path] = None
+    _verified_staged: set = field(default_factory=set)
+    _verified_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    @property
+    def target_version(self) -> Optional[str]:
+        """本次要升到的版本；版本文件里没写就是 None。"""
+        return self.version_info.get("to_version")
+
+    def mark_staged_verified(self, dest: str) -> None:
+        """记录本次 apply 中已完成 MD5 校验的增量输出缓存。"""
+        with self._verified_lock:
+            self._verified_staged.add(dest)
+
+    def is_staged_verified(self, dest: str) -> bool:
+        """只看记录，不查文件；文件是否还在由调用方判。"""
+        with self._verified_lock:
+            return dest in self._verified_staged
+
+
 class IncrementalManager:
     """统一的增量更新管理器，支持 cn、global、bilibili"""
 
@@ -231,13 +266,9 @@ class IncrementalManager:
             self.download_dir = self.download_dir / PACKS_SUBDIR / pack_name
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
-        self.hpatchz_path: Optional[Path] = None
-        # "krpatch"（原生）或 "hpatchz"（wine）；由 apply_into 决定。
-        self.krpatch_path: Optional[Path] = None
-        self.applier: Optional[str] = None
         self._index_file: Optional[Dict] = None
-        self._verified_staged_patch_dests: set[str] = set()
-        self._verified_staged_patch_lock = threading.Lock()
+        # 应用阶段的全部可变状态；prepare_apply 会换成新的一份。
+        self.run = ApplyRun()
 
     @property
     def default_config(self) -> Dict:
@@ -451,16 +482,11 @@ class IncrementalManager:
         """检查本地文件是否符合预期大小和 MD5"""
         return file_matches(path, expected_size, expected_md5)
 
-    def _mark_staged_patch_verified(self, dest: str) -> None:
-        """记录本次 apply 过程中已经完成 MD5 校验的增量输出缓存。"""
-        with self._verified_staged_patch_lock:
-            self._verified_staged_patch_dests.add(dest)
-
     def _is_staged_patch_verified_in_this_run(self, dest: str, staged_path: Path, expected_size: int) -> bool:
         """判断 staged patch 是否已在本次 apply 中校验过，可避免迁移阶段重复读大文件算 MD5。"""
-        with self._verified_staged_patch_lock:
-            verified = dest in self._verified_staged_patch_dests
-        return verified and staged_path.exists() and staged_path.stat().st_size == expected_size
+        return (
+            self.run.is_staged_verified(dest) and staged_path.exists() and staged_path.stat().st_size == expected_size
+        )
 
     def check_download_space(self, tasks: List[dict]) -> None:
         if not tasks:
@@ -967,18 +993,19 @@ class IncrementalManager:
             logger.error(f"{tag}无法解析 indexFile.json")
             return None
 
-        self._apply_version_info = version_info
+        # 每次应用都从空状态开始：上一次失败留在 staging 的文件必须重新校验。
+        self.run = ApplyRun(version_info=version_info)
         group_infos = self.get_group_infos()
         if group_infos:
-            self.applier = self._select_applier()
-            if self.applier == "krpatch":
-                logger.info(f"{tag}使用原生补丁器 krpatch: {self.krpatch_path}")
-            elif self.applier == "hpatchz":
+            self.run.applier = self._select_applier()
+            if self.run.applier == "krpatch":
+                logger.info(f"{tag}使用原生补丁器 krpatch: {self.run.krpatch_path}")
+            elif self.run.applier == "hpatchz":
                 is_ok, error_msg = check_hpatchz_requirements()
                 if not is_ok:
                     raise IncrementalError(error_msg)
                 logger.info(f"{tag}正在准备 hpatchz 工具...")
-                self.hpatchz_path = get_hpatchz_path(self.cache_dir)
+                self.run.hpatchz_path = get_hpatchz_path(self.cache_dir)
             else:
                 raise IncrementalError(check_patch_applier(self.cache_dir)[1])
 
@@ -1087,7 +1114,7 @@ class IncrementalManager:
             logger.debug(f"{tag}已保存索引到缓存")
 
         # 先提交分包断点；登记失败时保留下载目录，允许继续校验和应用。
-        self._update_local_version((self._apply_version_info or {}).get("to_version"))
+        self._update_local_version(self.run.target_version)
         try:
             shutil.rmtree(download_dir)
             logger.debug(f"{tag}已清理增量下载目录")
@@ -1169,7 +1196,7 @@ class IncrementalManager:
             set_status("校验已暂存的输出")
             if all(self._is_file_verified(p, int(d["size"]), d["md5"]) for d, p in staged_outputs):
                 for d, _ in staged_outputs:
-                    self._mark_staged_patch_verified(d["dest"])
+                    self.run.mark_staged_verified(d["dest"])
                 log_info(f"复用上次已校验的增量输出: {len(dst_files)} 个文件")
                 return krpdiff_name, "success"
 
@@ -1237,7 +1264,7 @@ class IncrementalManager:
                 output_dir = Path(temp_dir) / "output"
                 output_dir.mkdir(parents=True, exist_ok=True)
 
-                if self.applier == "krpatch" and self.krpatch_path is not None:
+                if self.run.applier == "krpatch" and self.run.krpatch_path is not None:
                     source_error = self._ensure_patch_sources(src_files)
                     if source_error:
                         set_status(f"源文件不可用，回退下载 {len(dst_files)} 个文件")
@@ -1319,7 +1346,7 @@ class IncrementalManager:
                     if staged_path.exists():
                         staged_path.unlink()
                     shutil.move(output_file, staged_path)
-                    self._mark_staged_patch_verified(dst_rel_path)
+                    self.run.mark_staged_verified(dst_rel_path)
 
                 if fail_count > 0:
                     return krpdiff_name, "partial_failed"
@@ -1361,7 +1388,7 @@ class IncrementalManager:
         expected_size = int(dst_info["size"])
 
         if self._is_file_verified(staged_path, expected_size, expected_md5):
-            self._mark_staged_patch_verified(dest)
+            self.run.mark_staged_verified(dest)
             return True
         self.check_download_space([{"path": staged_path, "size": expected_size}])
         if staged_path.exists():
@@ -1386,7 +1413,7 @@ class IncrementalManager:
             suppress_success_log=True,
         )
         if success:
-            self._mark_staged_patch_verified(dest)
+            self.run.mark_staged_verified(dest)
         return success
 
     def _download_full_file(self, dst_info: Dict, dest_path: Path) -> bool:
@@ -1434,7 +1461,7 @@ class IncrementalManager:
 
         krpatch = get_krpatch_path(self.cache_dir)
         if krpatch is not None:
-            self.krpatch_path = krpatch
+            self.run.krpatch_path = krpatch
             return "krpatch"
         if forced == "krpatch":
             return None
@@ -1497,7 +1524,7 @@ class IncrementalManager:
             if status_callback:
                 status_callback(msg)
 
-        if self.krpatch_path is None:
+        if self.run.krpatch_path is None:
             return set(), all_dests, "未配置 krpatch 路径"
 
         patch_temp_dir = self.cache_dir / "patch_temp"
@@ -1516,7 +1543,7 @@ class IncrementalManager:
             return set(), all_dests, f"无法写入期望值表: {e}"
 
         cmd = [
-            str(self.krpatch_path),
+            str(self.run.krpatch_path),
             "apply",
             "--old-root",
             str(self.game_folder),
@@ -1692,7 +1719,7 @@ class IncrementalManager:
 
         if platform.system() == "Windows":
             cmd = [
-                str(self.hpatchz_path),
+                str(self.run.hpatchz_path),
                 "-f",
                 str(temp_olddir.absolute()) + "/",
                 str(krpdiff_path.absolute()),
@@ -1701,7 +1728,7 @@ class IncrementalManager:
         else:
             cmd = [
                 "wine",
-                str(self.hpatchz_path),
+                str(self.run.hpatchz_path),
                 "-f",
                 str(temp_olddir.absolute()) + "/",
                 str(krpdiff_path.absolute()),

@@ -1024,8 +1024,8 @@ class ResourceUpdateTests(unittest.TestCase):
         )
         plan = self.updater._create_plan(None)
         engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
-        engine.hpatchz_path = self.root / "hpatchz.exe"
-        engine.hpatchz_path.write_bytes(b"")
+        engine.run.hpatchz_path = self.root / "hpatchz.exe"
+        engine.run.hpatchz_path.write_bytes(b"")
         not_ready = subprocess.CompletedProcess(
             [], 1, "", "wine: a wine server seems to be running, but I cannot connect to it."
         )

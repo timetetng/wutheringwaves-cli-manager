@@ -121,13 +121,13 @@ class KrpatchApplyTests(unittest.TestCase):
         self.game = self.root / "game"
         self.download_dir = self.game / ".ww_manager/download"
         self.manager = IncrementalManager(self.game, "cn", {}, "http://127.0.0.1:1/")
-        self.manager.applier = "krpatch"
+        self.manager.run.applier = "krpatch"
 
         fake = self.root / "krpatch"
         fake.write_text(FAKE_KRPATCH.format(python=sys.executable), encoding="utf-8")
         fake.chmod(0o755)
         self.fake = fake
-        self.manager.krpatch_path = fake
+        self.manager.run.krpatch_path = fake
         self.marker = self.root / "invoked.txt"
 
         self.game_path = self.game / _resource_rel_path(SRC)
@@ -176,7 +176,7 @@ class KrpatchApplyTests(unittest.TestCase):
         self.assertEqual((name, status), (PATCH_NAME, "success"))
         self.assertEqual(self.staged_path().read_bytes(), DST_PAYLOAD)
         self.assertEqual(self.fallbacks, [])
-        self.assertIn(DST, self.manager._verified_staged_patch_dests)
+        self.assertTrue(self.manager.run.is_staged_verified(DST))
 
     def test_command_uses_game_root_and_official_expect(self):
         self.apply()
