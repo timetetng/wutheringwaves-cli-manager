@@ -41,7 +41,8 @@ class CheckoutCacheModeTests(unittest.TestCase):
         output = "\n".join(logs.output)
         self.assertIn("缓存: 2 个文件", output)
         self.assertIn("逻辑空间", output)
-        self.assertIn("实际占用", output)
+        self.assertIn("独占空间", output)
+        self.assertIn("不含与已有文件共享", output)
 
     def test_invalid_mode_is_rejected(self):
         with self.assertRaises(ConfigError):

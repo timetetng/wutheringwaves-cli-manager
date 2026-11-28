@@ -46,7 +46,8 @@ class ServerContextTests(unittest.TestCase):
 
     def _fetch(self, index):
         def fake(url, *_args, **_kwargs):
-            return MANIFEST if INDEX_PATH in url else index
+            # 只让 P=9 的 CDN 返回有效清单，避免并发竞速的完成顺序让断言抖动。
+            return MANIFEST if INDEX_PATH in url and CDN in url else index
 
         mgr = WGameManager(Path(self.tmp.name), "cn")
         with patch.object(WGameManager, "_http_get_json", side_effect=fake):

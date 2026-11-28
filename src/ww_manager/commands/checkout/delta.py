@@ -336,7 +336,7 @@ def _restore_cached_file(services: DeltaServices, cached: Path, local: Path, exp
     """把完整缓存原子恢复到游戏目录；失败返回 False，让调用方走下载。
 
     这里不重新哈希整个恢复文件：缓存命中前刚用 ``_safe_md5`` 按 mtime/ctime/size
-    校验过，恢复后再读几十 GiB 会让完整缓存失去“秒级切换”的意义。
+    校验过，恢复后再读几十 GiB 会让完整缓存失去“避免整文件重读”的意义。
     """
     local.parent.mkdir(parents=True, exist_ok=True)
     tmp = local.with_name(local.name + ".wwfull.tmp")

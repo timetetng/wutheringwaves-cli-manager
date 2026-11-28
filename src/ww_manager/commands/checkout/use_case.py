@@ -25,7 +25,7 @@ from ww_manager.commands.checkout.policy import resolve_cache_mode
 from ww_manager.config import DIFF_CACHE_SERVERS, SERVER_CONFIGS, parse_major_minor
 from ww_manager.game.launcher import detect_server
 from ww_manager.game.manifests import compute_diff_sets
-from ww_manager.game.servers import channel_urls, fetch_channel_info, index_url, pick_cdn_node, resources_base
+from ww_manager.game.servers import channel_urls, fetch_channel_info, fetch_index, resources_base
 
 logger = logging.getLogger("WW_Manager")
 
@@ -107,6 +107,11 @@ def _delta_services(deps: CheckoutDeps) -> DeltaServices:
     )
 
 
+def _save_md5_cache(deps: CheckoutDeps) -> None:
+    """把本次切换算出的哈希写回磁盘；否则下次热切换仍会把大文件重算一遍。"""
+    deps.md5_cache.save()
+
+
 def checkout(
     deps: CheckoutDeps,
     target_server: str,
@@ -153,6 +158,7 @@ def checkout(
             logger.info("检测到强制同步，执行全量校验同步...")
             deps.sync_files(force_check_md5=True, force_space=force_space)
         deps._update_local_config()
+        _save_md5_cache(deps)
         return
 
     if not force_sync and (src == "global" or dst == "global"):
@@ -161,6 +167,7 @@ def checkout(
             if checkout_delta(
                 _delta_services(deps), src, dst, src_ctx, dst_ctx, force_space=force_space, cache_mode=cache_mode
             ):
+                _save_md5_cache(deps)
                 return
         except (WWError, OSError) as e:
             logger.warning(f"尾部差分切换未完成，退回原有流程: {e}")
@@ -172,6 +179,7 @@ def checkout(
         logger.info(f"{src} -> {dst}: {label}，执行全量校验同步...")
         deps.sync_files(force_check_md5=True, force_space=force_space)
         deps._update_local_config()
+    _save_md5_cache(deps)
 
 
 def resolve_checkout_cache_mode(
@@ -220,16 +228,11 @@ def _fetch_server_context(deps: CheckoutDeps, server: str) -> Dict[str, Any]:
         raise NetworkError(f"无法获取 {server} 服启动器配置信息")
     default = info.get("default") or {}
     version = default.get("version", "")
-    cdn = pick_cdn_node(info)
-    if not cdn:
-        raise NetworkError(f"{server} 服没有可用的 CDN 节点")
     res_base = resources_base(info)
-    url = index_url(info, cdn)
-    if not url:
-        raise NetworkError(f"{server} 服配置缺少文件清单地址")
-    idx = deps._http_get_json(url)
-    if not idx:
+    index_result = fetch_index(info, deps._http_get_json)
+    if not index_result:
         raise NetworkError(f"无法下载 {server} 服文件清单")
+    cdn, idx = index_result
     return {
         "version": version,
         "cdn": cdn,
@@ -278,7 +281,7 @@ def _checkout_via_cache(deps: CheckoutDeps, src: str, dst: str, src_ctx, dst_ctx
             dest_path = deps.game_folder / _resource_rel_path(d)
             dest_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(dst_cache, dest_path)
-            deps.md5_cache.clear(dest_path)
+            deps.md5_cache.set(dest_path, item["md5"])
             restored += 1
         else:
             to_download.append((d, item["size"], item["md5"]))
@@ -348,7 +351,7 @@ def _safe_md5(deps: CheckoutDeps, path: Path) -> Optional[str]:
 
 
 def _backup_src_to_cache(deps: CheckoutDeps, src: str, dest: str) -> None:
-    """把当前磁盘上的源服版本备份进缓存，供切回源服时秒级恢复。"""
+    """把当前磁盘上的源服版本备份进缓存，供切回源服时快速恢复。"""
     game_path = deps.game_folder / _resource_rel_path(dest)
     if not game_path.is_file():
         return

@@ -404,14 +404,24 @@ class ResourceTierTests(unittest.TestCase):
             },
             "bundles": {"UHD": {"resourcePacks": ["common", "uhd"]}},
         }
-        with patch.object(manager, "_http_get_json", return_value=copy.deepcopy(index)) as fetch:
+        manifest = {"resource": []}
+
+        def fake(url, *_args, **_kwargs):
+            if "indexFile" in url:
+                return copy.deepcopy(manifest) if "cdn-a" in url else None
+            return copy.deepcopy(index)
+
+        with patch.object(manager, "_http_get_json", side_effect=fake) as fetch:
             info = manager.launcher_info
             self.assertEqual(info["default"]["version"], "3.8.0")
             self.assertEqual(info["default"]["config"]["indexFile"], "g/common/indexFile.json")
+            # cdn_node 复用 game_index 的并发探测，拿到清单的节点就是下载节点。
             self.assertEqual(manager.cdn_node, "http://cdn-a/")
             # 渠道配置已缓存，画质配置直接复用，不再重复请求。
             self.assertEqual(manager.get_bundle_config(), info)
-        fetch.assert_called_once_with(resource_config_urls("bilibili")[0])
+        channel_calls = [c.args[0] for c in fetch.call_args_list if c.args[0] in resource_config_urls("bilibili")]
+        self.assertCountEqual(channel_calls, resource_config_urls("bilibili")[:2])
+        self.assertTrue(any("indexFile" in c.args[0] for c in fetch.call_args_list))
         self.assertEqual(info["default"]["cdnList"][0]["url"], "http://cdn-a/")
 
     def test_launcher_info_falls_back_to_second_host(self):
@@ -419,7 +429,7 @@ class ResourceTierTests(unittest.TestCase):
         index = {"resourcePacks": {"common": {"version": "3.8.0", "indexFile": "a"}}, "cdnList": []}
         with patch.object(manager, "_http_get_json", side_effect=[None, copy.deepcopy(index)]) as fetch:
             self.assertEqual(manager.launcher_info["default"]["version"], "3.8.0")
-        self.assertEqual([call.args[0] for call in fetch.call_args_list], list(resource_config_urls("cn")[:2]))
+        self.assertCountEqual([call.args[0] for call in fetch.call_args_list], resource_config_urls("cn")[:2])
 
     def test_auto_config_tries_other_official_nodes(self):
         manager = WGameManager(self.root, "cn")

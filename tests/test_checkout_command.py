@@ -30,6 +30,7 @@ class CheckoutDispatchTests(unittest.TestCase):
         deps.sync_files.assert_not_called()
         deps._checkout_via_cache.assert_not_called()
         deps._update_local_config.assert_called_once()
+        deps.md5_cache.save.assert_called_once_with()
 
     def test_same_server_with_force_sync_runs_full_sync(self):
         deps = make_deps("cn")
@@ -57,6 +58,7 @@ class CheckoutDispatchTests(unittest.TestCase):
         delta.assert_called_once()
         deps._checkout_via_cache.assert_not_called()
         deps.sync_files.assert_not_called()
+        deps.md5_cache.save.assert_called_once_with()
 
     @patch("ww_manager.commands.checkout.use_case.checkout_delta", return_value=True)
     def test_switching_away_from_global_uses_delta(self, delta):
