@@ -274,19 +274,26 @@ class WGameManager:
         return directory_usage(self.diff_cache_dir)
 
     def report_checkout_cache_usage(self) -> None:
-        """切换完成后打印缓存逻辑大小与独占空间。
+        """切换完成后打印缓存逻辑大小、按服分布和非当前服缓存。
 
-        btrfs 的独占空间只统计没有被任何其他文件共享的 extent；它与“相对单国服
-        本体新增的数据量”不是一回事。逻辑大小和独占空间必须分开显示，避免把
-        共享 extent 误读成零成本。
+        btrfs 的独占空间只统计没有被任何其他文件共享的 extent，接近 0 时容易被
+        误读成缓存零成本，所以不放进默认摘要。
         """
-        files, logical, exclusive = self.checkout_cache_usage()
+        files, logical, _exclusive = self.checkout_cache_usage()
         if not files:
             return
-        logger.info(
-            f"缓存: {files} 个文件，逻辑空间 {format_bytes(logical)}，"
-            f"独占空间 {format_bytes(exclusive)}（不含与已有文件共享的 extent）"
-        )
+        server_sizes: Dict[str, int] = {}
+        if self.diff_cache_dir.is_dir():
+            for child in sorted(self.diff_cache_dir.iterdir()):
+                if child.is_dir() and child.name != "delta":
+                    _count, size, _exclusive = directory_usage(child)
+                    if size:
+                        server_sizes[child.name] = size
+        parts = " / ".join(f"{name} {format_bytes(size)}" for name, size in server_sizes.items())
+        extra = sum(size for name, size in server_sizes.items() if name != self.server_type)
+        logger.info(f"缓存: {files} 个文件，逻辑空间 {format_bytes(logical)}" + (f"；按服 {parts}" if parts else ""))
+        if extra:
+            logger.info(f"非当前服缓存: {format_bytes(extra)}（逻辑空间，当前服为 {self.server_type}）")
 
     def available_disk_space(self) -> Optional[int]:
         """读取目标目录所在文件系统；未建目录时检查最近的现有父目录。"""
