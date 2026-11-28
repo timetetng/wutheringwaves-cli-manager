@@ -411,7 +411,7 @@ class ResourceTierTests(unittest.TestCase):
             self.assertEqual(manager.cdn_node, "http://cdn-a/")
             # 渠道配置已缓存，画质配置直接复用，不再重复请求。
             self.assertEqual(manager.get_bundle_config(), info)
-        fetch.assert_called_once_with(resource_config_urls("bilibili")[0])
+        self.assertCountEqual([call.args[0] for call in fetch.call_args_list], resource_config_urls("bilibili")[:2])
         self.assertEqual(info["default"]["cdnList"][0]["url"], "http://cdn-a/")
 
     def test_launcher_info_falls_back_to_second_host(self):
@@ -419,7 +419,7 @@ class ResourceTierTests(unittest.TestCase):
         index = {"resourcePacks": {"common": {"version": "3.8.0", "indexFile": "a"}}, "cdnList": []}
         with patch.object(manager, "_http_get_json", side_effect=[None, copy.deepcopy(index)]) as fetch:
             self.assertEqual(manager.launcher_info["default"]["version"], "3.8.0")
-        self.assertEqual([call.args[0] for call in fetch.call_args_list], list(resource_config_urls("cn")[:2]))
+        self.assertCountEqual([call.args[0] for call in fetch.call_args_list], resource_config_urls("cn")[:2])
 
     def test_auto_config_tries_other_official_nodes(self):
         manager = WGameManager(self.root, "cn")

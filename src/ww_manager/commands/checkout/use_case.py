@@ -25,7 +25,7 @@ from ww_manager.commands.checkout.policy import resolve_cache_mode
 from ww_manager.config import DIFF_CACHE_SERVERS, SERVER_CONFIGS, parse_major_minor
 from ww_manager.game.launcher import detect_server
 from ww_manager.game.manifests import compute_diff_sets
-from ww_manager.game.servers import channel_urls, fetch_channel_info, index_url, pick_cdn_node, resources_base
+from ww_manager.game.servers import channel_urls, fetch_channel_info, fetch_index, resources_base
 
 logger = logging.getLogger("WW_Manager")
 
@@ -228,16 +228,11 @@ def _fetch_server_context(deps: CheckoutDeps, server: str) -> Dict[str, Any]:
         raise NetworkError(f"无法获取 {server} 服启动器配置信息")
     default = info.get("default") or {}
     version = default.get("version", "")
-    cdn = pick_cdn_node(info)
-    if not cdn:
-        raise NetworkError(f"{server} 服没有可用的 CDN 节点")
     res_base = resources_base(info)
-    url = index_url(info, cdn)
-    if not url:
-        raise NetworkError(f"{server} 服配置缺少文件清单地址")
-    idx = deps._http_get_json(url)
-    if not idx:
+    index_result = fetch_index(info, deps._http_get_json)
+    if not index_result:
         raise NetworkError(f"无法下载 {server} 服文件清单")
+    cdn, idx = index_result
     return {
         "version": version,
         "cdn": cdn,
