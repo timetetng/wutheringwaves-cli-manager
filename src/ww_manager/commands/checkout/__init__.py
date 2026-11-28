@@ -9,7 +9,6 @@
 """
 
 from ww_manager.commands.checkout.cache import server_cache_path
-from ww_manager.commands.checkout.delta import checkout_delta
 from ww_manager.commands.checkout.policy import CACHE_MODES, DEFAULT_CACHE_MODE, CacheModeDecision, resolve_cache_mode
 from ww_manager.commands.checkout.use_case import CheckoutDeps, checkout, resolve_checkout_cache_mode
 from ww_manager.game.manifests import compute_diff_sets
@@ -20,7 +19,6 @@ __all__ = [
     "CacheModeDecision",
     "CheckoutDeps",
     "checkout",
-    "checkout_delta",
     "compute_diff_sets",
     "resolve_cache_mode",
     "resolve_checkout_cache_mode",
