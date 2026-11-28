@@ -324,7 +324,7 @@ def _discover(services: DeltaServices, local: Path, dest: str, item: dict, url: 
         "md5": item["md5"],
         "ranges": _encode_ranges(ranges),
     }
-    logger.info(f"尾部差分: {dest} 仅 {sum(len(t) for _o, _s, t in ranges)} 字节不同")
+    logger.debug(f"分析差异: {dest} 仅 {sum(len(t) for _o, _s, t in ranges)} 字节不同")
     return payload
 
 
@@ -407,6 +407,7 @@ def checkout_delta(
     dst_map = {item["dest"]: item for item in dst_ctx["resource"]}
     download: List[Tuple[str, int, str]] = []
     patches: Dict[str, dict] = {}
+    restored = 0
 
     for dest in diff_or_new:
         item = dst_map[dest]
@@ -426,6 +427,7 @@ def checkout_delta(
 
         # 完整缓存命中：直接 reflink，网络为 0。
         if use_full and _restore_full_if_cached(services, dst, dest, item["md5"], local):
+            restored += 1
             continue
 
         cached = _load_patch(services, src, dst, dest)
@@ -437,6 +439,7 @@ def checkout_delta(
 
         if not local.is_file() or not source or local_md5 != source["md5"]:
             if _restore_full_if_cached(services, dst, dest, item["md5"], local):
+                restored += 1
                 continue
             download.append((dest, int(item["size"]), item["md5"]))
             continue
@@ -444,7 +447,7 @@ def checkout_delta(
         try:
             patch = _discover(services, local, dest, item, url)
         except (NetworkError, ConfigError) as e:
-            logger.warning(f"尾部差分探测失败，改整文件下载 {dest}: {e}")
+            logger.warning(f"缓存探测失败，改整文件下载 {dest}: {e}")
             patch = None
         if not patch:
             download.append((dest, int(item["size"]), item["md5"]))
@@ -490,7 +493,7 @@ def checkout_delta(
         results = []
     for dest, ok in results:
         if not ok:
-            logger.warning(f"差分应用失败，改整文件下载 {dest}")
+            logger.warning(f"缓存应用失败，改整文件下载 {dest}")
             item = dst_map[dest]
             download.append((dest, int(item["size"]), item["md5"]))
 
@@ -515,7 +518,8 @@ def checkout_delta(
             _store_full_cache(services, src, dest, source["md5"], local)
         services.source.isolate_source_only(src, dest)
 
-    logger.info(f"差分切换完成: 区间补丁 {len(patches)} 个，整文件下载 {len(download)} 个，隔离 {len(only_src)} 个")
+    cache_hits = restored + sum(1 for _dest, ok in results if ok)
+    logger.info(f"切换完成: 缓存恢复 {cache_hits}，下载 {len(download)}，隔离 {len(only_src)}")
     # 先落 launcher 配置，再写纯书签型的 manifest；磁盘满时不能让 manifest
     # 把已经完成的切换变成 traceback，更不能让配置与游戏目录状态相反。
     services.config.update_local_config()
@@ -536,5 +540,5 @@ def checkout_delta(
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
     except OSError as e:
-        logger.warning(f"差分 manifest 写入失败，不影响已完成的切换: {e}")
+        logger.warning(f"缓存 manifest 写入失败，不影响已完成的切换: {e}")
     return True

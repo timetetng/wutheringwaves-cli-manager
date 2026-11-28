@@ -162,7 +162,7 @@ def checkout(
         return
 
     if not force_sync and (src == "global" or dst == "global"):
-        logger.info(f"{src} -> {dst}: 尝试尾部差分切换...")
+        logger.info(f"{src} -> {dst}: 应用缓存中...")
         try:
             if checkout_delta(
                 _delta_services(deps), src, dst, src_ctx, dst_ctx, force_space=force_space, cache_mode=cache_mode
@@ -170,7 +170,7 @@ def checkout(
                 _save_md5_cache(deps)
                 return
         except (WWError, OSError) as e:
-            logger.warning(f"尾部差分切换未完成，退回原有流程: {e}")
+            logger.warning(f"缓存应用未完成，退回原有流程: {e}")
 
     if participate and not force_sync:
         deps._checkout_via_cache(src, dst, src_ctx, dst_ctx, force_space=force_space)

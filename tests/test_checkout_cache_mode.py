@@ -40,9 +40,9 @@ class CheckoutCacheModeTests(unittest.TestCase):
             self.manager.report_checkout_cache_usage()
         output = "\n".join(logs.output)
         self.assertIn("缓存: 2 个文件", output)
-        self.assertIn("逻辑空间", output)
-        self.assertIn("按服 global", output)
-        self.assertIn("非当前服缓存", output)
+        self.assertIn("占用逻辑空间", output)
+        self.assertIn("（global", output)
+        self.assertNotIn("非当前服缓存", output)
         self.assertNotIn("btrfs 独占空间", output)
 
     def test_invalid_mode_is_rejected(self):

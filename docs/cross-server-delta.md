@@ -272,7 +272,7 @@ B 服侧的缓存只是与本体共享，btrfs 上不额外占块，ext4 上则�
 菜单让用户选 `full` / `patch` / `auto`，选择写入
 `<game>/.ww_manager/checkout_cache_mode.json`；之后直接 `ww checkout` 沿用，
 显式传 `--cache-mode` 才会修改默认。非交互环境第一次切换回退 `auto`，不写文件。
-切换完成后 CLI 会打印缓存文件数、逻辑空间、按服分布和非当前服缓存。btrfs 的
+切换完成后 CLI 会打印一行缓存摘要：文件数、逻辑空间和各服分布。btrfs 的
 `btrfs filesystem du` 独占空间不作为默认摘要：共享 extent 会让它接近 0，容易被
 误读成缓存零成本。
 

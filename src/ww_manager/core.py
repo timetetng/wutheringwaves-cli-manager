@@ -51,6 +51,11 @@ from ww_manager.ui.progress import create_download_progress
 
 logger = logging.getLogger("WW_Manager")
 
+
+def _gib(size: int) -> str:
+    return f"{size / 1024**3:.2f} GiB"
+
+
 # 兼容重导出：cli 与既有测试仍从 core 取这些异常类型。
 __all__ = [
     "ConfigError",
@@ -274,11 +279,7 @@ class WGameManager:
         return directory_usage(self.diff_cache_dir)
 
     def report_checkout_cache_usage(self) -> None:
-        """切换完成后打印缓存逻辑大小、按服分布和非当前服缓存。
-
-        btrfs 的独占空间只统计没有被任何其他文件共享的 extent，接近 0 时容易被
-        误读成缓存零成本，所以不放进默认摘要。
-        """
+        """切换完成后打印一行缓存摘要：文件数、逻辑空间和各服分布。"""
         files, logical, _exclusive = self.checkout_cache_usage()
         if not files:
             return
@@ -289,11 +290,8 @@ class WGameManager:
                     _count, size, _exclusive = directory_usage(child)
                     if size:
                         server_sizes[child.name] = size
-        parts = " / ".join(f"{name} {format_bytes(size)}" for name, size in server_sizes.items())
-        extra = sum(size for name, size in server_sizes.items() if name != self.server_type)
-        logger.info(f"缓存: {files} 个文件，逻辑空间 {format_bytes(logical)}" + (f"；按服 {parts}" if parts else ""))
-        if extra:
-            logger.info(f"非当前服缓存: {format_bytes(extra)}（逻辑空间，当前服为 {self.server_type}）")
+        parts = " / ".join(f"{name} {_gib(size)}" for name, size in server_sizes.items())
+        logger.info(f"缓存: {files} 个文件，占用逻辑空间 {_gib(logical)}" + (f"（{parts}）" if parts else ""))
 
     def available_disk_space(self) -> Optional[int]:
         """读取目标目录所在文件系统；未建目录时检查最近的现有父目录。"""

@@ -380,7 +380,7 @@ def checkout(
     """切换服务器
 
     不带参数时选择目标服务器；也可直接指定，如 ww checkout bilibili。
-    官服与 B 服优先复用差异缓存；国际服首次切换用尾部差分，
+    官服与 B 服优先复用差异缓存；国际服首次切换用增量缓存，
     --cache-mode 决定之后使用完整缓存还是补丁缓存。
     """
     path = get_game_path(ctx)
