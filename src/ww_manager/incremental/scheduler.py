@@ -164,6 +164,7 @@ class DownloadBatch:
 
         progress = create_download_progress()
         executor = ThreadPoolExecutor(max_workers=self.MAX_WORKERS)
+        interrupted = False
         try:
             with progress:
                 overall_task = progress.add_task(self.describe(), total=self.total_bytes or None)
@@ -204,11 +205,14 @@ class DownloadBatch:
                             self.failed_complete_files.append(dest)
                         progress.update(overall_task, description=self.describe())
                 except KeyboardInterrupt:
-                    # 先让在飞的下载停手，否则 shutdown(wait=True) 会把它们跑完。
+                    # 先让在飞的下载停手；未开始的任务直接取消，不等待 socket 超时。
+                    interrupted = True
                     cancel_downloads()
+                    for future in futures:
+                        future.cancel()
                     raise
         finally:
-            executor.shutdown(wait=True)
+            executor.shutdown(wait=not interrupted, cancel_futures=interrupted)
 
         if self.failed_patches:
             logger.error(f"增量包下载失败: {self.failed_patches}")

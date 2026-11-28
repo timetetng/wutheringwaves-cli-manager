@@ -625,8 +625,10 @@ def batch_download(
     with progress if progress is not None else nullcontext():
         overall_task = progress.add_task("Total Download", total=total_size) if progress is not None else None
 
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = {}
+        executor = ThreadPoolExecutor(max_workers=max_workers)
+        futures = {}
+        interrupted = False
+        try:
             for task in tasks:
                 future = executor.submit(
                     download_single_file,
@@ -649,9 +651,15 @@ def batch_download(
                     if not future.result():
                         failed.append(name)
             except KeyboardInterrupt:
-                # 先通知其它文件停手，否则 executor.shutdown(wait=True) 会把它们跑完。
+                # Ctrl-C 先置取消标志，再取消未开始的任务；不要 wait=True 等正在读
+                # 网络的线程，否则用户还要再等一个 socket 超时。
+                interrupted = True
                 session.cancel()
+                for future in futures:
+                    future.cancel()
                 raise
+        finally:
+            executor.shutdown(wait=not interrupted, cancel_futures=interrupted)
 
     return len(failed), failed
 

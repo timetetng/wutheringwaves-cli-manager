@@ -283,6 +283,14 @@ class DownloadSegmentTests(unittest.TestCase):
         for task in tasks:
             self.assertEqual(task["path"].read_bytes(), PAYLOAD)
 
+    def test_batch_ctrl_c_cancels_session(self):
+        """Ctrl-C 必须取消会话并取消未开始的 future，而不是等所有线程跑完。"""
+        task = {"url": self.url, "path": self.root / "ctrlc.pak", "size": len(PAYLOAD)}
+        with patch.object(download, "download_single_file", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                download.batch_download([task], progress=None, max_workers=1)
+        self.assertTrue(download.default_session.cancelled())
+
     def test_resume_restarts_when_state_size_mismatch(self):
         dest = self.root / "mismatch.pak"
         temp = Path(str(dest) + ".temp")
