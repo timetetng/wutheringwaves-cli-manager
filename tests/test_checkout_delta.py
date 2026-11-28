@@ -244,9 +244,16 @@ class DeltaSwitchTests(unittest.TestCase):
         old.write_bytes(b"old")
         src_ctx = self.ctx([keep["src"], {"dest": "Client/old.bin", "size": 3, "md5": md5(b"old")}])
         dst_ctx = self.ctx([keep["dst"]])
-        self.assertTrue(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx))
+        self.assertTrue(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx, cache_mode="full"))
         self.assertFalse(old.exists())
         self.assertEqual((self.deps.game_folder / "Client/keep.bin").read_bytes(), b"same")
+
+        # 反向切回时，源服独有文件应已进入完整缓存，不再下载。
+        self.server.payloads.clear()
+        self.deps.downloads = 0
+        self.assertTrue(checkout_delta(self.deps.services, "global", "bilibili", dst_ctx, src_ctx, cache_mode="full"))
+        self.assertEqual(old.read_bytes(), b"old")
+        self.assertEqual(self.deps.downloads, 0)
 
 
 if __name__ == "__main__":

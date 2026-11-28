@@ -506,7 +506,13 @@ def checkout_delta(
                 services.context.md5_cache.set(cache, md5)
             else:
                 _store_full_cache(services, dst, dest, md5, _resource_path(services.context.game_folder, dest))
+    # 仅源服存在的文件不会进入 diff_or_new；full 模式必须在删除前留一份源服
+    # 缓存，否则反向切换只能重新下载这些文件（B 服 3.8.0 实测约 1.19 GiB）。
     for dest in only_src:
+        source = src_map.get(dest)
+        local = _resource_path(services.context.game_folder, dest)
+        if use_full and source and local.is_file() and _safe_md5(services.context, local) == source["md5"]:
+            _store_full_cache(services, src, dest, source["md5"], local)
         services.source.isolate_source_only(src, dest)
 
     logger.info(f"差分切换完成: 区间补丁 {len(patches)} 个，整文件下载 {len(download)} 个，隔离 {len(only_src)} 个")

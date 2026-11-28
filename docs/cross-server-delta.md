@@ -272,6 +272,9 @@ reflink 与游戏本体共享数据块：本次 `diff_cache` 表观 164 GiB，�
 `global -> bilibili` 直接命中缓存。三个服都缓存后，`diff_cache` 的逻辑体积会接近
 三份完整资源，btrfs reflink 下独占空间仍远小于表观值；ext4 用户应选 `patch`。
 
+full 模式在删除源服独有文件前，会先把它们写入源服完整缓存。B 服 3.8.0 实测有
+646 个此类文件、合计 1.19 GiB；不缓存它们会导致反向切回时重新下载这部分。
+
 ### `download` / `sync` 与 `checkout` 的边界
 
 - `ww checkout global` 正常路径会调用 `checkout_delta`，能复用国服相同资源。
