@@ -143,6 +143,7 @@ def checkout(
     participate = src in DIFF_CACHE_SERVERS and dst in DIFF_CACHE_SERVERS
 
     # 获取源服与目标服索引（源服用于对比差异与备份，目标服用于恢复/下载）
+    logger.info(f"读取 {src} / {dst} 服资源 index...")
     src_ctx = deps._fetch_server_context(src)
     dst_ctx = deps._fetch_server_context(dst)
 
@@ -162,7 +163,6 @@ def checkout(
         return
 
     if not force_sync and (src == "global" or dst == "global"):
-        logger.info(f"{src} -> {dst}: 应用缓存中...")
         try:
             if checkout_delta(
                 _delta_services(deps), src, dst, src_ctx, dst_ctx, force_space=force_space, cache_mode=cache_mode

@@ -69,7 +69,7 @@ class FakeDeps:
             (),
             {
                 "clear": lambda self, _p: None,
-                "get": lambda self, path: self._md5(path) if path.is_file() else None,
+                "get": lambda self, path, **_: self._md5(path) if path.is_file() else None,
                 "set": lambda self, _p, _m: None,
                 "_md5": staticmethod(lambda path: md5(path.read_bytes())),
             },
