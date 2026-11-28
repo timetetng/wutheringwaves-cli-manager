@@ -45,7 +45,7 @@ from ww_manager.config import (
 )
 from ww_manager.game.hashes import MD5Cache
 from ww_manager.game.official import base_manifest, normalize_channel_index, tier_manifest
-from ww_manager.game.servers import channel_urls, fetch_channel_info, index_url, pick_cdn_node
+from ww_manager.game.servers import channel_urls, fetch_channel_info, fetch_index, pick_cdn_node
 from ww_manager.game.tiers import DEFAULT_TIER, RESOURCE_TIERS, validate_tier
 from ww_manager.ui.progress import create_download_progress
 
@@ -111,23 +111,26 @@ class WGameManager:
     @property
     def cdn_node(self):
         if not self._cdn_node:
-            node = pick_cdn_node(self.launcher_info)
-            if not node:
-                raise NetworkError("没有可用的 CDN 节点")
-            self._cdn_node = node
-            logger.info(f"使用 CDN: {self._cdn_node}")
+            if not self._game_index:
+                # 和 checkout 共用同一次并发探测：清单来自哪个节点，就用哪个节点下载。
+                _ = self.game_index
+            else:
+                node = pick_cdn_node(self.launcher_info)
+                if not node:
+                    raise NetworkError("没有可用的 CDN 节点")
+                self._cdn_node = node
+                logger.info(f"使用 CDN: {self._cdn_node}")
         return self._cdn_node
 
     @property
     def game_index(self):
         if not self._game_index:
-            url = index_url(self.launcher_info, self.cdn_node)
-            if not url:
-                raise NetworkError("启动器配置缺少文件清单地址")
             logger.info("下载文件清单 (Index)...")
-            self._game_index = self._http_get_json(url)
-            if not self._game_index:
+            result = fetch_index(self.launcher_info, self._http_get_json)
+            if not result:
                 raise NetworkError("无法下载文件清单")
+            self._cdn_node, self._game_index = result
+            logger.info(f"使用 CDN: {self._cdn_node}")
         return self._game_index
 
     def _http_get_json(self, url: str) -> Optional[Any]:
