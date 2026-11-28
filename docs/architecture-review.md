@@ -1,5 +1,9 @@
 # 架构评审与重构计划
 
+> 本文记录第一阶段（3a–3e）的拆分计划。**当前状态请先看
+> [`architecture-review-2-fixes.md`](architecture-review-2-fixes.md)**——它是第二轮评审的
+> 验证与修复台账；本文下半部分的「目标结构 / 映射表」是当时的计划，实际落地名称以台账为准。
+
 基线：`2.4.2`（2026-11-19）。评审方式：全文阅读 + codegraph 调用图/测试可达性 + `ruff check` + 全量回归。
 
 代码量：`src` 6689 行 / `tests` 4509 行 / Rust 2113 行；270 个用例，约 40 秒，全部离线。
@@ -59,6 +63,9 @@ migrate_outputs() → 逐包迁移、删废弃文件、登记版本、rmtree 下
 
 ### P0-1 编排协议隐性化：跨实例调用 + 按 `id()` 取结果
 
+> 第二轮评审时发现「按 `id()` 取结果」并未真正落地；现改为按分包名归档
+> （`IncrementalManager.result_key`），见台账 P0-2。
+
 `resource_updates.py:484-504`：
 
 ```python
@@ -110,6 +117,9 @@ for name, engine, _groups in prepared:
 
 ### P1-3 UI 端口以位置参数传入
 
+> **仍未落地**（第三轮评审核实）：全仓无 `ApplyPorts`/`GroupReporter`，`_apply_single_group`
+> 仍收 6 个位置参数，`scheduler.py` 仍丢弃成功日志。见 `architecture-review-2.md` §4。
+
 `incremental.py:1428`：
 
 ```python
@@ -121,7 +131,7 @@ def _apply_single_group(self, group, download_dir,
 6 个位置参数，其中 4 个是 IO 端口，调用点在 `incremental.py:1312-1339` 现拼闭包。
 `verify.check_files` 的 `progress` 参数同理（内部直接 `progress.advance()` 并改 description）。
 
-**修复**：`GroupReporter` 收口这 4 个回调。
+**修复**：`GroupReporter` 收口这 4 个回调——**尚未实施**，见上一行的批注。
 
 ### P1-4 状态归属分散 + 路径字符串内联
 
@@ -216,16 +226,16 @@ ww_manager/
 ├── commands/           # ── 用例：一问「有哪些用例」就看这里 ──
 │   ├── update.py       #   ww update        自身更新（PyPI）
 │   ├── status.py       #   ww status        现状汇报
-│   ├── sync.py         #   ww sync          全量资源比对与修复
-│   ├── download.py     #   ww download      指定档位下载安装
+│   ├── sync.py         #   ww sync / ww download   全量资源比对与修复、指定档位安装
 │   ├── resource.py     #   ww resource      档位交互菜单/卸载
 │   ├── checkout.py     #   ww checkout      服务器切换
 │   ├── incremental.py  #   ww incremental / predownload  增量预下载与应用
 │   ├── interactive.py  #   菜单的连接件：终端能否交互、失灵时降级走直连（不是用例）
 │   └── log.py          #   ww log           客户端日志
 ├── game/               # ── 规则：一问「规则在哪」就看这里（零 IO，除了读本地文件）──
-│   ├── install.py      #   安装目录 / 启动器配置 / 客户端日志 / 服务器探测
-│   ├── servers.py      #   cn·global·bilibili ↔ API 地址 / CDN / 索引入口
+│   ├── launcher.py     #   启动器配置读取 + 渠道（appId → cn/global/bilibili）
+│   ├── logs.py         #   客户端日志读取与解密（原 core 内联）
+│   ├── servers.py      #   入口列表 / CDN 节点 / 清单地址（纯判断，网络由调用方注入）
 │   ├── official.py     #   官方索引 schema 归一化（最易变，schema:1 版本位）
 │   ├── tiers.py        #   SD/HD/UHD 档位语义、互斥、版本登记
 │   └── hashes.py       #   本地文件摘要缓存（原 MD5Cache）
@@ -243,11 +253,13 @@ ww_manager/
 │   ├── http.py         #   控制面请求（JSON/HEAD/小文件）
 │   ├── download.py     #   数据面下载引擎（Range 分段/续传/预算）
 │   ├── chunk_repair.py #   坏块重取
-│   └── verify.py       #   本地文件校验
+│   ├── verify.py       #   本地文件校验
+│   ├── appconfig.py    #   用户级设置（~/.config/ww_manager），原子写
+│   └── versions.py     #   版本号比较（纯函数）
 └── ui/                 # ── 展示：只依赖 rich，不认识业务类型 ──
     ├── progress.py     #   下载/apply 进度条与统计展示
     ├── menu.py         #   交互菜单组件
-    └── output.py       #   日志样式、时间戳格式
+    └── report.py       #   apply 迁移结果汇总（原 output.py，命名已改）
 ```
 
 ### 依赖规则（弱耦合的硬约束）
@@ -273,7 +285,7 @@ ww_manager/
 | `core.py`：`*_resource_tier*`/`_register_installed_tier`/`remind_resource_tiers` | `game/tiers.py` |
 | `core.py`：`MD5Cache`（107 行） | `game/hashes.py` |
 | `core.py`：`sync_files`/`download_full`/`_cleanup_stale_files` | `commands/sync.py` 用例 |
-| `core.py`：`checkout*`/`_compute_diff_sets`/缓存清单 | `commands/checkout.py` 用例 |
+| `core.py`：`checkout*`/`_compute_diff_sets`/缓存清单 | `commands/checkout/` 用例 |
 | `core.py`：`download_incremental`/`apply_incremental`/`verify_new_version` 薄包装 | `commands/incremental.py`，实体在 `incremental/engine.py` |
 | `cli.py` 684：9 个 `@app.command` | `commands/*.py`，`cli.py` 只留装配 |
 | `incremental.py` 2449 | `incremental/` 五模块（3e 已完成） |

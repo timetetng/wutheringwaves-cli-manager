@@ -2,12 +2,13 @@
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from rich.progress import (
     Progress,
 )
 
+from ww_manager.base.disk_usage import directory_usage
 from ww_manager.base.download import (
     DownloadSpaceError,
     available_disk_space,
@@ -26,6 +27,7 @@ from ww_manager.base.errors import (
 from ww_manager.base.fs import Workspace
 from ww_manager.base.http import request_json
 from ww_manager.base.paths import (
+    CHECKOUT_CACHE_MODE,
     LAUNCHER_CONFIG,
     MD5_CACHE,
     SERVER_DIFF_CACHE_DIR,
@@ -36,6 +38,7 @@ from ww_manager.commands import checkout as checkout_cmd
 from ww_manager.commands import incremental as incremental_cmd
 from ww_manager.commands import resource as resource_cmd
 from ww_manager.commands import sync as sync_cmd
+from ww_manager.commands.checkout.policy import CACHE_MODES
 from ww_manager.config import (
     SERVER_CONFIGS,
     resource_config_urls,
@@ -263,6 +266,21 @@ class WGameManager:
     def resource_pack_version(self, pack: str) -> Optional[str]:
         return resource_cmd.resource_pack_version(self, pack)
 
+    def checkout_cache_usage(self) -> Tuple[int, int, int]:
+        """当前 diff_cache 的文件数、逻辑大小和实际占用。"""
+        return directory_usage(self.diff_cache_dir)
+
+    def report_checkout_cache_usage(self) -> None:
+        """切换完成后打印缓存逻辑大小与实际占用。
+
+        reflink 会让逻辑大小明显大于实际新增占用，两个值必须分开显示；
+        不把一次性的磁盘可用空间变化写成“每次切换”的成本。
+        """
+        files, logical, actual = self.checkout_cache_usage()
+        if not files:
+            return
+        logger.info(f"缓存: {files} 个文件，逻辑空间 {format_bytes(logical)}，实际占用 {format_bytes(actual)}")
+
     def available_disk_space(self) -> Optional[int]:
         """读取目标目录所在文件系统；未建目录时检查最近的现有父目录。"""
         return available_disk_space(self.game_folder)
@@ -366,10 +384,35 @@ class WGameManager:
         """按显式档位初始化，成功后记住选择供后续同步使用。"""
         sync_cmd.download_full(self, tier=tier, force_space=force_space)
 
-    # --- ww checkout：服务器切换（实现在 commands/checkout.py，这里只留接缝）---
+    # --- ww checkout：服务器切换（实现在 commands/checkout/，这里只留接缝）---
 
-    def checkout(self, target_server: str, force_sync: bool = False, force_space: bool = False) -> None:
-        checkout_cmd.checkout(self, target_server, force_sync=force_sync, force_space=force_space)
+    def checkout_cache_mode(self) -> Optional[str]:
+        """已保存的国际服缓存策略；没有选择过或文件损坏时返回 None。"""
+        try:
+            data = self.workspace.read_json(CHECKOUT_CACHE_MODE) or {}
+        except ConfigError:
+            return None
+        mode = data.get("mode") if isinstance(data, dict) else None
+        return mode if mode in CACHE_MODES else None
+
+    def save_checkout_cache_mode(self, mode: str) -> None:
+        if mode not in CACHE_MODES:
+            raise ConfigError(f"无效的缓存策略: {mode}")
+        self._write_local_json(CHECKOUT_CACHE_MODE, {"mode": mode})
+
+    def checkout(
+        self,
+        target_server: str,
+        force_sync: bool = False,
+        force_space: bool = False,
+        cache_mode: str = "auto",
+    ) -> None:
+        checkout_cmd.checkout(
+            self, target_server, force_sync=force_sync, force_space=force_space, cache_mode=cache_mode
+        )
+
+    def current_server(self) -> str:
+        return checkout_cmd._detect_current_server(self)
 
     def _detect_current_server(self) -> str:
         return checkout_cmd._detect_current_server(self)

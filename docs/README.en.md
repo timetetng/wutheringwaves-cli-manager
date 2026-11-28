@@ -139,7 +139,7 @@ ww checkout cn
 
 Use ↑↓ to select, Enter to confirm, and Esc to cancel. In the resource menu, press `d` to delete the highlighted tier; confirmation is required.
 
-Server arguments: `cn` for the official Chinese server, `bilibili` for the Bilibili server, and `global` for the international server. `incremental` is an alias for `predownload`.
+Server arguments: `cn` for the official Chinese server, `bilibili` for the Bilibili server, and `global` for the international server. The first switch involving `global` opens a cache-mode menu: `full` keeps both servers' complete file caches for the fastest later switches, sharing data blocks on filesystems with reflink support and using close to a full copy otherwise; `patch` keeps only patches and necessary whole files, uses less disk, and is slower to switch; `auto` chooses by filesystem. The choice is saved in the game directory and reused; on a global-server switch, `--cache-mode` overrides and updates the default. `incremental` is an alias for `predownload`. After switching, the log reports the cache file count, logical size, and actual occupancy.
 
 For available options:
 

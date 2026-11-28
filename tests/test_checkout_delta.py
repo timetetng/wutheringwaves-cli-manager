@@ -1,0 +1,239 @@
+"""尾部差分切换：Range 服务器上的正向、反向与整文件回退。"""
+
+import hashlib
+import struct
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote
+
+from ww_manager.commands.checkout.delta import _apply_patch, _encode_ranges, checkout_delta
+
+
+def md5(data: bytes) -> str:
+    return hashlib.md5(data, usedforsecurity=False).hexdigest()
+
+
+class RangeServer(ThreadingHTTPServer):
+    payloads: dict
+
+
+class RangeHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+    def do_GET(self):
+        assert isinstance(self.server, RangeServer)
+        data = self.server.payloads.get(unquote(self.path))
+        if data is None:
+            self.send_error(404)
+            return
+        rng = self.headers.get("Range")
+        if not rng:
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        start_s, end_s = rng.removeprefix("bytes=").split("-", 1)
+        start = int(start_s)
+        end = int(end_s) if end_s else len(data) - 1
+        end = min(end, len(data) - 1)
+        body = data[start : end + 1]
+        self.send_response(206)
+        self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class FakeDeps:
+    def __init__(self, root: Path, payloads: dict):
+        self.game_folder = root / "game"
+        self.diff_cache_dir = root / "diff_cache"
+        self.game_folder.mkdir(parents=True)
+        self.server_type = "bilibili"
+        self.config = {}
+        self.payloads = payloads
+        self.downloads = 0
+        self.md5_cache = type(
+            "Cache",
+            (),
+            {
+                "clear": lambda self, _p: None,
+                "get": lambda self, path: self._md5(path) if path.is_file() else None,
+                "set": lambda self, _p, _m: None,
+                "_md5": staticmethod(lambda path: md5(path.read_bytes())),
+            },
+        )()
+
+    def _safe_md5(self, path: Path):
+        return md5(path.read_bytes()) if path.is_file() else None
+
+    def _check_download_space(self, tasks, force_space=False):
+        return None
+
+    def _download_diff_dst(self, dst, to_download, dst_ctx, *, force_space):
+        self.downloads += len(to_download)
+        for dest, _size, _md5 in to_download:
+            target = self.game_folder / dest
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(self.payloads["/files/" + dest])
+        return len(to_download)
+
+    def _isolate_src_only(self, src, dest):
+        (self.game_folder / dest).unlink(missing_ok=True)
+
+    def _update_local_config(self):
+        return None
+
+
+class DeltaSwitchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = RangeServer(("127.0.0.1", 0), RangeHandler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_port}/"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join()
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="ww-delta-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.server.payloads = {}
+        self.deps = FakeDeps(self.root, self.server.payloads)
+
+    def asset(self, dest, source, target):
+        self.server.payloads["/files/" + dest] = target  # type: ignore[attr-defined]
+        path = self.deps.game_folder / dest
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(source)
+        return {
+            "src": {"dest": dest, "size": len(source), "md5": md5(source)},
+            "dst": {"dest": dest, "size": len(target), "md5": md5(target)},
+        }
+
+    def ctx(self, items):
+        return {"cdn": self.base, "res_base": "files", "resource": items, "version": "3.8.0"}
+
+    def test_tail_patch_forward_and_reverse(self):
+        dest = "Client/Content/HD/data.pak"
+        a = self.asset(dest, b"A" * 4096 + b"B" * 2048, b"A" * 4096 + b"C" * 2048)
+        src_ctx, dst_ctx = self.ctx([a["src"]]), self.ctx([a["dst"]])
+        self.assertTrue(checkout_delta(self.deps, "bilibili", "global", src_ctx, dst_ctx))
+        self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"A" * 4096 + b"C" * 2048)
+        # 反向切换应命中同一份可逆补丁，不再请求服务器。
+        self.assertTrue(checkout_delta(self.deps, "global", "bilibili", dst_ctx, src_ctx))
+        self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"A" * 4096 + b"B" * 2048)
+
+    def test_full_cache_seeds_both_sides_and_restores_without_server(self):
+        dest = "Client/Content/HD/data.pak"
+        item = self.asset(dest, b"A" * 4096 + b"B" * 2048, b"A" * 4096 + b"C" * 2048)
+        src_ctx, dst_ctx = self.ctx([item["src"]]), self.ctx([item["dst"]])
+        self.assertTrue(checkout_delta(self.deps, "bilibili", "global", src_ctx, dst_ctx, cache_mode="full"))
+        self.assertTrue((self.deps.diff_cache_dir / "bilibili" / dest).is_file())
+        self.assertTrue((self.deps.diff_cache_dir / "global" / dest).is_file())
+
+        # 反向切换不应再碰服务器，也不应触发整文件下载。
+        self.server.payloads.clear()
+        self.deps.downloads = 0
+        self.assertTrue(checkout_delta(self.deps, "global", "bilibili", dst_ctx, src_ctx, cache_mode="full"))
+        self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"A" * 4096 + b"B" * 2048)
+        self.assertEqual(self.deps.downloads, 0)
+
+    def test_apply_patch_rejects_corrupt_or_mismatched_patch(self):
+        path = self.deps.game_folder / "Client/Content/HD/apply.pak"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"AAAABBBB")
+        good = {
+            "size": 8,
+            "src_md5": md5(b"AAAABBBB"),
+            "dst_md5": md5(b"AAAACCCC"),
+            "ranges": _encode_ranges([(4, b"BBBB", b"CCCC")]),
+        }
+        self.assertTrue(_apply_patch(path, good, True))
+        self.assertEqual(path.read_bytes(), b"AAAACCCC")
+
+        path.write_bytes(b"AAAABBBB")
+        self.assertFalse(_apply_patch(path, {**good, "src_md5": "bad"}, True))
+        self.assertFalse(_apply_patch(path, {**good, "size": 7}, True))
+        self.assertFalse(_apply_patch(path, {**good, "ranges": _encode_ranges([(4, b"XXXX", b"CCCC")])}, True))
+        self.assertFalse(_apply_patch(path, {**good, "dst_md5": "bad"}, True))
+        self.assertFalse(_apply_patch(path, {"size": 8}, True))  # 缺键
+
+    def test_manifest_write_failure_does_not_undo_switch(self):
+        dest = "Client/Content/HD/data.pak"
+        item = self.asset(dest, b"A" * 4096 + b"B" * 2048, b"A" * 4096 + b"C" * 2048)
+        src_ctx, dst_ctx = self.ctx([item["src"]]), self.ctx([item["dst"]])
+        # 让 manifest 的父路径变成文件，写入必然失败；切换本身仍应成功。
+        (self.deps.diff_cache_dir / "delta").mkdir(parents=True)
+        (self.deps.diff_cache_dir / "delta" / "manifest.json").mkdir()
+        self.assertTrue(checkout_delta(self.deps, "bilibili", "global", src_ctx, dst_ctx))
+        self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"A" * 4096 + b"C" * 2048)
+
+    def test_patch_mode_does_not_seed_full_source_cache(self):
+        dest = "Client/Content/HD/data.pak"
+        item = self.asset(dest, b"A" * 4096 + b"B" * 2048, b"A" * 4096 + b"C" * 2048)
+        src_ctx, dst_ctx = self.ctx([item["src"]]), self.ctx([item["dst"]])
+        self.assertTrue(checkout_delta(self.deps, "bilibili", "global", src_ctx, dst_ctx, cache_mode="patch"))
+        self.assertFalse((self.deps.diff_cache_dir / "bilibili" / dest).exists())
+        self.assertFalse((self.deps.diff_cache_dir / "global" / dest).exists())
+        self.assertTrue((self.deps.diff_cache_dir / "delta" / "bilibili-global" / (dest + ".patch")).exists())
+
+    def test_large_difference_falls_back_instead_of_bloating_patch(self):
+        dest = "Client/Content/HD/large.bin"
+        a = self.asset(dest, b"A" * (1 << 20), b"B" * (1 << 20))
+        src_ctx, dst_ctx = self.ctx([a["src"]]), self.ctx([a["dst"]])
+        self.assertTrue(checkout_delta(self.deps, "bilibili", "global", src_ctx, dst_ctx, cache_mode="patch"))
+        self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"B" * (1 << 20))
+        patch = self.deps.diff_cache_dir / "delta" / "bilibili-global" / (dest + ".patch")
+        self.assertFalse(patch.exists())
+
+    def test_size_change_falls_back_to_full_download(self):
+        dest = "Client/Binaries/Win64/dll.bin"
+        a = self.asset(dest, b"old" * 10, b"new" * 20)
+        self.assertTrue(checkout_delta(self.deps, "bilibili", "global", self.ctx([a["src"]]), self.ctx([a["dst"]])))
+        self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"new" * 20)
+        patch = self.deps.diff_cache_dir / "delta" / "bilibili-global" / (dest + ".patch")
+        self.assertFalse(patch.exists())
+
+    def test_pak_index_footer_transplant_uses_small_tail(self):
+        dest = "Client/Content/HD/indexed.pak"
+        index_offset = 200_000
+        src_index = b"S" * 128
+        dst_index = b"T" * 128
+        magic = struct.pack("<I", 0x5A6F12E1)
+
+        def footer(index):
+            return magic + struct.pack("<Iqq", 12, index_offset, len(index)) + b"\0" * 160
+
+        source = b"A" * index_offset + src_index + footer(src_index)
+        target = b"A" * index_offset + dst_index + footer(dst_index)
+        item = self.asset(dest, source, target)
+        src_ctx, dst_ctx = self.ctx([item["src"]]), self.ctx([item["dst"]])
+        self.assertTrue(checkout_delta(self.deps, "bilibili", "global", src_ctx, dst_ctx))
+        self.assertEqual((self.deps.game_folder / dest).read_bytes(), target)
+        patch = self.deps.diff_cache_dir / "delta" / "bilibili-global" / (dest + ".patch")
+        self.assertLess(patch.stat().st_size, 4096)
+
+    def test_only_src_is_isolated(self):
+        keep = self.asset("Client/keep.bin", b"same", b"same")
+        old = self.deps.game_folder / "Client/old.bin"
+        old.write_bytes(b"old")
+        src_ctx = self.ctx([keep["src"], {"dest": "Client/old.bin", "size": 3, "md5": md5(b"old")}])
+        dst_ctx = self.ctx([keep["dst"]])
+        self.assertTrue(checkout_delta(self.deps, "bilibili", "global", src_ctx, dst_ctx))
+        self.assertFalse(old.exists())
+        self.assertEqual((self.deps.game_folder / "Client/keep.bin").read_bytes(), b"same")
+
+
+if __name__ == "__main__":
+    unittest.main()

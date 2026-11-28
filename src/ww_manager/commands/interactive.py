@@ -16,6 +16,7 @@ from prompt_toolkit.application import Application
 
 from ww_manager.base.errors import WWError
 from ww_manager.base.paths import tier_content_dir
+from ww_manager.commands.checkout.policy import CACHE_MODES, DEFAULT_CACHE_MODE
 from ww_manager.game.launcher import detect_server
 from ww_manager.game.tiers import DEFAULT_TIER, TIER_MENU_ORDER, TIER_NAMES
 from ww_manager.ui.menu import MenuOption, MenuShortcut, build_selection_menu
@@ -57,6 +58,38 @@ def select_server(path, *, title: str) -> Optional[str]:
         )
     )
     return selected.key if selected is not None else None
+
+
+_CACHE_MODE_COPY = {
+    "full": ("完整缓存（切换最快）", "两服完整文件都留在本地，之后切换不用再下载"),
+    "patch": ("补丁缓存（省磁盘）", "只保留补丁和必要的整文件，磁盘占用较小"),
+    "auto": ("自动选择", "按文件系统自动选择"),
+}
+
+
+def select_cache_mode(*, current: str = DEFAULT_CACHE_MODE) -> Optional[str]:
+    """首次国际服切换的缓存策略；只返回选择，不写配置。"""
+    options = []
+    for mode in CACHE_MODES:
+        label, description = _CACHE_MODE_COPY[mode]
+        if mode == "full":
+            details = "支持 reflink 的文件系统会与游戏文件共享数据块；其他文件系统会占用接近完整文件大小"
+        elif mode == "patch":
+            details = "不建立源服完整缓存；切换时应用补丁，通常比完整缓存慢"
+        else:
+            details = "支持 reflink 时用完整缓存，否则用补丁缓存"
+        style = "fg:ansigreen bold" if mode == "full" else ""
+        options.append(MenuOption(mode, label, description=description, details=details, description_style=style))
+    choice = run_menu(
+        build_selection_menu(
+            options,
+            current,
+            title="国际服缓存策略（首次选择）",
+            subtitle="之后直接 checkout 沿用这个选择；--cache-mode 可修改默认",
+            current_label="当前默认",
+        )
+    )
+    return choice.key if choice is not None else None
 
 
 def select_tier(title: str, *, current: str = DEFAULT_TIER) -> Optional[str]:

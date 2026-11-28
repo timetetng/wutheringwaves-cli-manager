@@ -93,7 +93,19 @@ class DemoManager:
             f"公共文件与档位合计 {format_bytes(required)}。"
         )
 
-    def checkout(self, server, *, force_sync=False, force_space=False):
+    def checkout_cache_mode(self):
+        return None
+
+    def save_checkout_cache_mode(self, mode):
+        typer.echo(f"[模拟] 缓存策略已设为 {mode}。")
+
+    def current_server(self):
+        return "bilibili"
+
+    def report_checkout_cache_usage(self):
+        typer.echo("[模拟] 切换完成；缓存占用以真实运行时的日志为准。")
+
+    def checkout(self, server, *, force_sync=False, force_space=False, cache_mode="auto"):
         if server == "bilibili":
             typer.echo("[模拟] 当前已是 bilibili 服，无需切换。")
             return

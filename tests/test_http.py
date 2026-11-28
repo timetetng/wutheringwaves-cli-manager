@@ -131,6 +131,10 @@ class HttpTest(unittest.TestCase):
             self.assertEqual(dest.read_bytes(), BINARY)
             self.assertEqual(digest.hexdigest(), hashlib.sha256(BINARY).hexdigest())
 
+    def test_request_range_rejects_200_instead_of_reading_whole_file(self):
+        with self.assertRaises(NetworkError):
+            http.request_range(f"{self.base}/binary", 0, 1024, retries=1)
+
     def test_stream_to_file_raises_network_error(self):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(NetworkError):
             http.stream_to_file(f"{self.base}/missing", Path(tmp) / "x")

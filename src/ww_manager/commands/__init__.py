@@ -3,7 +3,7 @@
 规则在 `game/`，外设在 `base/`，屏幕上怎么显示在 `ui/`；这里负责把它们串成一个动作，
 包括什么时候问网络、出错怎么回滚、需要用户确认什么。
 
-* :mod:`commands.checkout` —— `ww checkout`：服务器切换与差异缓存。
+* :mod:`commands.checkout` —— `ww checkout`：服务器切换、差异缓存与增量补丁。
 * :mod:`commands.sync` —— `ww sync` / `ww download`：公共资源与画质档位一次对齐。
 * :mod:`commands.resource` —— `ww resource`：SD/HD/UHD 档位的安装、校验、切换与移除。
 * :mod:`commands.incremental` —— `ww incremental` / `ww apply` / `ww verify`：

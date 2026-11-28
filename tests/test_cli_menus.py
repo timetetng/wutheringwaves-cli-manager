@@ -20,6 +20,8 @@ class CommandMenuTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.manager = Mock(spec=WGameManager)
+        self.manager.checkout_cache_mode.return_value = "auto"
+        self.manager.current_server.return_value = "bilibili"
         self.factory = self.start_patch("ww_manager.cli.WGameManager", return_value=self.manager)
         self.menu = self.start_patch("ww_manager.commands.interactive.build_selection_menu")
         self.terminal = self.start_patch("ww_manager.commands.interactive.interactive_terminal", return_value=True)
@@ -126,7 +128,7 @@ class CommandMenuTests(unittest.TestCase):
         self.assertEqual(self.menu.call_args.kwargs["current_label"], "当前服务器")
         self.assertNotIn("shortcuts", self.menu.call_args.kwargs)
         self.factory.assert_called_once_with(self.root, "cn")
-        self.manager.checkout.assert_called_once_with("cn", force_sync=True, force_space=True)
+        self.manager.checkout.assert_called_once_with("cn", force_sync=True, force_space=True, cache_mode="auto")
 
     def test_checkout_cancel_never_creates_manager(self):
         self.menu.return_value.run.return_value = None
@@ -138,13 +140,82 @@ class CommandMenuTests(unittest.TestCase):
         result = self.invoke("checkout", "bilibili", "--force")
         self.assertEqual(result.exit_code, 0, result.output)
         self.menu.assert_not_called()
-        self.manager.checkout.assert_called_once_with("bilibili", force_sync=False, force_space=True)
+        self.manager.checkout.assert_called_once_with("bilibili", force_sync=False, force_space=True, cache_mode="auto")
 
     def test_checkout_global_needs_no_extra_flag(self):
         self.manager.server_type = "global"
         result = self.invoke("checkout", "global")
         self.assertEqual(result.exit_code, 0, result.output)
-        self.manager.checkout.assert_called_once_with("global", force_sync=False, force_space=False)
+        self.manager.checkout.assert_called_once_with("global", force_sync=False, force_space=False, cache_mode="auto")
+
+    def test_first_global_checkout_asks_and_saves_cache_mode(self):
+        self.manager.checkout_cache_mode.return_value = None
+        self.menu.return_value.run.return_value = MenuOption("full", "完整缓存")
+        result = self.invoke("checkout", "global")
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(self.menu.call_count, 1)
+        self.assertIn("缓存策略", self.menu.call_args.kwargs["title"])
+        self.assertEqual([option.key for option in self.menu.call_args.args[0]], ["full", "patch", "auto"])
+        self.manager.save_checkout_cache_mode.assert_called_once_with("full")
+        self.manager.checkout.assert_called_once_with("global", force_sync=False, force_space=False, cache_mode="full")
+
+    def test_first_checkout_from_global_to_bili_also_asks(self):
+        self.manager.checkout_cache_mode.return_value = None
+        self.manager.current_server.return_value = "global"
+        self.menu.return_value.run.return_value = MenuOption("patch", "补丁缓存")
+        result = self.invoke("checkout", "bilibili")
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("缓存策略", self.menu.call_args.kwargs["title"])
+        self.manager.save_checkout_cache_mode.assert_called_once_with("patch")
+        self.manager.checkout.assert_called_once_with(
+            "bilibili", force_sync=False, force_space=False, cache_mode="patch"
+        )
+
+    def test_saved_cache_mode_is_used_without_prompt(self):
+        self.manager.checkout_cache_mode.return_value = "patch"
+        result = self.invoke("checkout", "global")
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.menu.assert_not_called()
+        self.manager.save_checkout_cache_mode.assert_not_called()
+        self.manager.checkout.assert_called_once_with("global", force_sync=False, force_space=False, cache_mode="patch")
+
+    def test_explicit_cache_mode_overrides_and_saves(self):
+        self.manager.checkout_cache_mode.return_value = "patch"
+        result = self.invoke("checkout", "global", "--cache-mode", "full")
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.menu.assert_not_called()
+        self.manager.save_checkout_cache_mode.assert_called_once_with("full")
+        self.manager.checkout.assert_called_once_with("global", force_sync=False, force_space=False, cache_mode="full")
+
+    def test_invalid_cache_mode_is_rejected_before_manager(self):
+        result = self.invoke("checkout", "global", "--cache-mode", "typo")
+        self.assertNotEqual(result.exit_code, 0, result.output)
+        self.assertIn("仅支持", result.output)
+        self.factory.assert_not_called()
+
+    def test_explicit_cache_mode_on_non_global_does_not_change_default(self):
+        result = self.invoke("checkout", "bilibili", "--cache-mode", "full")
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.manager.save_checkout_cache_mode.assert_not_called()
+        self.manager.checkout.assert_called_once_with(
+            "bilibili", force_sync=False, force_space=False, cache_mode="full"
+        )
+
+    def test_first_global_checkout_cancel_does_not_switch(self):
+        self.manager.checkout_cache_mode.return_value = None
+        self.menu.return_value.run.return_value = None
+        result = self.invoke("checkout", "global")
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.manager.save_checkout_cache_mode.assert_not_called()
+        self.manager.checkout.assert_not_called()
+
+    def test_noninteractive_first_global_checkout_uses_auto_without_saving(self):
+        self.manager.checkout_cache_mode.return_value = None
+        self.terminal.return_value = False
+        result = self.invoke("checkout", "global")
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.manager.save_checkout_cache_mode.assert_not_called()
+        self.manager.checkout.assert_called_once_with("global", force_sync=False, force_space=False, cache_mode="auto")
 
     def test_allow_untested_is_deprecated_noop(self):
         self.manager.server_type = "global"
@@ -152,14 +223,14 @@ class CommandMenuTests(unittest.TestCase):
             result = self.invoke("checkout", "global", "--allow-untested")
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("已废弃", "\n".join(logs.output))
-        self.manager.checkout.assert_called_once_with("global", force_sync=False, force_space=False)
+        self.manager.checkout.assert_called_once_with("global", force_sync=False, force_space=False, cache_mode="auto")
 
     def test_checkout_global_menu_reaches_manager(self):
         self.manager.server_type = "global"
         self.menu.return_value.run.return_value = MenuOption("global", "国际服")
         result = self.invoke("checkout")
         self.assertEqual(result.exit_code, 0, result.output)
-        self.manager.checkout.assert_called_once_with("global", force_sync=False, force_space=False)
+        self.manager.checkout.assert_called_once_with("global", force_sync=False, force_space=False, cache_mode="auto")
 
     def test_noninteractive_missing_arguments_refuse_without_downloading(self):
         self.terminal.return_value = False

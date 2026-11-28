@@ -5,7 +5,17 @@ import unittest
 from pathlib import Path
 
 from ww_manager.base.errors import ConfigError
-from ww_manager.base.fs import Workspace
+from ww_manager.base.fs import Workspace, reflink_or_copy
+
+
+class ReflinkGuardTests(unittest.TestCase):
+    def test_same_source_and_target_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "same"
+            path.write_bytes(b"data")
+            with self.assertRaises(ValueError):
+                reflink_or_copy(path, path)
+            self.assertEqual(path.read_bytes(), b"data")
 
 
 class WorkspacePathTests(unittest.TestCase):

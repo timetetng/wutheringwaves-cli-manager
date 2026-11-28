@@ -9,7 +9,7 @@
 from typing import Optional
 
 # 服务器差异文件缓存：官服(cn)与 B 服(bilibili)切换时复用另一服的文件。
-# 目录与清单文件名在 layout；国际服文件集几乎全异，不参与差异缓存。
+# 目录与清单文件名在 layout；涉及国际服的切换走尾部字节区间差分。
 DIFF_CACHE_SERVERS = ("cn", "bilibili")
 
 

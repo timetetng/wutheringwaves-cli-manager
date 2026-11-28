@@ -157,6 +157,37 @@ def stream_to_file(
     return written
 
 
+def request_range(
+    url: str,
+    start: int,
+    end: Optional[int] = None,
+    *,
+    timeout: float = TOOL_TIMEOUT,
+    retries: int = RETRIES,
+) -> bytes:
+    """按字节区间下载（含 ``start``、含 ``end``）。
+
+    只接受 206；CDN 忽略 Range 返回 200 时直接失败，避免把整个文件读进内存。
+    """
+    if start < 0 or (end is not None and end < start):
+        raise ValueError(f"非法字节区间: {start}-{end}")
+
+    def once() -> bytes:
+        headers = {"Range": f"bytes={start}-{'' if end is None else end}"}
+        req = _build_request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as rsp:
+            if rsp.status != 206:
+                raise NetworkError(f"服务器未按 Range 返回 206: {url} (status={rsp.status})")
+            return rsp.read()
+
+    try:
+        return _with_retries(once, retries=retries)
+    except NetworkError:
+        raise
+    except Exception as e:
+        raise NetworkError(f"区间下载失败 {url} [{start}-{end}]: {e}") from e
+
+
 def content_length(url: str, *, timeout: float = 10.0) -> Optional[int]:
     """HEAD 取 Content-Length；拿不到返回 None（不少 CDN 对 HEAD 直接 403）。"""
     try:

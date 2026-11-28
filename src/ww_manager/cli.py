@@ -29,6 +29,8 @@ from ww_manager.commands import interactive
 from ww_manager.commands import log as log_commands
 from ww_manager.commands import status as status_commands
 from ww_manager.commands import update as update_commands
+from ww_manager.commands.checkout import resolve_checkout_cache_mode
+from ww_manager.commands.checkout.policy import CACHE_MODES
 from ww_manager.config import APPID_TO_SERVER
 from ww_manager.core import WGameManager, WWError
 from ww_manager.game.launcher import detect_server, parse_launcher_config
@@ -366,12 +368,20 @@ def checkout(
     server: Annotated[Optional[ServerType], typer.Argument(help="目标服务器；省略进入选择菜单")] = None,
     force_sync: Annotated[bool, typer.Option("--force-sync", help="切换后强制同步")] = False,
     force: Annotated[bool, typer.Option("--force", help="仅绕过下载空间检查，不跳过文件校验")] = False,
+    cache_mode: Annotated[
+        Optional[str],
+        typer.Option(
+            "--cache-mode",
+            help=f"国际服缓存策略：{' / '.join(CACHE_MODES)}；省略时沿用已保存选择",
+        ),
+    ] = None,
     allow_untested: Annotated[bool, typer.Option("--allow-untested", help=UNTESTED_HELP)] = False,
 ):
     """切换服务器
 
     不带参数时选择目标服务器；也可直接指定，如 ww checkout bilibili。
-    官服与 B 服优先复用差异缓存，国际服使用全量校验同步。
+    官服与 B 服优先复用差异缓存；国际服首次切换用尾部差分，
+    --cache-mode 决定之后使用完整缓存还是补丁缓存。
     """
     path = get_game_path(ctx)
     try:
@@ -383,9 +393,22 @@ def checkout(
             server_key = selected
         else:
             server_key = server.value
+        if cache_mode is not None and cache_mode not in CACHE_MODES:
+            raise typer.BadParameter(f"仅支持 {'/'.join(CACHE_MODES)}")
         mgr = WGameManager(path, server_key)
         _configure_untested(allow_untested)
-        mgr.checkout(server_key, force_sync=force_sync, force_space=force)
+        resolved_mode = resolve_checkout_cache_mode(
+            mgr,
+            server_key,
+            cache_mode,
+            ask=interactive.select_cache_mode,
+            interactive=interactive.interactive_terminal(),
+        )
+        if resolved_mode is None:
+            typer.echo("已取消")
+            return
+        mgr.checkout(server_key, force_sync=force_sync, force_space=force, cache_mode=resolved_mode)
+        mgr.report_checkout_cache_usage()
         mgr.remind_resource_tiers()
     except WWError as e:
         typer.secho(f"切换失败: {e}", fg="red")

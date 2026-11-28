@@ -2,8 +2,8 @@
 
 import unittest
 
-from ww_manager.commands.checkout import compute_diff_sets
 from ww_manager.config import parse_major_minor
+from ww_manager.game.manifests import compute_diff_sets
 
 
 class ParseMajorMinorTests(unittest.TestCase):
