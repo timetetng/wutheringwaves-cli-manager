@@ -18,6 +18,7 @@ from ww_manager.cli import app
 from ww_manager.commands import resource_updates as updates_module
 from ww_manager.commands.resource_updates import HISTORY, PLAN, PackIncrementalManager, ResourceUpdater
 from ww_manager.core import ConfigError, DiskSpaceError, NetworkError, WGameManager, WWError
+from ww_manager.game.tiers import TIER_UNFINISHED
 from ww_manager.incremental import engine as engine_module
 
 OLD = b"old-release-data"
@@ -368,7 +369,7 @@ class ResourceUpdateTests(unittest.TestCase):
         self.assertEqual(self.read_json("launcherDownloadConfig.json")["version"], SOURCE)
         self.assertIn("uhd", self.owner._read_resource_state()["incomplete"])
         self.assertEqual(
-            next(s for s in self.owner.resource_tier_status() if s["tier"] == "uhd")["state"], "更新未完成"
+            next(s for s in self.owner.resource_tier_status() if s["tier"] == "uhd")["state"], TIER_UNFINISHED
         )
         self.assertTrue(self.updater.apply())
         self.assertEqual(self.read_json("launcherDownloadConfig.json")["version"], TARGET)
@@ -409,11 +410,42 @@ class ResourceUpdateTests(unittest.TestCase):
             self.assertTrue(self.updater.apply())
         self.assertEqual(self.owner.resource_pack_version("uhd"), TARGET)
 
+    def test_source_version_change_is_reported_with_context(self):
+        """源版本改变时，下载失败信息带「分包增量下载失败」前缀。"""
+        self.assertTrue(self.updater.download())
+        self.owner._record_resource_pack("uhd", "3.6.0")
+        with self.assertRaises(ConfigError) as caught:
+            self.updater.download()
+        self.assertIn("分包增量下载失败", str(caught.exception))
+
     def test_source_version_change_rejects_plan(self):
         self.assertTrue(self.updater.download())
         self.owner._record_resource_pack("uhd", "3.6.0")
         with self.assertRaisesRegex(ConfigError, "源版本已改变"):
             self.updater.apply()
+
+    def test_pack_index_paths_are_case_insensitive(self):
+        """清单路径按小写前缀比较。"""
+        plan = self.updater._create_plan(None)
+        engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
+        engine.validate_index(
+            {
+                "resource": [
+                    file_item("client/content/uhd/data.pak"),
+                    file_item(f"client/saved/resources/{TARGET}/Option_Pack_UHD/data.pak"),
+                ],
+                "deleteFiles": [],
+            }
+        )
+
+    def test_mismatched_hd_version_never_lands_in_base_slot(self):
+        """HD 包版本与基础版本不一致时登记该版本并标为未完成。"""
+        self.bundle["resourcePacks"]["hd"] = {"version": "3.6.9", "baseUrl": "files", "indexFile": "full/hd.json"}
+        self.owner._launcher_info = self.bundle
+        self.owner._record_hd_version(SOURCE)
+        state = self.owner._read_resource_state()
+        self.assertEqual(state["versions"]["hd"], "3.6.9")
+        self.assertIn("hd", state["incomplete"])
 
     def test_wrong_pack_paths_rejected_before_file_download(self):
         for dest in ("Client/Content/HD/evil.pak", "Client/Content/UHD/../evil.pak", "/tmp/evil.pak"):
@@ -696,6 +728,12 @@ class ResourceUpdateTests(unittest.TestCase):
             self.assertTrue(self.owner.verify_new_version(force_space=True))
         self.assertEqual((self.root / destination("common")).read_bytes(), NEW)
 
+    def test_cdn_node_without_url_raises_config_error(self):
+        """节点字段坏掉时报 ConfigError，而不是把 KeyError 冒到 CLI 变成 traceback。"""
+        self.bundle["cdnList"] = [{"K1": 1, "K2": 1, "P": 3}]
+        with self.assertRaises(ConfigError):
+            self.updater._create_plan(None)
+
     def test_fallback_refuses_before_deleting_staged_cache(self):
         plan = self.updater._create_plan(None)
         engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
@@ -746,7 +784,7 @@ class ResourceUpdateTests(unittest.TestCase):
             return real_check(entries, **kwargs)
 
         with (
-            # 两个模块各自 `from ... import check_files`，只 patch 一个会漏掉另一半调用点。
+            # 两个模块各自 from ... import check_files，只 patch 一个会漏掉另一半调用点。
             patch.object(engine_module, "check_files", side_effect=counting_check),
             patch.object(updates_module, "check_files", side_effect=counting_check),
             patch.object(engine_module, "_calculate_file_md5", side_effect=AssertionError("不该重复算 MD5")),

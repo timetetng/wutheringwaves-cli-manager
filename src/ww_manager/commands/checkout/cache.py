@@ -1,9 +1,4 @@
-"""服务器差异缓存的路径规则。
-
-官服/B 服的完整文件缓存和国际服的完整缓存共用同一命名空间：
-``<diff_cache>/<server>/<resource relative path>``。
-两边都从这里取路径，避免各自拼一套后布局漂移。
-"""
+"""服务器差异缓存的路径规则：<diff_cache>/<server>/<resource relative path>。"""
 
 from pathlib import Path
 

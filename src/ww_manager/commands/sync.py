@@ -1,32 +1,31 @@
-"""ww sync / ww download：把公共资源与画质档位一次对齐到官方清单。
+"""ww sync / ww download：把公共资源与画质档位对齐到官方清单。
 
-这是唯一会同时改动「公共资源 + 画质档位」两套记录的用例，所以顺序是硬要求：
+同时改动两套记录，执行顺序固定：
 
-1. 先确定版本（公共包与画质包必须同为 index 版本，否则拒绝组合安装）；
-2. 只读校验，算出要下载的清单，不写任何记录；
-3. 一次性检查合计磁盘空间；
-4. 写文件前先把相关分包标成"更新未完成"，中途失败也不会谎报完整；
-5. 全部文件复核通过后，才登记版本、切换默认档位；
-6. 最后清理 manifest 里已经没有、但本工具曾下载过的旧文件（Issue #19）。
-
-函数第一个参数是 :class:`SyncDeps`；``core.WGameManager`` 保留同名的一行委托，
-所以 ``manager.sync_files(...)`` / ``manager.download_full(...)`` 这些既有调用不变。
+1. 确定版本，公共包与画质包必须同为 index 版本；
+2. 只读校验，算出下载清单；
+3. 检查合计磁盘空间；
+4. 写文件前把相关分包标成「更新未完成」；
+5. 全部复核通过后登记版本、切换默认档位；
+6. 清理官方清单已没有的旧文件。
 """
 
+import hashlib
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Protocol
+from typing import Any, Dict, List, Optional, Protocol, Tuple
 from urllib.parse import quote, urljoin
 
 from rich.progress import BarColumn, Progress, TextColumn, TimeRemainingColumn
 
 from ww_manager.base.errors import ConfigError, IncrementalError, NetworkError, WWError
-from ww_manager.base.paths import STATE, md5_cache_for_tier
+from ww_manager.base.paths import STATE
 from ww_manager.base.paths import resource_rel_path as _resource_rel_path
 from ww_manager.base.verify import check_files
 from ww_manager.game.hashes import MD5Cache
 from ww_manager.game.tiers import RESOURCE_TIERS
+from ww_manager.ui.console import console as shared_console
 
 logger = logging.getLogger("WW_Manager")
 
@@ -117,6 +116,51 @@ def _pack_versions_match(deps: SyncDeps, prepared: dict, version: str) -> None:
         raise ConfigError(f"渠道基础包与画质包版本不一致（{detail}），暂不能组合安装{hint}")
 
 
+def _verification_entries(res_list: List[dict], prepared: Optional[dict]) -> List[Tuple[str, int, str]]:
+    """本轮校验涉及的全部文件：公共资源加所选画质档位。"""
+    entries = [(item["dest"], int(item["size"]), item["md5"]) for item in res_list]
+    if prepared:
+        entries += [(item["dest"], int(item["size"]), item["md5"]) for item in prepared["resources"]]
+    return entries
+
+
+def _verification_fingerprint(entries: List[Tuple[str, int, str]]) -> str:
+    """清单内容指纹：路径、大小、md5 排序后哈希。"""
+    digest = hashlib.sha256()
+    for dest, size, md5 in sorted(entries):
+        digest.update(f"{dest}\0{size}\0{md5}\n".encode())
+    return digest.hexdigest()
+
+
+def _verification_unchanged(deps: SyncDeps, tier: str, entries: List[Tuple[str, int, str]]) -> bool:
+    """上次整轮校验的清单与当前一致，且每个文件大小未变，可跳过哈希复核。"""
+    record = deps._read_resource_state().get("verified")
+    if not isinstance(record, dict):
+        return False
+    if record.get("server") != deps.server_type or record.get("tier") != tier:
+        return False
+    if record.get("fingerprint") != _verification_fingerprint(entries):
+        return False
+    for dest, size, _md5 in entries:
+        try:
+            path = deps._managed_path(dest)
+            if not path.is_file() or path.stat().st_size != size:
+                return False
+        except (OSError, IncrementalError):
+            return False
+    return True
+
+
+def _record_verification(deps: SyncDeps, tier: str, entries: List[Tuple[str, int, str]]) -> None:
+    state = deps._read_resource_state()
+    state["verified"] = {
+        "server": deps.server_type,
+        "tier": tier,
+        "fingerprint": _verification_fingerprint(entries),
+    }
+    deps._write_local_json(STATE, state)
+
+
 def sync_files(
     deps: SyncDeps,
     force_check_md5: bool = False,
@@ -144,11 +188,15 @@ def sync_files(
     deps._read_local_config()
     deps._read_resource_state()
 
+    entries = _verification_entries(res_list, prepared)
+    needs_check = force_check_md5 or not _verification_unchanged(deps, tier, entries)
+
     tasks = []
     tier_tasks: List[dict] = []
-    tier_cache: Optional[MD5Cache] = None
-
-    logger.info("正在校验文件 (可能需要几分钟)...")
+    if needs_check:
+        logger.info("正在校验文件 (可能需要几分钟)...")
+    else:
+        logger.info("清单与文件大小自上次校验后未变化，跳过哈希复核（--recheck 强制全量）")
 
     with Progress(
         TextColumn("[progress.description]{task.description}", justify="left"),
@@ -157,6 +205,7 @@ def sync_files(
         TimeRemainingColumn(),
         expand=True,
         transient=True,  # 进度条完成后自动消失
+        console=shared_console,
     ) as progress:
         # 添加总校验任务
         if force_check_md5:
@@ -169,11 +218,15 @@ def sync_files(
             except IncrementalError as e:
                 raise ConfigError(f"非法基础资源路径: {item['dest']}") from e
 
-        status = check_files(
-            [(item["dest"], _base_path(item), int(item["size"]), item["md5"]) for item in res_list],
-            cache=deps.md5_cache,
-            progress=progress,
-            description="校验游戏文件",
+        status = (
+            check_files(
+                [(item["dest"], _base_path(item), int(item["size"]), item["md5"]) for item in res_list],
+                cache=deps.md5_cache,
+                progress=progress,
+                description="校验游戏文件",
+            )
+            if needs_check
+            else {item["dest"]: "ok" for item in res_list}
         )
 
         for item in res_list:
@@ -196,12 +249,11 @@ def sync_files(
             tasks.append(download_info)
 
         # 画质档位单独一条进度：首次校验要算几十 GB 的哈希，否则看起来像卡住。
-        if prepared:
-            tier_cache = MD5Cache(deps._managed_path(md5_cache_for_tier(tier)), deps.game_folder)
+        if prepared and needs_check:
             tier_tasks = deps._resource_download_tasks(
-                tier, prepared, force_check_md5, cache=tier_cache, progress=progress
+                tier, prepared, force_check_md5, cache=deps.md5_cache, progress=progress
             )
-            tier_cache.save()
+            deps.md5_cache.save()
 
     # 组合安装在写入基础资源前检查公共文件与所选档位的合计需求。
     deps._check_download_space(tasks + tier_tasks, force_space)
@@ -213,23 +265,24 @@ def sync_files(
         if deps._batch_download(tasks):
             raise NetworkError("基础资源下载失败，未更新版本记录；请重跑下载命令或 ww sync")
     else:
-        logger.info("所有文件校验通过，无需下载。")
+        logger.info("基础资源校验通过，无需下载。")
     # 下载器返回成功并不等于正式文件一定完整，登记前再次核对。
     # 下载器落盘前算过的 MD5 已回填缓存，这里命中缓存只比大小，不再重算一遍。
-    status = check_files(
-        [(item["dest"], deps._managed_path(item["dest"]), int(item["size"]), item["md5"]) for item in res_list],
-        cache=deps.md5_cache,
-        description="复核下载文件",
-    )
-    bad = next((dest for dest, state in status.items() if state != "ok"), None)
-    if bad is not None:
-        deps.md5_cache.save()
-        raise NetworkError(f"基础资源校验失败: {bad}；请重跑下载命令或 ww sync")
+    if needs_check:
+        status = check_files(
+            [(item["dest"], deps._managed_path(item["dest"]), int(item["size"]), item["md5"]) for item in res_list],
+            cache=deps.md5_cache,
+            description="复核下载文件",
+        )
+        bad = next((dest for dest, state in status.items() if state != "ok"), None)
+        if bad is not None:
+            deps.md5_cache.save()
+            raise NetworkError(f"基础资源校验失败: {bad}；请重跑下载命令或 ww sync")
     deps.md5_cache.save()
     if prepared:
         try:
             deps._install_resource_tier(
-                tier, prepared, force_check_md5, force_space=force_space, cache=tier_cache, tasks=tier_tasks
+                tier, prepared, force_check_md5, force_space=force_space, cache=deps.md5_cache, tasks=tier_tasks
             )
         except NetworkError as e:
             raise NetworkError(f"组合安装未完成，请重跑原 download/sync 命令续传: {e}") from e
@@ -246,12 +299,13 @@ def sync_files(
     # Issue #19: 清理已从 manifest 移除的旧文件（如升级后残留的旧 pak）。
     # UE 会挂载 Paks 目录下所有 .pak，过期文件会覆盖新文件导致启动失败。
     cleanup_stale_files(deps, res_list)
+    _record_verification(deps, tier, entries)
 
 
 def cleanup_stale_files(deps: SyncDeps, res_list: List[dict]) -> None:
     """删除本工具管理过、但已不在当前 manifest 中的旧文件（Issue #19）。
 
-    跳过 `Saved/` 和 `Client/Content/{SD,HD,UHD}`：档位包由档位清单管理，
+    跳过 Saved/ 和 Client/Content/{SD,HD,UHD}：档位包由档位清单管理，
     公共清单不会列出。不在 md5 缓存中的文件一律保留。
     """
     # 1) 当前 manifest 声明的全部相对路径（POSIX 风格）

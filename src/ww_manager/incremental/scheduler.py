@@ -1,10 +1,7 @@
-"""调度：把「要下载什么」和「要应用哪些组」分给线程池，并汇总进度。
+"""调度：把下载与应用作业分给线程池，大作业先跑，并汇总进度。
 
-这里不决定做什么，只决定**怎么并行、大作业先跑、失败怎么记**：
-
-* :func:`run_apply_jobs` —— 应用阶段的线程池驱动，作业是 ``(engine, group)``，
-  所以它不需要知道自己跑的是哪个管理器。
-* :class:`DownloadBatch` —— 一条命令里的全部待下载资源（common + 画质包），
+- run_apply_jobs —— 应用阶段的线程池，作业为 (engine, group)。
+- DownloadBatch —— 一条命令里的全部待下载资源（common + 画质包），
   共用一条进度条与一个线程池。
 """
 
@@ -108,11 +105,7 @@ def run_apply_jobs(
 
 
 class DownloadBatch:
-    """一次命令里的全部待下载资源：多个分包共用一条进度条与一个线程池。
-
-    以前 common 与画质包各自跑一轮检查和下载，界面上会出现两段列表、两条进度条，
-    分组之间还有一次吞吐掉底。合并后统一按作业大小降序提交，大包先起飞。
-    """
+    """一次命令里的全部待下载资源：多个分包共用一条进度条与一个线程池，按作业大小降序提交。"""
 
     MAX_WORKERS = 8
 
@@ -164,6 +157,7 @@ class DownloadBatch:
 
         progress = create_download_progress()
         executor = ThreadPoolExecutor(max_workers=self.MAX_WORKERS)
+        interrupted = False
         try:
             with progress:
                 overall_task = progress.add_task(self.describe(), total=self.total_bytes or None)
@@ -204,11 +198,14 @@ class DownloadBatch:
                             self.failed_complete_files.append(dest)
                         progress.update(overall_task, description=self.describe())
                 except KeyboardInterrupt:
-                    # 先让在飞的下载停手，否则 shutdown(wait=True) 会把它们跑完。
+                    # 先让在飞的下载停手；未开始的任务直接取消，不等待 socket 超时。
+                    interrupted = True
                     cancel_downloads()
+                    for future in futures:
+                        future.cancel()
                     raise
         finally:
-            executor.shutdown(wait=True)
+            executor.shutdown(wait=not interrupted, cancel_futures=interrupted)
 
         if self.failed_patches:
             logger.error(f"增量包下载失败: {self.failed_patches}")

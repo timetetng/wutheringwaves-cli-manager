@@ -1,8 +1,7 @@
 """缓存目录的规模统计。
 
-逻辑大小是文件长度之和；独占空间在 btrfs 上取 ``btrfs filesystem du`` 的独占
-字节数（reflink 共享块不计入），其他文件系统累加分配块。独占空间不等于
-“相对单份游戏新增的数据量”，显示时必须和逻辑大小分开。
+逻辑大小是文件长度之和；独占空间在 btrfs 上取 btrfs filesystem du 的独占字节数
+（reflink 共享块不计入），其他文件系统累加分配块。
 """
 
 import os
@@ -41,7 +40,7 @@ def directory_usage(directory: Path) -> Tuple[int, int, int]:
     """返回 (文件数, 逻辑字节数, 独占空间字节数)。
 
     btrfs 的独占空间不含与其他文件共享的 extent；其他文件系统用
-    ``st_blocks * 512``。reflink 下逻辑大小会明显大于独占空间，显示时必须
+    st_blocks * 512。reflink 下逻辑大小会明显大于独占空间，显示时必须
     把两个值分开。
     """
     if not directory.exists():

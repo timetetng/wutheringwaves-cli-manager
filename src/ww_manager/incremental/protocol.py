@@ -1,9 +1,4 @@
-"""增量包的索引协议：patchConfig 解析、URL 拼接、分组大小。
-
-这里只有纯函数——给定 index / 版本 / cdn 就能算出结果，不碰网络也不读磁盘，
-所以测试可以直接打这一层，不必先起一个 `IncrementalManager`。
-引擎里的同名方法只是把自身字段接上来。
-"""
+"""增量包的索引协议：patchConfig 解析、URL 拼接、分组大小。全部是纯函数。"""
 
 import logging
 from typing import Dict, List, Optional

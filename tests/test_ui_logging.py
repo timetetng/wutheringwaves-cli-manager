@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""日志渲染回归测试：级别上色、方括号不被当成标记、与进度条共用 Console。"""
+
+import logging
+import unittest
+from io import StringIO
+
+from rich.console import Console
+from rich.progress import Progress, TextColumn
+
+from ww_manager.ui.console import console as shared_console
+from ww_manager.ui.logging import ConsoleLogHandler, render_log, setup_logging
+from ww_manager.ui.progress import create_apply_progress, create_download_progress, emit_progress_log
+
+
+def capture() -> tuple[Console, StringIO]:
+    buffer = StringIO()
+    return Console(file=buffer, force_terminal=True, color_system="standard", width=120), buffer
+
+
+class RenderLogTests(unittest.TestCase):
+    def test_levels_are_visually_distinct(self) -> None:
+        rendered = {}
+        for level in ("INFO", "WARNING", "ERROR"):
+            console, buffer = capture()
+            render_log(console, level, "同一句话")
+            rendered[level] = buffer.getvalue()
+            self.assertIn(level, rendered[level])
+            self.assertIn("同一句话", rendered[level])
+        self.assertEqual(len(set(rendered.values())), 3, "三个级别必须渲染成三种样子")
+
+    def test_levels_are_plain_colored_letters(self) -> None:
+        for level in ("INFO", "WARNING"):
+            console, buffer = capture()
+            render_log(console, level, "读取资源 index")
+            output = buffer.getvalue()
+            self.assertNotIn("48;5;", output, "级别不应铺底色")
+            self.assertNotIn("◖", output)
+            self.assertNotIn("◗", output)
+
+    def test_level_column_is_aligned(self) -> None:
+        console, buffer = capture()
+        render_log(console, "INFO", "第一行")
+        render_log(console, "WARNING", "第二行")
+        lines = buffer.getvalue().splitlines()
+        self.assertEqual(lines[0].index("第一行"), lines[1].index("第二行"))
+
+    def test_error_uses_rounded_panel(self) -> None:
+        console, buffer = capture()
+        render_log(console, "ERROR", "下载失败 pakchunk0")
+        output = buffer.getvalue()
+        self.assertIn("╭", output)
+        self.assertIn("╰", output)
+        self.assertIn("ERROR", output)
+        self.assertNotIn("◖", output)
+
+    def test_message_brackets_stay_literal(self) -> None:
+        console, buffer = capture()
+        render_log(console, "INFO", "校验 [bold]失败[/bold] 的文件")
+        self.assertIn("[bold]失败[/bold]", buffer.getvalue())
+
+    def test_unknown_level_falls_back(self) -> None:
+        console, buffer = capture()
+        render_log(console, "NOTICE", "自定义级别")
+        self.assertIn("NOTICE", buffer.getvalue())
+
+
+class HandlerTests(unittest.TestCase):
+    def make_logger(self, handler):
+        logger = logging.getLogger(f"WW_Manager.test_handler.{id(handler)}")
+        logger.propagate = False
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        self.addCleanup(logger.removeHandler, handler)
+        return logger
+
+    def test_handler_writes_through_given_console(self) -> None:
+        console, buffer = capture()
+        handler = ConsoleLogHandler(console, burst_delay=0)
+        logger = self.make_logger(handler)
+        logger.warning("磁盘空间不足")
+        logger.debug("这句不该出现")
+        output = buffer.getvalue()
+        self.assertIn("磁盘空间不足", output)
+        self.assertIn("WARNING", output)
+        self.assertNotIn("这句不该出现", output)
+
+    def test_error_burst_merges_into_one_panel(self) -> None:
+        console, buffer = capture()
+        handler = ConsoleLogHandler(console, burst_delay=0)
+        logger = self.make_logger(handler)
+        for index in range(3):
+            logger.error(f"分块校验失败 {index}")
+        handler.flush_errors()
+        output = buffer.getvalue()
+        self.assertEqual(output.count("╭"), 1, "连续错误必须合并成一块面板")
+        for index in range(3):
+            self.assertIn(f"分块校验失败 {index}", output)
+
+    def test_repeated_error_counts_instead_of_repeating(self) -> None:
+        console, buffer = capture()
+        handler = ConsoleLogHandler(console, burst_delay=0)
+        logger = self.make_logger(handler)
+        for _ in range(3):
+            logger.error("目标服探测超时")
+        handler.flush_errors()
+        output = buffer.getvalue()
+        self.assertEqual(output.count("目标服探测超时"), 1)
+        self.assertIn("×3", output)
+
+    def test_burst_is_capped_with_summary(self) -> None:
+        console, buffer = capture()
+        handler = ConsoleLogHandler(console, burst_lines=2, burst_delay=0)
+        logger = self.make_logger(handler)
+        for index in range(4):
+            logger.error(f"错误 {index}")
+        handler.flush_errors()
+        output = buffer.getvalue()
+        self.assertIn("错误 0", output)
+        self.assertIn("错误 1", output)
+        self.assertNotIn("错误 2", output)
+        self.assertIn("还有 2 条", output)
+
+    def test_normal_log_flushes_pending_errors_first(self) -> None:
+        console, buffer = capture()
+        handler = ConsoleLogHandler(console, burst_delay=0)
+        logger = self.make_logger(handler)
+        logger.error("先报错")
+        logger.warning("后告警")
+        output = buffer.getvalue()
+        self.assertLess(output.index("先报错"), output.index("后告警"))
+
+
+class SetupLoggingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        root = logging.getLogger()
+        self.saved_handlers = list(root.handlers)
+        self.saved_level = root.level
+
+    def tearDown(self) -> None:
+        root = logging.getLogger()
+        for handler in list(root.handlers):
+            root.removeHandler(handler)
+        for handler in self.saved_handlers:
+            root.addHandler(handler)
+        root.setLevel(self.saved_level)
+
+    def test_installs_single_handler_and_level(self) -> None:
+        console, _ = capture()
+        setup_logging(verbose=True, console=console)
+        setup_logging(verbose=True, console=console)
+        root = logging.getLogger()
+        ours = [handler for handler in root.handlers if isinstance(handler, ConsoleLogHandler)]
+        self.assertEqual(len(ours), 1, "重复调用不应叠加处理器")
+        self.assertEqual(root.level, logging.DEBUG)
+
+    def test_quiet_by_default(self) -> None:
+        console, _ = capture()
+        setup_logging(console=console)
+        self.assertEqual(logging.getLogger().level, logging.INFO)
+
+
+class ProgressConsoleTests(unittest.TestCase):
+    def test_progress_uses_shared_console(self) -> None:
+        self.assertIs(create_download_progress().console, shared_console)
+        self.assertIs(create_apply_progress().console, shared_console)
+
+    def test_emit_progress_log_reuses_rendering(self) -> None:
+        console, buffer = capture()
+        progress = Progress(TextColumn("{task.description}"), console=console)
+        emit_progress_log(progress, "ERROR", "校验失败: pakchunk0")
+        output = buffer.getvalue()
+        self.assertIn("ERROR", output)
+        self.assertIn("校验失败: pakchunk0", output)
+
+    def test_emit_without_progress_falls_back_to_logging(self) -> None:
+        with self.assertLogs("WW_Manager", level="WARNING") as logs:
+            emit_progress_log(None, "WARNING", "无进度条时的告警")
+        self.assertIn("无进度条时的告警", "\n".join(logs.output))
+
+
+if __name__ == "__main__":
+    unittest.main()

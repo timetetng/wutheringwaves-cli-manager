@@ -1,8 +1,4 @@
-"""一次 apply 结束后的统计文案。
-
-`ApplyStats` 本身留在增量引擎里（它数的是业务结果），这里只负责把它翻译成人话：
-成功多少、跳过多少、失败的是哪几个组，以及下一步该跑什么命令。
-"""
+"""一次 apply 结束后的统计文案：成功/跳过数量、失败的分组与下一步命令。"""
 
 import logging
 from typing import TYPE_CHECKING

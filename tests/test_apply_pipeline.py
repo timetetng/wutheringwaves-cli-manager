@@ -1,10 +1,10 @@
-"""增量应用的编排链路：`prepare_apply` → `apply_into` → 迁移 → 登记版本。
+"""增量应用的编排链路：prepare_apply → apply_into → 迁移 → 登记版本。
 
-这里跑的是**整条 apply 流程**，只有补丁器是假的（一个遵守 krpatch 命令行约定
+这里跑的是整条 apply 流程，只有补丁器是假的（一个遵守 krpatch 命令行约定
 的 Python 脚本），所以不联网、不需要真实 krpdiff，但每一步都真的写文件：
 krpatch 调用、staging 缓存、覆盖游戏文件、删除废弃补丁、版本登记、清理下载目录。
 
-与 `tests/test_krpatch.py` 的分工：那边逐条打 `_apply_single_group` 的失败分支
+与 tests/test_krpatch.py 的分工：那边逐条打 _apply_single_group 的失败分支
 （超时、md5 不符、源文件缺失），这边看的是「整段流程能不能把一次更新做完」。
 """
 
@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from rich.console import Console
@@ -329,7 +330,7 @@ class HpatchzPipelineTests(ApplyPipelineTests):
 
 
 class HpatchzRunnerTests(unittest.TestCase):
-    """`_run_hpatchz` 自己：命令拼装、超时、wine server 重试、退出码。"""
+    """_run_hpatchz 自己：命令拼装、超时、wine server 重试、退出码。"""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="ww-hpatchz-")
@@ -370,16 +371,33 @@ class HpatchzRunnerTests(unittest.TestCase):
         return ok, messages
 
     def test_success_copies_sources_and_runs_wine(self):
-        with patch("ww_manager.incremental.engine.subprocess.run") as run:
-            run.return_value.returncode = 0
+        olddir = self.manager.cache_dir / "patch_temp" / "olddir_group"
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            # 源文件必须在 hpatchz 运行期间就位
+            seen["copied"] = (olddir / _resource_rel_path(SRC)).read_bytes()
+            return SimpleNamespace(returncode=0)
+
+        with patch("ww_manager.incremental.engine.subprocess.run", side_effect=fake_run) as run:
             ok, messages = self.run_hpatchz()
         self.assertTrue(ok)
         cmd = run.call_args.args[0]
         self.assertEqual(cmd[0], "wine")
         self.assertEqual(cmd[1], str(self.manager.run.hpatchz_path))
-        olddir = self.manager.cache_dir / "patch_temp" / "olddir_group"
-        self.assertEqual((olddir / _resource_rel_path(SRC)).read_bytes(), b"old-release")
+        self.assertEqual(seen["copied"], b"old-release")
+        # 自己建的临时源目录跑完就该清掉，不能留下 GB 级副本
+        self.assertFalse(olddir.exists())
         self.assertIn("运行 hpatchz", messages)
+
+    def test_failure_cleans_up_temp_source_dir(self):
+        olddir = self.manager.cache_dir / "patch_temp" / "olddir_group"
+        with patch("ww_manager.incremental.engine.subprocess.run") as run:
+            run.return_value.returncode = 1
+            ok, messages = self.run_hpatchz()
+        self.assertFalse(ok)
+        self.assertTrue(any("hpatchz 运行失败" in m for m in messages))
+        self.assertFalse(olddir.exists())
 
     def test_windows_invokes_binary_directly(self):
         with (

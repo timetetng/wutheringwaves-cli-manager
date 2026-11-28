@@ -1,7 +1,4 @@
-"""国际服缓存策略的常量与纯决策。
-
-不依赖 typer、manager 或具体菜单；交互层只提供 ``ask`` 回调。
-"""
+"""国际服缓存策略的常量与纯决策；交互层只提供 ask 回调。"""
 
 from dataclasses import dataclass
 from typing import Callable, Optional, Tuple
@@ -28,7 +25,7 @@ def resolve_cache_mode(
 ) -> CacheModeDecision:
     """决定本次缓存策略；只做决策，不写配置。
 
-    ``save=True`` 表示调用方应把选择写入默认。非国际服切换上的显式参数只对
+    save=True 表示调用方应把选择写入默认。非国际服切换上的显式参数只对
     本次生效，不写默认。
     """
     involves_global = current != target and "global" in (current, target)

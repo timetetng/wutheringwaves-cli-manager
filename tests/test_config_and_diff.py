@@ -37,6 +37,14 @@ class ComputeDiffSetsTests(unittest.TestCase):
         self.assertEqual(sorted(diff_or_new), ["Client/bili-only.pak", "Client/changed.pak"])
         self.assertEqual(only_src, ["Client/cn-only.pak"])
 
+    def test_order_is_deterministic(self):
+        """集合遍历顺序不能漏进结果：日志与排队顺序要能对照两次运行。"""
+        src = [{"dest": f"Client/{name}.pak", "md5": "a"} for name in ("c", "a", "b")]
+        dst = [{"dest": f"Client/{name}.pak", "md5": "a"} for name in ("b", "a", "c")]
+        expected = compute_diff_sets(src, dst)
+        for _ in range(5):
+            self.assertEqual(compute_diff_sets(src, dst), expected)
+
     def test_empty_manifests(self):
         self.assertEqual(compute_diff_sets([], []), ([], [], []))
 

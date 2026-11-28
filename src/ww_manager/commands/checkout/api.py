@@ -1,9 +1,4 @@
-"""``checkout`` 对装配层暴露的公开接缝。
-
-``WGameManager`` 需要在一行委托里调用差异缓存、缓存清单和下载辅助函数，
-但不应该依赖 ``use_case`` 的下划线实现。这里用公开名字固定这层契约，
-内部实现（函数名、拆分方式）可以继续调整，不影响 core。
-"""
+"""checkout 对装配层暴露的公开接口：core 通过这些名字调用 use_case 的实现。"""
 
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -32,8 +27,8 @@ def detect_current_server(deps: CheckoutDeps) -> str:
     return _detect_current_server(deps)
 
 
-def fetch_server_context(deps: CheckoutDeps, server: str) -> Dict[str, Any]:
-    return _fetch_server_context(deps, server)
+def fetch_server_context(deps: CheckoutDeps, server: str, tier: Optional[str] = None) -> Dict[str, Any]:
+    return _fetch_server_context(deps, server, tier)
 
 
 def checkout_via_cache(
@@ -68,8 +63,8 @@ def safe_md5(deps: CheckoutDeps, path: Path) -> Optional[str]:
     return _safe_md5(deps, path)
 
 
-def backup_src_to_cache(deps: CheckoutDeps, src: str, dest: str) -> None:
-    _backup_src_to_cache(deps, src, dest)
+def backup_src_to_cache(deps: CheckoutDeps, src: str, dest: str, item: Optional[Dict[str, Any]] = None) -> None:
+    _backup_src_to_cache(deps, src, dest, item)
 
 
 def isolate_src_only(deps: CheckoutDeps, src: str, dest: str) -> None:

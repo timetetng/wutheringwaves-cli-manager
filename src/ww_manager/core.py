@@ -8,7 +8,7 @@ from rich.progress import (
     Progress,
 )
 
-from ww_manager.base.disk_usage import directory_usage
+from ww_manager.base.disk_usage import directory_usage, human_size
 from ww_manager.base.download import (
     DownloadSpaceError,
     available_disk_space,
@@ -33,6 +33,7 @@ from ww_manager.base.paths import (
     SERVER_DIFF_CACHE_DIR,
     SERVER_DIFF_CACHE_MANIFEST,
     STATE,
+    md5_cache_for_tier,
 )
 from ww_manager.commands import incremental as incremental_cmd
 from ww_manager.commands import resource as resource_cmd
@@ -50,6 +51,11 @@ from ww_manager.game.tiers import DEFAULT_TIER, RESOURCE_TIERS, validate_tier
 from ww_manager.ui.progress import create_download_progress
 
 logger = logging.getLogger("WW_Manager")
+
+
+def _gib(size: int) -> str:
+    return f"{size / 1024**3:.2f} GiB"
+
 
 # 兼容重导出：cli 与既有测试仍从 core 取这些异常类型。
 __all__ = [
@@ -77,6 +83,9 @@ class WGameManager:
         self.workspace.migrate()
 
         self.md5_cache = MD5Cache(self.game_folder / MD5_CACHE, self.game_folder)
+        # 旧版按档位分开存的摘要并进这一本：切服写入的摘要也让 sync 直接命中，
+        # 否则每次切服后都要把整棵资源树重新哈希一遍。
+        self.md5_cache.absorb(self._managed_path(md5_cache_for_tier(t)) for t in RESOURCE_TIERS)
 
         # 服务器差异缓存目录（游戏目录内集中管理）
         self.diff_cache_dir = self.game_folder / SERVER_DIFF_CACHE_DIR
@@ -90,7 +99,7 @@ class WGameManager:
     def workspace(self) -> Workspace:
         """游戏目录的受限视图。
 
-        ``game_folder`` 是可替换的普通属性（测试与部分调用方会直接赋值），所以这里
+        game_folder 是可替换的普通属性（测试与部分调用方会直接赋值），所以这里
         按当前值惰性重建，避免缓存的 Workspace 指向旧目录。
         """
         if self._workspace is None or self._workspace.root != Path(self.game_folder).resolve():
@@ -144,7 +153,7 @@ class WGameManager:
             return 0
 
         total_size = sum(t["size"] for t in tasks)
-        logger.info(f"准备下载 {len(tasks)} 个文件，总大小: {total_size / 1024 / 1024:.2f} MB")
+        logger.info(f"准备下载 {len(tasks)} 个文件，总大小: {human_size(total_size)}")
 
         cache = cache or self.md5_cache
         progress = create_download_progress()
@@ -274,19 +283,19 @@ class WGameManager:
         return directory_usage(self.diff_cache_dir)
 
     def report_checkout_cache_usage(self) -> None:
-        """切换完成后打印缓存逻辑大小与独占空间。
-
-        btrfs 的独占空间只统计没有被任何其他文件共享的 extent；它与“相对单国服
-        本体新增的数据量”不是一回事。逻辑大小和独占空间必须分开显示，避免把
-        共享 extent 误读成零成本。
-        """
-        files, logical, exclusive = self.checkout_cache_usage()
+        """切换完成后打印一行缓存摘要：文件数、逻辑空间和各服分布。"""
+        files, logical, _exclusive = self.checkout_cache_usage()
         if not files:
             return
-        logger.info(
-            f"缓存: {files} 个文件，逻辑空间 {format_bytes(logical)}，"
-            f"独占空间 {format_bytes(exclusive)}（不含与已有文件共享的 extent）"
-        )
+        server_sizes: Dict[str, int] = {}
+        if self.diff_cache_dir.is_dir():
+            for child in sorted(self.diff_cache_dir.iterdir()):
+                if child.is_dir() and child.name != "delta":
+                    _count, size, _exclusive = directory_usage(child)
+                    if size:
+                        server_sizes[child.name] = size
+        parts = " / ".join(f"{name} {_gib(size)}" for name, size in server_sizes.items())
+        logger.info(f"缓存: {files} 个文件，占用逻辑空间 {_gib(logical)}" + (f"（{parts}）" if parts else ""))
 
     def available_disk_space(self) -> Optional[int]:
         """读取目标目录所在文件系统；未建目录时检查最近的现有父目录。"""
@@ -391,7 +400,7 @@ class WGameManager:
         """按显式档位初始化，成功后记住选择供后续同步使用。"""
         sync_cmd.download_full(self, tier=tier, force_space=force_space)
 
-    # --- ww checkout：服务器切换（实现在 commands/checkout/，这里只留接缝）---
+    # --- ww checkout：服务器切换（实现在 commands/checkout/）---
 
     def checkout_cache_mode(self) -> Optional[str]:
         """已保存的国际服缓存策略；没有选择过或文件损坏时返回 None。"""
@@ -424,8 +433,8 @@ class WGameManager:
     def _detect_current_server(self) -> str:
         return checkout_api.detect_current_server(self)
 
-    def _fetch_server_context(self, server: str) -> Dict[str, Any]:
-        return checkout_api.fetch_server_context(self, server)
+    def _fetch_server_context(self, server: str, tier: Optional[str] = None) -> Dict[str, Any]:
+        return checkout_api.fetch_server_context(self, server, tier)
 
     @staticmethod
     def _compute_diff_sets(src_res: List[Dict], dst_res: List[Dict]):
@@ -449,8 +458,8 @@ class WGameManager:
     def _safe_md5(self, path: Path) -> Optional[str]:
         return checkout_api.safe_md5(self, path)
 
-    def _backup_src_to_cache(self, src: str, dest: str) -> None:
-        checkout_api.backup_src_to_cache(self, src, dest)
+    def _backup_src_to_cache(self, src: str, dest: str, item: Optional[Dict[str, Any]] = None) -> None:
+        checkout_api.backup_src_to_cache(self, src, dest, item)
 
     def _isolate_src_only(self, src: str, dest: str) -> None:
         checkout_api.isolate_src_only(self, src, dest)
@@ -468,8 +477,23 @@ class WGameManager:
             self._write_local_json(LAUNCHER_CONFIG, cfg)
             self._record_resource_pack("common", v)
             if (tier or self._read_resource_state()["active_tier"]) == "hd":
-                self._record_resource_pack("hd", v)
+                self._record_hd_version(v)
             logger.info(f"本地配置已更新: {self.server_type} ({v})")
+
+    def _record_hd_version(self, base_version: str) -> None:
+        """按 resourcePacks["hd"].version 登记 HD 包版本。
+
+        与基础版本一致时记为已安装；不一致时记该版本并标未完成；启动器配置没有分包表时
+        按基础版本登记。
+        """
+        packs = self.launcher_info.get("resourcePacks") or {}
+        entry = packs.get("hd")
+        hd_version = entry.get("version") if isinstance(entry, dict) else None
+        if not hd_version or hd_version == base_version:
+            self._record_resource_pack("hd", base_version)
+            return
+        logger.warning(f"HD 包版本 {hd_version} 与基础版本 {base_version} 不一致，HD 记为未完成")
+        self._record_resource_pack("hd", hd_version, incomplete=True)
 
     def download_incremental(self, config_url: Optional[str] = None, force_space: bool = False) -> bool:
         """统一下载 common + 当前档位；渠道未开放的分包不会降级到 HD。"""

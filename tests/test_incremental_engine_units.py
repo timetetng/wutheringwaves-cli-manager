@@ -225,7 +225,7 @@ class TimeoutTests(unittest.TestCase):
 
 
 class ApplierSelectionTests(unittest.TestCase):
-    """引擎是 `from .appliers import ...` 直接拿名字的，patch 必须打在引擎模块上：
+    """引擎是 from .appliers import ... 直接拿名字的，patch 必须打在引擎模块上：
     打在 appliers 模块上不会生效，测试会真的去下载 krpatch。"""
 
     def setUp(self):

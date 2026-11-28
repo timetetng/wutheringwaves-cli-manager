@@ -1,10 +1,7 @@
 """一次 apply 的运行状态与统计。
 
-这两个类以前一个散在管理器的实例字段里（`manager.applier`…），一个混在引擎文件中间。
-它们都只描述「这一次应用做得怎么样」，和「怎么应用」无关，所以单独放：
-
-* :class:`ApplyRun` —— 可变状态：用哪个补丁器、哪些 staging 输出已校验、升到哪个版本。
-* :class:`ApplyStats` —— 只读累计：成功/跳过/失败组数、迁移数、用时。
+- ApplyRun —— 可变状态：选用哪个补丁器、已校验的 staging 输出、目标版本。
+- ApplyStats —— 只读累计：成功/跳过/失败组数、迁移数、用时。
 """
 
 import threading
@@ -16,13 +13,7 @@ from typing import Any, Dict, List, Optional
 
 @dataclass
 class ApplyRun:
-    """一次「应用增量包」的全部可变状态。
-
-    以前这些字段直接挂在管理器上（`manager.applier`、`manager._apply_version_info`…），
-    但它们的寿命只是「一次 apply」：`prepare_apply` 写、`migrate_outputs` 读，
-    中途谁改了都看不出来，重跑一次还会继承上次的已验证记录。收在一个对象里后，
-    生命周期是显式的：`prepare_apply` 新建一份，调用链带着它走。
-    """
+    """一次「应用增量包」的全部可变状态，由 prepare_apply 新建并沿调用链传递。"""
 
     version_info: Dict[str, Any] = field(default_factory=dict)
     # "krpatch"（原生）或 "hpatchz"（wine）；由 prepare_apply 决定。

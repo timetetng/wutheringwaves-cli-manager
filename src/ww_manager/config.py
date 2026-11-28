@@ -1,9 +1,8 @@
 # config.py
 """游戏侧数据表：服务器入口、CDN 域、资源索引路径。
 
-要换服、换 token、换域名，先看这个文件；重抓流程见 ``docs/launcher-index.md``。
-用户级设置（``~/.config/ww_manager/config.json``）不在这里，见
-:mod:`ww_manager.base.appconfig`。
+换服、换 token、换域名改这里；重抓流程见 docs/launcher-index.md。用户级设置见
+ww_manager.base.appconfig。
 """
 
 from typing import Optional
@@ -55,7 +54,7 @@ SERVER_CONFIGS = {
         "appId": "50004",
     },
     "bilibili": {
-        # B 服自己的 appKey（2026-11-12 实测抓到）；换 token 时改这里
+        # B 服自己的 appKey；换 token 时改这里
         "api_url": "https://prod-cn-alicdn-gamestarter.kurogame.com/launcher/game/10004_IY6xmlAusbImBjWrpPj1OwNuirXEO44x/G152/bilibili/index.json",
         "api_urls": (
             "https://prod-cn-alicdn-gamestarter.kurogame.com/launcher/game/10004_IY6xmlAusbImBjWrpPj1OwNuirXEO44x/G152/bilibili/index.json",

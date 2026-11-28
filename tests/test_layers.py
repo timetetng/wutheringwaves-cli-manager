@@ -1,16 +1,16 @@
 """依赖方向守卫：下层包不允许反向 import 上层。
 
-层与层的关系只写在文档里是不够的——搬代码时一次 `from ww_manager.core import ...`
+层与层的关系只写在文档里是不够的——搬代码时一次 from ww_manager.core import ...
 就能悄悄把环建起来。这里用 ast 静态扫一遍 imports，比引入 import-linter 更省事。
 
 五层 + 两个装配点：
 
     base   ←  ui / game / incremental  ←  commands  ←  core / cli
 
-`core.py` 与 `cli.py` 是装配点，可以往下用任何东西；反过来谁都不许 import 它们。
-`config.py` 是纯数据表，不 import 任何内部模块。
+core.py 与 cli.py 是装配点，可以往下用任何东西；反过来谁都不许 import 它们。
+config.py 是纯数据表，不 import 任何内部模块。
 
-`if TYPE_CHECKING:` 里的导入放行：那是类型标注用的，不进运行时依赖图。
+if TYPE_CHECKING: 里的导入放行：那是类型标注用的，不进运行时依赖图。
 """
 
 import ast
@@ -60,7 +60,7 @@ def _is_type_checking(node):
 
 
 def imported_modules(path):
-    """产出 (kind, 模块名, 相对层数)，跳过 `if TYPE_CHECKING:` 块。"""
+    """产出 (kind, 模块名, 相对层数)，跳过 if TYPE_CHECKING: 块。"""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     nodes = [n for n in tree.body if not _is_type_checking(n)]
     for node in ast.walk(ast.Module(body=nodes, type_ignores=[])):

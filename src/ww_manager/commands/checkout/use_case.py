@@ -1,11 +1,7 @@
-"""ww checkout：在官服 / B 服之间切换，尽量用本地差异缓存代替重新下载。
+"""ww checkout：在官服 / B 服之间切换，用本地差异缓存代替重新下载。
 
-函数第一个参数是 :class:`CheckoutDeps`：checkout 需要管理器提供什么，写在协议里，
-不靠继承猜。``core.WGameManager`` 保留同名的一行委托，所以
-``patch.object(manager, "_fetch_server_context")`` 这类方法级接缝照旧有效。
-
-差异缓存只在官服↔B 服之间生效：两服共享大部分文件，切换时只搬运 md5 不同的部分。
-涉及国际服的切换先走 delta 的尾部字节区间差分；差分失败才回退全量同步。
+差异缓存只在官服↔B 服之间生效，只搬运 md5 不同的文件。涉及国际服的切换先走
+.delta 的尾部差分，失败则回退全量同步。
 """
 
 import json
@@ -16,7 +12,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Protocol
 from urllib.parse import quote, urljoin
 
+from ww_manager.base.download import sweep_stale_temp
 from ww_manager.base.errors import ConfigError, NetworkError, WWError, as_context
+from ww_manager.base.fs import replace_with_file
 from ww_manager.base.paths import SERVER_DIFF_CACHE_VERSION
 from ww_manager.base.paths import resource_rel_path as _resource_rel_path
 from ww_manager.commands.checkout.cache import server_cache_path
@@ -25,6 +23,7 @@ from ww_manager.commands.checkout.policy import resolve_cache_mode
 from ww_manager.config import DIFF_CACHE_SERVERS, SERVER_CONFIGS, parse_major_minor
 from ww_manager.game.launcher import detect_server
 from ww_manager.game.manifests import compute_diff_sets
+from ww_manager.game.official import tier_manifest
 from ww_manager.game.servers import channel_urls, fetch_channel_info, fetch_index, resources_base
 
 logger = logging.getLogger("WW_Manager")
@@ -51,7 +50,7 @@ class CheckoutDeps(Protocol):
     def checkout_cache_mode(self) -> Optional[str]: ...
     def save_checkout_cache_mode(self, mode: str) -> None: ...
     def _detect_current_server(self) -> str: ...
-    def _fetch_server_context(self, server: str) -> Dict[str, Any]: ...
+    def _fetch_server_context(self, server: str, tier: Optional[str] = None) -> Dict[str, Any]: ...
     def _checkout_via_cache(
         self, src: str, dst: str, src_ctx: Dict[str, Any], dst_ctx: Dict[str, Any], *, force_space: bool = False
     ) -> None: ...
@@ -60,12 +59,16 @@ class CheckoutDeps(Protocol):
     def _save_cache_manifest(self, manifest: Dict[str, Any]) -> None: ...
     def _load_cache_manifest(self) -> Dict[str, Any]: ...
     def _reset_diff_cache(self) -> None: ...
-    def _backup_src_to_cache(self, src: str, dest: str) -> None: ...
+    def _backup_src_to_cache(self, src: str, dest: str, item: Optional[Dict[str, Any]] = None) -> None: ...
     def _isolate_src_only(self, src: str, dest: str) -> None: ...
     def _download_diff_dst(self, dst: str, to_download: Any, dst_ctx: Dict[str, Any], *, force_space: bool) -> int: ...
     def _batch_download(self, tasks: List[dict]) -> int: ...
     def _check_download_space(self, tasks: List[dict], force_space: bool = False) -> None: ...
     def _update_local_config(self, tier: Optional[str] = None) -> None: ...
+    def _managed_path(self, relative: str) -> Path: ...
+    def _read_resource_state(self) -> Dict[str, Any]: ...
+    def _record_resource_pack(self, pack: str, version: str, incomplete: bool = False) -> None: ...
+    def resource_pack_version(self, pack: str) -> Optional[str]: ...
     def sync_files(
         self, force_check_md5: bool = False, tier: Optional[str] = None, force_space: bool = False
     ) -> None: ...
@@ -139,12 +142,16 @@ def checkout(
 
     src = deps._detect_current_server()
     dst = target_server
+    # 当前档位（HD 等）的包清单与公共清单是两份独立 index，切服必须一起对比，
+    # 否则 pak 会被判成“全部不一致”，交给 sync 重下几十 GiB。
+    tier = deps._read_resource_state().get("active_tier") or None
 
     participate = src in DIFF_CACHE_SERVERS and dst in DIFF_CACHE_SERVERS
 
     # 获取源服与目标服索引（源服用于对比差异与备份，目标服用于恢复/下载）
-    src_ctx = deps._fetch_server_context(src)
-    dst_ctx = deps._fetch_server_context(dst)
+    logger.info(f"读取 {src} / {dst} 服资源 index...")
+    src_ctx = deps._fetch_server_context(src, tier)
+    dst_ctx = deps._fetch_server_context(dst, tier)
 
     # 让 self 指向目标服，供配置写入/后续使用
     deps.server_type = dst
@@ -158,19 +165,19 @@ def checkout(
             logger.info("检测到强制同步，执行全量校验同步...")
             deps.sync_files(force_check_md5=True, force_space=force_space)
         deps._update_local_config()
-        _save_md5_cache(deps)
+        _finish_checkout(deps, tier, dst_ctx)
         return
 
     if not force_sync and (src == "global" or dst == "global"):
-        logger.info(f"{src} -> {dst}: 尝试尾部差分切换...")
         try:
-            if checkout_delta(
+            checkout_delta(
                 _delta_services(deps), src, dst, src_ctx, dst_ctx, force_space=force_space, cache_mode=cache_mode
-            ):
-                _save_md5_cache(deps)
-                return
+            )
         except (WWError, OSError) as e:
-            logger.warning(f"尾部差分切换未完成，退回原有流程: {e}")
+            logger.warning(f"缓存应用未完成，退回原有流程: {e}")
+        else:
+            _finish_checkout(deps, tier, dst_ctx)
+            return
 
     if participate and not force_sync:
         deps._checkout_via_cache(src, dst, src_ctx, dst_ctx, force_space=force_space)
@@ -179,6 +186,13 @@ def checkout(
         logger.info(f"{src} -> {dst}: {label}，执行全量校验同步...")
         deps.sync_files(force_check_md5=True, force_space=force_space)
         deps._update_local_config()
+    _finish_checkout(deps, tier, dst_ctx)
+
+
+def _finish_checkout(deps: CheckoutDeps, tier: Optional[str], dst_ctx: Dict[str, Any]) -> None:
+    """切换成功后的收尾：档位覆盖提示、孤立下载中间文件清理、摘要缓存落盘。"""
+    _note_tier_coverage(deps, tier, dst_ctx)
+    sweep_stale_temp(deps.game_folder)
     _save_md5_cache(deps)
 
 
@@ -190,7 +204,7 @@ def resolve_checkout_cache_mode(
     ask: Callable[[], Optional[str]],
     interactive: bool,
 ) -> Optional[str]:
-    """决定本次缓存策略并按需保存默认；``ask`` 由交互层提供。"""
+    """决定本次缓存策略并按需保存默认；ask 由交互层提供。"""
     decision = resolve_cache_mode(
         current=deps.current_server(),
         target=target,
@@ -215,10 +229,38 @@ def _detect_current_server(deps: CheckoutDeps) -> str:
     return detect_server(deps.game_folder, None) or deps.server_type
 
 
-def _fetch_server_context(deps: CheckoutDeps, server: str) -> Dict[str, Any]:
+def _tier_pack_entries(deps: CheckoutDeps, info: Dict[str, Any], cdn: str, tier: str) -> List[Dict[str, Any]]:
+    """当前档位包的清单项（带逐条 URL），并入差异集。
+
+    pak 在各服之间只差尾部几十字节，`tier_manifest` 归一化后交给差异集，
+    大文件走 `checkout_delta` 的尾部差分，无需整包重下。
+    """
+    packs = info.get("resourcePacks")
+    entry = packs.get(tier) if isinstance(packs, dict) else None
+    if not isinstance(entry, dict):
+        return []
+    index = entry.get("indexFile")
+    base = entry.get("baseUrl")
+    version = entry.get("version")
+    if not isinstance(index, str) or not index:
+        return []
+    if not isinstance(base, str) or not base:
+        return []
+    if not isinstance(version, str) or not version:
+        return []
+    manifest = deps._http_get_json(urljoin(cdn, index))
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("resource"), list):
+        raise NetworkError(f"无法下载 {tier.upper()} 档位清单")
+    resources = tier_manifest(tier, manifest["resource"], version, deps._managed_path)
+    prefix = urljoin(cdn, f"{base.strip('/')}/")
+    return [{**item, "url": quote(urljoin(prefix, item["source"]), safe=":/")} for item in resources]
+
+
+def _fetch_server_context(deps: CheckoutDeps, server: str, tier: Optional[str] = None) -> Dict[str, Any]:
     """获取指定服的索引上下文，独立于 deps.server_type。
 
-    返回 {version, cdn, res_base, resource, info}。
+    返回 {version, cdn, res_base, resource, info, tier_ok}。tier 不为空时把该档位包
+    的清单并进 resource；取不到清单时退回只切公共资源，并把 tier_ok 置 False。
     """
     if server not in SERVER_CONFIGS:
         raise ConfigError(f"无效的服务器类型: {server}")
@@ -233,13 +275,35 @@ def _fetch_server_context(deps: CheckoutDeps, server: str) -> Dict[str, Any]:
     if not index_result:
         raise NetworkError(f"无法下载 {server} 服文件清单")
     cdn, idx = index_result
+    resource = list(idx.get("resource", []))
+    tier_ok = True
+    if tier:
+        try:
+            tier_entries = _tier_pack_entries(deps, info, cdn, tier)
+        except (NetworkError, ConfigError, WWError) as e:
+            logger.warning(f"读取 {server} 服 {tier.upper()} 档位清单失败，本次只切换公共资源: {e}")
+            tier_entries, tier_ok = [], False
+        if not tier_entries:
+            logger.warning(f"{server} 服未提供 {tier.upper()} 档位清单，本次只切换公共资源")
+            tier_ok = False
+        resource.extend(tier_entries)
     return {
         "version": version,
         "cdn": cdn,
         "res_base": res_base,
-        "resource": idx.get("resource", []),
+        "resource": resource,
         "info": info,
+        "tier_ok": tier_ok,
     }
+
+
+def _note_tier_coverage(deps: CheckoutDeps, tier: Optional[str], dst_ctx: Dict[str, Any]) -> None:
+    """没覆盖到档位包时必须把该档位记成未完成，否则状态会谎报已安装。"""
+    if not tier or dst_ctx.get("tier_ok", True):
+        return
+    version = deps.resource_pack_version(tier) or dst_ctx.get("version", "") or ""
+    deps._record_resource_pack(tier, version, incomplete=True)
+    logger.warning(f"{tier.upper()} 档位包未纳入本次切换，已标记未完成；请运行 ww sync 补齐")
 
 
 def _checkout_via_cache(deps: CheckoutDeps, src: str, dst: str, src_ctx, dst_ctx, *, force_space: bool = False) -> None:
@@ -271,16 +335,15 @@ def _checkout_via_cache(deps: CheckoutDeps, src: str, dst: str, src_ctx, dst_ctx
     # 1) 备份源服当前磁盘版本 + 恢复/收集目标服差异文件
     to_download = []  # (dest, size, md5)
     restored = 0
-    dst_map = {i["dest"]: i for i in dst_ctx["resource"]}
+    src_map = {i["dest"]: i for i in src_ctx["resource"]}
     for d in diff_or_new:
         item = dst_map[d]
-        deps._backup_src_to_cache(src, d)
+        deps._backup_src_to_cache(src, d, src_map.get(d))
         dst_cache = deps._server_cache_path(dst, d)
         if dst_cache.exists() and deps._safe_md5(dst_cache) == item["md5"]:
-            # 缓存命中：本地恢复
+            # 缓存命中：本地恢复。用临时文件 + 原子替换，中断时不会留半截游戏文件。
             dest_path = deps.game_folder / _resource_rel_path(d)
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(dst_cache, dest_path)
+            replace_with_file(dst_cache, dest_path)
             deps.md5_cache.set(dest_path, item["md5"])
             restored += 1
         else:
@@ -350,16 +413,21 @@ def _safe_md5(deps: CheckoutDeps, path: Path) -> Optional[str]:
     return deps.md5_cache.get(path)
 
 
-def _backup_src_to_cache(deps: CheckoutDeps, src: str, dest: str) -> None:
-    """把当前磁盘上的源服版本备份进缓存，供切回源服时快速恢复。"""
+def _backup_src_to_cache(deps: CheckoutDeps, src: str, dest: str, item: Optional[Dict[str, Any]] = None) -> None:
+    """把当前磁盘上的源服版本备份进缓存，供切回源服时快速恢复。
+
+    缓存存在时按清单 md5 判断是否有效；重建前确认游戏目录里的文件确实是源服版本。
+    """
     game_path = deps.game_folder / _resource_rel_path(dest)
     if not game_path.is_file():
         return
     cache_path = deps._server_cache_path(src, dest)
-    if cache_path.is_file():
-        return  # 已缓存
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(game_path, cache_path)
+    expected = (item or {}).get("md5")
+    if cache_path.is_file() and deps._safe_md5(cache_path) == expected:
+        return  # 缓存有效
+    if expected and deps._safe_md5(game_path) != expected:
+        return  # 游戏里已是别的版本，没有可备份的源服内容
+    replace_with_file(game_path, cache_path)
     logger.debug(f"已备份源服版本: {dest} -> {cache_path}")
 
 
@@ -370,8 +438,7 @@ def _isolate_src_only(deps: CheckoutDeps, src: str, dest: str) -> None:
         return
     cache_path = deps._server_cache_path(src, dest)
     if not cache_path.is_file():
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(game_path, cache_path)
+        replace_with_file(game_path, cache_path)
     try:
         os.remove(game_path)
     except OSError as e:
@@ -388,11 +455,13 @@ def _download_diff_dst(deps: CheckoutDeps, dst: str, to_download, dst_ctx, *, fo
     logger.debug(f"待下载差异文件: {len(to_download)} 个，{total / 1024 / 1024:.2f} MiB")
 
     tasks = []
+    url_by_dest = {item["dest"]: item["url"] for item in (dst_ctx.get("resource") or []) if item.get("url")}
     for d, size, _md5 in to_download:
-        url = urljoin(dst_ctx["cdn"], f"{dst_ctx['res_base']}/{d}")
+        # 档位包有自己的 baseUrl，清单项自带完整 URL；公共资源按索引的 CDN+基础路径拼。
+        url = url_by_dest.get(d) or quote(urljoin(dst_ctx["cdn"], f"{dst_ctx['res_base']}/{d}"), safe=":/")
         tasks.append(
             {
-                "url": quote(url, safe=":/"),
+                "url": url,
                 "path": deps.game_folder / _resource_rel_path(d),
                 "size": size,
                 "md5": _md5,
@@ -407,7 +476,5 @@ def _download_diff_dst(deps: CheckoutDeps, dst: str, to_download, dst_ctx, *, fo
     # 回填目标服缓存
     for t in tasks:
         d = t["_dest"]
-        cache_path = deps._server_cache_path(dst, d)
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(t["path"], cache_path)
+        replace_with_file(t["path"], deps._server_cache_path(dst, d))
     return len(tasks)

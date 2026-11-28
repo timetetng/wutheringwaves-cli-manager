@@ -1,17 +1,8 @@
 # verify.py
-"""统一校验模块：MD5 计算、按文件并行核对、按分块比对。
+"""MD5 计算与校验。块大小与线程上限只在这里定义，其余模块调用本模块。
 
-下载侧早已集中在 :mod:`ww_manager.base.download`，校验侧却散落在 core、incremental、
-resource_updates、chunk_repair 与 download 各自维护一份块大小和线程数。这里只留
-一份实现：块大小、线程上限、摘要构造方式都在本文件定义，其余模块一律调用它，
-所以换块大小或调并行度只改这一处。
-
-MD5 无法切分并行（后一块的输入依赖前一块的状态），能并行的是**多个文件**和
-**同一文件的多个分块**。因此本模块提供三种粒度：
-
-* :func:`file_md5` —— 单文件顺序摘要；
-* :func:`chunk_digests` —— 同一文件的各分块并行摘要；
-* :func:`parallel_map` —— 把「一个文件一项」的核对逻辑丢进同一个线程池。
+MD5 本身不能分块并行，并行的是多个文件（parallel_map）与同一文件的多个分块
+（chunk_digests）；file_md5 是单文件顺序摘要。
 """
 
 from __future__ import annotations
@@ -24,11 +15,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
 
-# 顺序读块的默认大小；实测 1 MiB~16 MiB 之间差异在 5% 内，4 MiB 对缓存更友好。
+# 顺序读块大小。
 BLOCK_SIZE = 4 * 1024 * 1024
-# 默认并行度：纯 CPU 场景 8 线程的 md5 能跑到约 4.9 GiB/s（单线程 0.83 GiB/s）。
-# 真实游戏目录往往先撞磁盘或压缩文件系统的顶（本机 btrfs+zstd 约 1.6 GiB/s），
-# 那时线程越多越互相抢，可试 WWM_VERIFY_WORKERS=4；具体取值以实测为准。
+# 默认并行度；可用 WWM_VERIFY_WORKERS 覆盖，上限 MAX_WORKERS。
 DEFAULT_WORKERS = 8
 MAX_WORKERS = 32
 WORKERS_ENV = "WWM_VERIFY_WORKERS"
@@ -37,7 +26,7 @@ _PROGRESS_FLUSH = 32 * 1024 * 1024
 
 
 class ProgressLike(Protocol):
-    """rich ``Progress`` 里本模块真正用到的那几个方法。
+    """rich Progress 里本模块真正用到的那几个方法。
 
     只需要这五个，就不必为了标注把 rich import 进外设层。
     """
@@ -48,7 +37,7 @@ class ProgressLike(Protocol):
 
 
 class DigestCacheLike(Protocol):
-    """MD5 摘要缓存（:class:`ww_manager.game.hashes.MD5Cache`）的最小接口。"""
+    """MD5 摘要缓存（ww_manager.game.hashes.MD5Cache）的最小接口。"""
 
     def get(self, file_path: Path, *, on_bytes: Optional[Callable[[int], None]] = None) -> Optional[str]: ...
 
@@ -98,7 +87,7 @@ def file_md5(path: Path, block: int = BLOCK_SIZE, *, on_bytes: Optional[Callable
 def safe_file_md5(
     path: Path, block: int = BLOCK_SIZE, *, on_bytes: Optional[Callable[[int], None]] = None
 ) -> Optional[str]:
-    """与 :func:`file_md5` 相同，但读失败返回 None 供「算不出来就别当通过」的调用点使用。"""
+    """与 file_md5 相同，但读失败返回 None 供「算不出来就别当通过」的调用点使用。"""
     try:
         return file_md5(path, block, on_bytes=on_bytes)
     except (OSError, ValueError):
@@ -224,14 +213,12 @@ def check_files(
     description: str = "校验文件",
     workers: Optional[int] = None,
 ) -> Dict[object, str]:
-    """并发核对一批文件，返回 ``{标识: 状态}``，状态取 ``ok`` / ``missing`` / ``size`` / ``md5``。
+    """并发核对一批文件，返回 {标识: 状态}，状态取 ok / missing / size / md5。
 
-    entries 每项为 ``(标识, Path, 期望大小, 期望 MD5)``；大小或 MD5 为 None 时只按能比的部分判定：
+    entries 每项为 (标识, Path, 期望大小, 期望 MD5)；大小或 MD5 为 None 时只按能比的部分判定：
     不是普通文件 → missing，大小不符 → size，MD5 不符 → md5，其余 ok。
 
-    之所以把判定放在这里：core、incremental、resource_updates 原本各写一份同样的「先比大小、
-    再算 MD5」循环，且只有 core 是多线程的，其余都是单线程逐个算。「算 MD5」这一件事在全程序
-    只应该有这一份实现，线程数、块大小和状态语义才不会再走偏。
+    「先比大小、再算 MD5」的判定只在这里实现，线程数与块大小也由本模块决定。
 
     cache 给出时 MD5 走摘要缓存（未命中才现算并回填），不给则每项现算。
     progress 为 rich Progress 时按字节推进，总字节在内部统计，调用方不用再算。

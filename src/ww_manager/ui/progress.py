@@ -1,8 +1,4 @@
-"""apply 阶段的进度条：一个总任务 + 每个分包一行子任务。
-
-列组件都要按 ``task.fields["kind"]`` 分工：总任务显示彩虹条、百分比和计数，
-子任务只显示 spinner 与描述。这样多包并行时屏幕不会出现一堆互不相干的进度条。
-"""
+"""进度条：一个总任务 + 每个分包一行子任务，靠 task.fields["kind"] 区分渲染。"""
 
 import logging
 import time
@@ -25,6 +21,10 @@ from rich.progress import (
 )
 from rich.progress_bar import ProgressBar
 from rich.text import Text
+
+# 日志与进度条共用一个 Console，日志才能排在进度条上方打印而不是把画面打散。
+from ww_manager.ui.console import console as shared_console
+from ww_manager.ui.logging import render_log
 
 logger = logging.getLogger("WW_Manager")
 
@@ -82,6 +82,7 @@ def create_download_progress(transient: bool = True) -> Progress:
         TimeRemainingColumn(),
         expand=True,
         transient=transient,
+        console=shared_console,
     )
 
 
@@ -194,19 +195,19 @@ def create_apply_progress() -> Progress:
         TimeElapsedColumn(),
         transient=False,
         expand=True,
+        console=shared_console,
     )
 
 
 def format_progress_log(level: str, msg: str) -> str:
-    """生成 Rich Progress 中手动输出日志的统一格式。"""
+    """纯文本形态的「时间 + 级别 + 消息」，供不支持颜色的场景使用。"""
     return f"{time.strftime('%H:%M:%S')} [{level}] {msg}"
 
 
 def emit_progress_log(progress: Optional[Progress], level: str, msg: str) -> None:
-    """在 Rich Progress 上方输出带时间和级别的日志；无 Progress 时回退到 logging。"""
-    style_map = {"INFO": "dim", "WARNING": "yellow", "ERROR": "red"}
+    """在进度条上方输出一行带颜色的日志；无 Progress 时回退到 logging。"""
     if progress:
-        progress.console.print(format_progress_log(level, msg), style=style_map.get(level))
+        render_log(progress.console, level, msg)
         return
 
     if level == "ERROR":

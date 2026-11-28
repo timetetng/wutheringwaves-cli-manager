@@ -217,13 +217,11 @@ class CommandMenuTests(unittest.TestCase):
         self.manager.save_checkout_cache_mode.assert_not_called()
         self.manager.checkout.assert_called_once_with("global", force_sync=False, force_space=False, cache_mode="auto")
 
-    def test_allow_untested_is_deprecated_noop(self):
+    def test_allow_untested_flag_is_gone(self):
         self.manager.server_type = "global"
-        with self.assertLogs("WW_Manager", level="WARNING") as logs:
-            result = self.invoke("checkout", "global", "--allow-untested")
-        self.assertEqual(result.exit_code, 0, result.output)
-        self.assertIn("已废弃", "\n".join(logs.output))
-        self.manager.checkout.assert_called_once_with("global", force_sync=False, force_space=False, cache_mode="auto")
+        result = self.invoke("checkout", "global", "--allow-untested")
+        self.assertNotEqual(result.exit_code, 0, result.output)
+        self.manager.checkout.assert_not_called()
 
     def test_checkout_global_menu_reaches_manager(self):
         self.manager.server_type = "global"

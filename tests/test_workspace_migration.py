@@ -101,6 +101,17 @@ class MigrationTests(unittest.TestCase):
         self.assertFalse((self.root / STATE).exists())
         self.assertEqual(json.loads(victim.read_text(encoding="utf-8"))["active_tier"], "uhd")  # 目录外文件未受影响
 
+    def test_symlinked_legacy_dir_does_not_break_startup(self):
+        """遗留目录是指向别处的软链接时只跳过它，不能让管理器初始化整体失败。"""
+        outside = Path(tempfile.mkdtemp(prefix="ww-outside-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(outside, ignore_errors=True))
+        (self.root / "launcherDownloadConfig").symlink_to(outside, target_is_directory=True)
+
+        WGameManager(self.root, "cn")
+
+        self.assertTrue((self.root / "launcherDownloadConfig").is_symlink())
+        self.assertTrue(outside.is_dir())
+
     def test_non_empty_legacy_dir_is_kept(self):
         self.write("launcherDownloadConfig/uhd.json", json.dumps({"packName": "uhd"}))
         self.write("launcherDownloadConfig/user-note.txt", "自己放的文件")

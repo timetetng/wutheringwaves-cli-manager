@@ -1,7 +1,6 @@
-"""用户级设置文件（``~/.config/ww_manager/config.json``）。
+"""用户级设置文件 ~/.config/ww_manager/config.json。
 
-存的是本工具自己的开关（例如「已提示过更新」的标记），与游戏目录无关，
-所以归外设层；读写失败只记日志，不影响主流程。
+存本工具自身的开关，与游戏目录无关；读写失败只记日志。
 """
 
 import json
@@ -41,8 +40,7 @@ def load_app_config() -> Dict[str, Any]:
 def save_app_config(config: Dict[str, Any]) -> None:
     """原子替换配置文件：写临时文件再 rename，中途失败不会留下半截 JSON。
 
-    以前的普通 ``open(..., "w")`` 一旦进程被杀（更新检查是后台线程，随时可能被
-    主进程回收），用户下次启动就拿到一个读不出来的配置。
+    写入方可能被随时回收（后台版本检查线程），所以不做就地覆盖。
     """
     temporary = None
     try:

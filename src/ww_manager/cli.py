@@ -1,13 +1,4 @@
-"""`ww` 命令入口：只做 typer 装配。
-
-这一层只干三件事：把命令行参数翻成 Python 值、按需构造 `WGameManager`、
-把用例的结果翻译成终端输出与退出码。业务判断都在 `commands/` 里，
-所以本文件的每个命令体都该在十行上下——变长了说明逻辑还没下沉。
-
-`WGameManager` 与 `load_app_config` 刻意在这里构造/读取：它们是测试注入
-依赖的接缝（`patch("ww_manager.cli.WGameManager")`），搬进 commands 会让
-既有测试的 patch 静静失效、变成假绿。
-"""
+"""ww 命令入口：typer 装配、参数转换、构造 WGameManager、结果转输出与退出码。"""
 
 import logging
 import os
@@ -34,10 +25,26 @@ from ww_manager.commands.checkout.policy import CACHE_MODES
 from ww_manager.config import APPID_TO_SERVER
 from ww_manager.core import WGameManager, WWError
 from ww_manager.game.launcher import detect_server, parse_launcher_config
+from ww_manager.ui.logging import setup_logging
 
 __version__ = metadata.version("ww-manager")
 
-UNTESTED_HELP = "已废弃：国际服已改用官方画质清单，此参数不再生效"
+_CONFIG_LOCK = threading.Lock()
+
+
+def _update_app_config(**changes: object) -> None:
+    """在一把锁内读-改-写用户配置；值为 None 表示删除该键。
+
+    后台版本检查与主线程都会写这个文件，读改写统一走这里。
+    """
+    with _CONFIG_LOCK:
+        config = load_app_config()
+        for key, value in changes.items():
+            if value is None:
+                config.pop(key, None)
+            else:
+                config[key] = value
+        save_app_config(config)
 
 
 def check_pypi_version_silent():
@@ -53,12 +60,9 @@ def check_pypi_version_silent():
 
         config = load_app_config()
         if latest_v > current_v:
-            config["latest_available_version"] = latest_version
-            save_app_config(config)
-        else:
-            if "latest_available_version" in config:
-                del config["latest_available_version"]
-                save_app_config(config)
+            _update_app_config(latest_available_version=latest_version)
+        elif "latest_available_version" in config:
+            _update_app_config(latest_available_version=None)
     except Exception:
         pass
 
@@ -101,22 +105,12 @@ def version_callback(value: bool):
         raise typer.Exit()
 
 
-def setup_logging(verbose: bool):
-    level = logging.DEBUG if verbose else logging.INFO
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s [%(levelname)s] %(message)s",
-        datefmt="%H:%M:%S",
-        handlers=[logging.StreamHandler()],
-    )
-
-
 def get_game_path(ctx: typer.Context) -> Path:
     p = ctx.obj.get("game_path")
     if not p:
         typer.secho("错误: 未设置游戏路径。请使用 --path 指定。", fg="red")
         raise typer.Exit(1)
-    if not p.exists() and ctx.invoked_subcommand != "download" and ctx.info_name != "download":
+    if not p.exists() and ctx.info_name != "download":
         typer.secho(f"错误: 路径不存在 {p}", fg="red")
         raise typer.Exit(1)
     return p
@@ -145,12 +139,6 @@ def _auto_install_completion() -> None:
             typer.echo(f"[ww] 已自动安装 {shell} 补全脚本, 重启终端生效")
     except Exception:
         pass
-
-
-def _configure_untested(allowed: bool) -> None:
-    """兼容旧脚本：--allow-untested 已废弃，国际服不再复用国服画质清单。"""
-    if allowed:
-        logger.warning("--allow-untested 已废弃：国际服使用官方画质清单，该参数不再有任何作用")
 
 
 @app.callback()
@@ -183,8 +171,7 @@ def main(
     final_path = path if path else (Path(default_path) if default_path else None)
 
     if path and str(path.resolve()) != default_path:
-        config["default_path"] = str(path.resolve())
-        save_app_config(config)
+        _update_app_config(default_path=str(path.resolve()))
         logger.info(f"默认路径已更新为: {path.resolve()}")
 
     ctx.ensure_object(dict)
@@ -235,10 +222,12 @@ def status(ctx: typer.Context):
         # data 已在手，别为了 appId 再读文件；detect_server 是给「只有路径」的调用方用的。
         server = APPID_TO_SERVER.get(str(data.get("appId", "")), "cn")
         manager = WGameManager(path, server)
+        state = manager._read_resource_state()
         status_commands.render_status(
             path,
             launcher_data=data,
-            active_tier=manager._read_resource_state()["active_tier"],
+            active_tier=state["active_tier"],
+            incomplete=state.get("incomplete", []),
             tool_version=__version__,
             latest=load_app_config().get("latest_available_version"),
         )
@@ -250,26 +239,26 @@ def status(ctx: typer.Context):
 @app.command()
 def sync(
     ctx: typer.Context,
-    force: Annotated[bool, typer.Option("--force", help="仅绕过下载空间检查，不跳过文件校验")] = False,
+    force: Annotated[bool, typer.Option("--force", help="仅绕过下载空间检查")] = False,
     check_new: Annotated[bool, typer.Option("--new", help="校验并修复新版本文件状态（用于增量更新应用后）")] = False,
-    allow_untested: Annotated[bool, typer.Option("--allow-untested", help=UNTESTED_HELP)] = False,
+    recheck: Annotated[bool, typer.Option("--recheck", help="忽略清单指纹，重新哈希校验全部文件")] = False,
 ):
     """校验并修复文件
 
     按当前默认档位校验公共资源与画质包，修复缺失或损坏的文件。
+    清单与文件大小自上次校验后未变化时跳过哈希复核，--recheck 强制全量。
     """
     path = get_game_path(ctx)
     server = detect_server(path)
     try:
         mgr = WGameManager(path, server)
-        _configure_untested(allow_untested)
         if check_new:
             success = mgr.verify_new_version(force_space=force)
             if not success:
                 typer.secho("校验发现问题，请根据提示处理", fg="yellow")
                 raise typer.Exit(1)
         else:
-            mgr.sync_files(force_check_md5=True, force_space=force)
+            mgr.sync_files(force_check_md5=recheck, force_space=force)
         mgr.remind_resource_tiers()
     except WWError as e:
         typer.secho(f"执行失败: {e}", fg="red")
@@ -281,7 +270,6 @@ def download(
     ctx: typer.Context,
     server: Annotated[Optional[ServerType], typer.Argument(help="目标服务器；省略进入服务器与档位菜单")] = None,
     tier: Annotated[str, typer.Argument(help="画质档位: hd / sd / uhd，默认 HD")] = "hd",
-    allow_untested: Annotated[bool, typer.Option("--allow-untested", help=UNTESTED_HELP)] = False,
     force: Annotated[bool, typer.Option("--force", help="仅绕过磁盘空间不足检查，不跳过文件校验")] = False,
 ):
     """下载客户端
@@ -303,7 +291,6 @@ def download(
         else:
             server_key = server.value
         mgr = WGameManager(path, server_key)
-        _configure_untested(allow_untested)
         mgr.download_full(tier=tier, force_space=force)
         mgr.remind_resource_tiers()
     except (WWError, OSError) as e:
@@ -321,7 +308,6 @@ def resource(
         Optional[str],
         typer.Option("--config-url", help="覆盖自动获取的官方画质配置地址（通常无需指定）"),
     ] = None,
-    allow_untested: Annotated[bool, typer.Option("--allow-untested", help=UNTESTED_HELP)] = False,
     force_md5: Annotated[bool, typer.Option("--force-md5", help="忽略 MD5 缓存，重新计算所有文件哈希")] = False,
     remove: Annotated[bool, typer.Option("--remove", help="确认后删除该档位目录、缓存和安装登记")] = False,
     force: Annotated[bool, typer.Option("--force", help="仅绕过磁盘空间不足检查，不跳过文件校验")] = False,
@@ -337,7 +323,6 @@ def resource(
     server = detect_server(path)
     try:
         mgr = WGameManager(path, server)
-        _configure_untested(allow_untested)
         if tier is None:
             if remove or force_md5 or config_url is not None:
                 raise WWError("使用操作选项时须指定档位，例如 ww resource hd --force-md5")
@@ -375,12 +360,11 @@ def checkout(
             help=f"国际服缓存策略：{' / '.join(CACHE_MODES)}；省略时沿用已保存选择",
         ),
     ] = None,
-    allow_untested: Annotated[bool, typer.Option("--allow-untested", help=UNTESTED_HELP)] = False,
 ):
     """切换服务器
 
     不带参数时选择目标服务器；也可直接指定，如 ww checkout bilibili。
-    官服与 B 服优先复用差异缓存；国际服首次切换用尾部差分，
+    官服与 B 服优先复用差异缓存；国际服首次切换用增量缓存，
     --cache-mode 决定之后使用完整缓存还是补丁缓存。
     """
     path = get_game_path(ctx)
@@ -396,7 +380,6 @@ def checkout(
         if cache_mode is not None and cache_mode not in CACHE_MODES:
             raise typer.BadParameter(f"仅支持 {'/'.join(CACHE_MODES)}")
         mgr = WGameManager(path, server_key)
-        _configure_untested(allow_untested)
         resolved_mode = resolve_checkout_cache_mode(
             mgr,
             server_key,
