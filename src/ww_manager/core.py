@@ -34,10 +34,10 @@ from ww_manager.base.paths import (
     SERVER_DIFF_CACHE_MANIFEST,
     STATE,
 )
-from ww_manager.commands import checkout as checkout_cmd
 from ww_manager.commands import incremental as incremental_cmd
 from ww_manager.commands import resource as resource_cmd
 from ww_manager.commands import sync as sync_cmd
+from ww_manager.commands.checkout import api as checkout_api
 from ww_manager.commands.checkout.policy import CACHE_MODES
 from ww_manager.config import (
     SERVER_CONFIGS,
@@ -407,49 +407,49 @@ class WGameManager:
         force_space: bool = False,
         cache_mode: str = "auto",
     ) -> None:
-        checkout_cmd.checkout(
+        checkout_api.checkout(
             self, target_server, force_sync=force_sync, force_space=force_space, cache_mode=cache_mode
         )
 
     def current_server(self) -> str:
-        return checkout_cmd._detect_current_server(self)
+        return checkout_api.detect_current_server(self)
 
     def _detect_current_server(self) -> str:
-        return checkout_cmd._detect_current_server(self)
+        return checkout_api.detect_current_server(self)
 
     def _fetch_server_context(self, server: str) -> Dict[str, Any]:
-        return checkout_cmd._fetch_server_context(self, server)
+        return checkout_api.fetch_server_context(self, server)
 
     @staticmethod
     def _compute_diff_sets(src_res: List[Dict], dst_res: List[Dict]):
-        return checkout_cmd.compute_diff_sets(src_res, dst_res)
+        return checkout_api.compute_diff_sets(src_res, dst_res)
 
     def _checkout_via_cache(self, src, dst, src_ctx, dst_ctx, *, force_space: bool = False) -> None:
-        checkout_cmd._checkout_via_cache(self, src, dst, src_ctx, dst_ctx, force_space=force_space)
+        checkout_api.checkout_via_cache(self, src, dst, src_ctx, dst_ctx, force_space=force_space)
 
     def _load_cache_manifest(self) -> Dict[str, Any]:
-        return checkout_cmd._load_cache_manifest(self)
+        return checkout_api.load_cache_manifest(self)
 
     def _save_cache_manifest(self, manifest: Dict[str, Any]) -> None:
-        checkout_cmd._save_cache_manifest(self, manifest)
+        checkout_api.save_cache_manifest(self, manifest)
 
     def _reset_diff_cache(self) -> None:
-        checkout_cmd._reset_diff_cache(self)
+        checkout_api.reset_diff_cache(self)
 
     def _server_cache_path(self, server: str, dest: str) -> Path:
-        return checkout_cmd._server_cache_path(self, server, dest)
+        return checkout_api.server_cache_path(self, server, dest)
 
     def _safe_md5(self, path: Path) -> Optional[str]:
-        return checkout_cmd._safe_md5(self, path)
+        return checkout_api.safe_md5(self, path)
 
     def _backup_src_to_cache(self, src: str, dest: str) -> None:
-        checkout_cmd._backup_src_to_cache(self, src, dest)
+        checkout_api.backup_src_to_cache(self, src, dest)
 
     def _isolate_src_only(self, src: str, dest: str) -> None:
-        checkout_cmd._isolate_src_only(self, src, dest)
+        checkout_api.isolate_src_only(self, src, dest)
 
     def _download_diff_dst(self, dst: str, to_download, dst_ctx, *, force_space: bool = False) -> int:
-        return checkout_cmd._download_diff_dst(self, dst, to_download, dst_ctx, force_space=force_space)
+        return checkout_api.download_diff_dst(self, dst, to_download, dst_ctx, force_space=force_space)
 
     def _update_local_config(self, tier: Optional[str] = None):
         # 优先使用 launcher_info 中的版本，如果获取不到则保持原状或报错
