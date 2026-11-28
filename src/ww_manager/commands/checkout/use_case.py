@@ -107,6 +107,11 @@ def _delta_services(deps: CheckoutDeps) -> DeltaServices:
     )
 
 
+def _save_md5_cache(deps: CheckoutDeps) -> None:
+    """把本次切换算出的哈希写回磁盘；否则下次热切换仍会把大文件重算一遍。"""
+    deps.md5_cache.save()
+
+
 def checkout(
     deps: CheckoutDeps,
     target_server: str,
@@ -153,6 +158,7 @@ def checkout(
             logger.info("检测到强制同步，执行全量校验同步...")
             deps.sync_files(force_check_md5=True, force_space=force_space)
         deps._update_local_config()
+        _save_md5_cache(deps)
         return
 
     if not force_sync and (src == "global" or dst == "global"):
@@ -161,6 +167,7 @@ def checkout(
             if checkout_delta(
                 _delta_services(deps), src, dst, src_ctx, dst_ctx, force_space=force_space, cache_mode=cache_mode
             ):
+                _save_md5_cache(deps)
                 return
         except (WWError, OSError) as e:
             logger.warning(f"尾部差分切换未完成，退回原有流程: {e}")
@@ -172,6 +179,7 @@ def checkout(
         logger.info(f"{src} -> {dst}: {label}，执行全量校验同步...")
         deps.sync_files(force_check_md5=True, force_space=force_space)
         deps._update_local_config()
+    _save_md5_cache(deps)
 
 
 def resolve_checkout_cache_mode(
@@ -278,7 +286,7 @@ def _checkout_via_cache(deps: CheckoutDeps, src: str, dst: str, src_ctx, dst_ctx
             dest_path = deps.game_folder / _resource_rel_path(d)
             dest_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(dst_cache, dest_path)
-            deps.md5_cache.clear(dest_path)
+            deps.md5_cache.set(dest_path, item["md5"])
             restored += 1
         else:
             to_download.append((d, item["size"], item["md5"]))
