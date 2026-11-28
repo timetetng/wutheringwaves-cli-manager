@@ -116,7 +116,7 @@ common 里有 7 个大 pak 与国服大小不同（`pakchunk0/1/4/20/21/22/70`�
 - 写入用同目录临时文件 + `os.replace`，写完校验目标 md5，失败不破坏原文件。
 - `ranges` 同时保存源字节和目标字节，所以同一个补丁可正向、反向使用；不用为反向再生成一份。
 - 补丁目录：`.ww_manager/diff_cache/delta/<src>-<dst>/<文件相对路径>.patch`。
-- 完整文件缓存：`.ww_manager/diff_cache/<dst>/<文件相对路径>`，用于无法差分的大文件反向秒切。
+- 完整文件缓存：`.ww_manager/diff_cache/<dst>/<文件相对路径>`，用于无法差分的大文件反向零下载恢复。
 - 本地文件先 reflink/复制到临时文件再原地改，失败时原文件不动。
 
 真实测试（不是 mock）：
@@ -244,13 +244,19 @@ bili→global **0.267 GiB**，global→bili **0.310 GiB**；加上同大小文�
 | 操作 | 网络 | 耗时（本机 btrfs） |
 |---|---:|---:|
 | bili → global 首次（差分 + 建缓存） | 30.72 GiB / 2812 请求 | 624.7 秒 |
-| global → bili 缓存命中 | **0** | **2.31 秒** |
-| bili → global 缓存命中 | **0** | **0.39 秒** |
+| 仅 reflink 恢复的微基准 | **0** | **0.39 / 2.31 秒** |
+| 实际 `ww checkout`，缓存命中 | **0** | **184–186 秒** |
 
-完整缓存的逻辑体积取决于两服的差异文件；本机这次约每方向 **82 GiB**。btrfs 上
-reflink 与游戏本体共享数据块：本次 `diff_cache` 表观 164 GiB，独占约 **1.20 GiB**，
-其余是共享 extent。ext4 等不支持 reflink 的文件系统会退回普通复制，实际占用接近
-完整文件大小，这时应使用 `--cache-mode patch`。
+微基准只测 reflink 恢复，不含线上 index、md5、删除源服文件和 manifest 写入，
+不能当作端到端切换时间。2026-11-28 用真实 CLI 双向切换，缓存命中仍需约 3 分钟；
+时间主要花在这些本地步骤，而不是下载。
+
+完整缓存的逻辑体积取决于两服的差异文件。测试环境预置完整 global 树时，
+`diff_cache` 表观 121.64 GiB，btrfs 独占空间为 0：这表示所有缓存块都与已有
+游戏/global 文件共享，**不表示缓存没有成本**。相对单份 B 服本体，global 缓存中
+有 81.78 GiB 是新增/改动的目标服数据，这才是 full 模式真正需要占用的增量；
+B 服侧的缓存只是与本体共享，btrfs 上不额外占块，ext4 上则接近 39.55 GiB。
+不支持 reflink 时应改用 `--cache-mode patch`。
 
 `--cache-mode auto` 是默认值：探测到 reflink 可用时用完整缓存，否则用补丁缓存。
 三种模式都先走同一套在线尾部差分，不会为了建缓存额外下载整包。
@@ -263,8 +269,9 @@ reflink 与游戏本体共享数据块：本次 `diff_cache` 表观 164 GiB，�
 菜单让用户选 `full` / `patch` / `auto`，选择写入
 `<game>/.ww_manager/checkout_cache_mode.json`；之后直接 `ww checkout` 沿用，
 显式传 `--cache-mode` 才会修改默认。非交互环境第一次切换回退 `auto`，不写文件。
-切换完成后 CLI 会打印缓存文件数、逻辑空间和实际占用；btrfs 下实际占用取
-`btrfs filesystem du` 的独占大小，其他文件系统用分配块统计。
+切换完成后 CLI 会打印缓存文件数、逻辑空间和独占空间；btrfs 下独占空间取
+`btrfs filesystem du` 的独占大小，不包含与已有文件共享的 extent，因此它不等于
+“相对单份游戏新增的数据量”。其他文件系统用分配块统计。
 
 `cn -> global -> bilibili` 这类链式切换也走同一路径：第一次 `cn -> global`
 选择模式并建立 cn/global 缓存；`global -> bilibili` 仍会自动建立 bilibili 的

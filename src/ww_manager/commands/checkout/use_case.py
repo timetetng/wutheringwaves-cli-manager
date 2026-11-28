@@ -348,7 +348,7 @@ def _safe_md5(deps: CheckoutDeps, path: Path) -> Optional[str]:
 
 
 def _backup_src_to_cache(deps: CheckoutDeps, src: str, dest: str) -> None:
-    """把当前磁盘上的源服版本备份进缓存，供切回源服时秒级恢复。"""
+    """把当前磁盘上的源服版本备份进缓存，供切回源服时快速恢复。"""
     game_path = deps.game_folder / _resource_rel_path(dest)
     if not game_path.is_file():
         return

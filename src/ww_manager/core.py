@@ -267,19 +267,23 @@ class WGameManager:
         return resource_cmd.resource_pack_version(self, pack)
 
     def checkout_cache_usage(self) -> Tuple[int, int, int]:
-        """当前 diff_cache 的文件数、逻辑大小和实际占用。"""
+        """当前 diff_cache 的文件数、逻辑大小和 btrfs 独占空间。"""
         return directory_usage(self.diff_cache_dir)
 
     def report_checkout_cache_usage(self) -> None:
-        """切换完成后打印缓存逻辑大小与实际占用。
+        """切换完成后打印缓存逻辑大小与独占空间。
 
-        reflink 会让逻辑大小明显大于实际新增占用，两个值必须分开显示；
-        不把一次性的磁盘可用空间变化写成“每次切换”的成本。
+        btrfs 的独占空间只统计没有被任何其他文件共享的 extent；它与“相对单国服
+        本体新增的数据量”不是一回事。逻辑大小和独占空间必须分开显示，避免把
+        共享 extent 误读成零成本。
         """
-        files, logical, actual = self.checkout_cache_usage()
+        files, logical, exclusive = self.checkout_cache_usage()
         if not files:
             return
-        logger.info(f"缓存: {files} 个文件，逻辑空间 {format_bytes(logical)}，实际占用 {format_bytes(actual)}")
+        logger.info(
+            f"缓存: {files} 个文件，逻辑空间 {format_bytes(logical)}，"
+            f"独占空间 {format_bytes(exclusive)}（不含与已有文件共享的 extent）"
+        )
 
     def available_disk_space(self) -> Optional[int]:
         """读取目标目录所在文件系统；未建目录时检查最近的现有父目录。"""
