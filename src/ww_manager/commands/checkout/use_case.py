@@ -20,7 +20,7 @@ from ww_manager.base.errors import ConfigError, NetworkError, WWError, as_contex
 from ww_manager.base.paths import SERVER_DIFF_CACHE_VERSION
 from ww_manager.base.paths import resource_rel_path as _resource_rel_path
 from ww_manager.commands.checkout.cache import server_cache_path
-from ww_manager.commands.checkout.delta import checkout_delta
+from ww_manager.commands.checkout.delta import DeltaContext, DeltaServices, checkout_delta
 from ww_manager.commands.checkout.policy import resolve_cache_mode
 from ww_manager.config import DIFF_CACHE_SERVERS, SERVER_CONFIGS, parse_major_minor
 from ww_manager.game.launcher import detect_server
@@ -69,6 +69,42 @@ class CheckoutDeps(Protocol):
     def sync_files(
         self, force_check_md5: bool = False, tier: Optional[str] = None, force_space: bool = False
     ) -> None: ...
+
+
+class _DeltaTransferAdapter:
+    def __init__(self, deps: CheckoutDeps):
+        self._deps = deps
+
+    def download_diff(self, dst: str, to_download: Any, dst_ctx: Dict[str, Any], *, force_space: bool) -> int:
+        return self._deps._download_diff_dst(dst, to_download, dst_ctx, force_space=force_space)
+
+    def check_download_space(self, tasks: List[dict], force_space: bool = False) -> None:
+        self._deps._check_download_space(tasks, force_space)
+
+
+class _DeltaSourceAdapter:
+    def __init__(self, deps: CheckoutDeps):
+        self._deps = deps
+
+    def isolate_source_only(self, src: str, dest: str) -> None:
+        self._deps._isolate_src_only(src, dest)
+
+
+class _DeltaConfigAdapter:
+    def __init__(self, deps: CheckoutDeps):
+        self._deps = deps
+
+    def update_local_config(self) -> None:
+        self._deps._update_local_config()
+
+
+def _delta_services(deps: CheckoutDeps) -> DeltaServices:
+    return DeltaServices(
+        context=DeltaContext(deps.game_folder, deps.diff_cache_dir, deps.md5_cache),
+        transfer=_DeltaTransferAdapter(deps),
+        source=_DeltaSourceAdapter(deps),
+        config=_DeltaConfigAdapter(deps),
+    )
 
 
 def checkout(
@@ -122,7 +158,9 @@ def checkout(
     if not force_sync and (src == "global" or dst == "global"):
         logger.info(f"{src} -> {dst}: 尝试尾部差分切换...")
         try:
-            if checkout_delta(deps, src, dst, src_ctx, dst_ctx, force_space=force_space, cache_mode=cache_mode):
+            if checkout_delta(
+                _delta_services(deps), src, dst, src_ctx, dst_ctx, force_space=force_space, cache_mode=cache_mode
+            ):
                 return
         except (WWError, OSError) as e:
             logger.warning(f"尾部差分切换未完成，退回原有流程: {e}")

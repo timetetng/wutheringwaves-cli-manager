@@ -9,7 +9,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
-from ww_manager.commands.checkout.delta import _apply_patch, _encode_ranges, checkout_delta
+from ww_manager.commands.checkout.delta import (
+    DeltaContext,
+    DeltaServices,
+    _apply_patch,
+    _encode_ranges,
+    checkout_delta,
+)
 
 
 def md5(data: bytes) -> str:
@@ -69,13 +75,10 @@ class FakeDeps:
             },
         )()
 
-    def _safe_md5(self, path: Path):
-        return md5(path.read_bytes()) if path.is_file() else None
-
-    def _check_download_space(self, tasks, force_space=False):
+    def check_download_space(self, tasks, force_space=False):
         return None
 
-    def _download_diff_dst(self, dst, to_download, dst_ctx, *, force_space):
+    def download_diff(self, dst, to_download, dst_ctx, *, force_space):
         self.downloads += len(to_download)
         for dest, _size, _md5 in to_download:
             target = self.game_folder / dest
@@ -83,11 +86,20 @@ class FakeDeps:
             target.write_bytes(self.payloads["/files/" + dest])
         return len(to_download)
 
-    def _isolate_src_only(self, src, dest):
+    def isolate_source_only(self, src, dest):
         (self.game_folder / dest).unlink(missing_ok=True)
 
-    def _update_local_config(self):
+    def update_local_config(self):
         return None
+
+    @property
+    def services(self):
+        return DeltaServices(
+            context=DeltaContext(self.game_folder, self.diff_cache_dir, self.md5_cache),
+            transfer=self,
+            source=self,
+            config=self,
+        )
 
 
 class DeltaSwitchTests(unittest.TestCase):
@@ -128,24 +140,24 @@ class DeltaSwitchTests(unittest.TestCase):
         dest = "Client/Content/HD/data.pak"
         a = self.asset(dest, b"A" * 4096 + b"B" * 2048, b"A" * 4096 + b"C" * 2048)
         src_ctx, dst_ctx = self.ctx([a["src"]]), self.ctx([a["dst"]])
-        self.assertTrue(checkout_delta(self.deps, "bilibili", "global", src_ctx, dst_ctx))
+        self.assertTrue(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx))
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"A" * 4096 + b"C" * 2048)
         # 反向切换应命中同一份可逆补丁，不再请求服务器。
-        self.assertTrue(checkout_delta(self.deps, "global", "bilibili", dst_ctx, src_ctx))
+        self.assertTrue(checkout_delta(self.deps.services, "global", "bilibili", dst_ctx, src_ctx))
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"A" * 4096 + b"B" * 2048)
 
     def test_full_cache_seeds_both_sides_and_restores_without_server(self):
         dest = "Client/Content/HD/data.pak"
         item = self.asset(dest, b"A" * 4096 + b"B" * 2048, b"A" * 4096 + b"C" * 2048)
         src_ctx, dst_ctx = self.ctx([item["src"]]), self.ctx([item["dst"]])
-        self.assertTrue(checkout_delta(self.deps, "bilibili", "global", src_ctx, dst_ctx, cache_mode="full"))
+        self.assertTrue(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx, cache_mode="full"))
         self.assertTrue((self.deps.diff_cache_dir / "bilibili" / dest).is_file())
         self.assertTrue((self.deps.diff_cache_dir / "global" / dest).is_file())
 
         # 反向切换不应再碰服务器，也不应触发整文件下载。
         self.server.payloads.clear()
         self.deps.downloads = 0
-        self.assertTrue(checkout_delta(self.deps, "global", "bilibili", dst_ctx, src_ctx, cache_mode="full"))
+        self.assertTrue(checkout_delta(self.deps.services, "global", "bilibili", dst_ctx, src_ctx, cache_mode="full"))
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"A" * 4096 + b"B" * 2048)
         self.assertEqual(self.deps.downloads, 0)
 
@@ -176,14 +188,14 @@ class DeltaSwitchTests(unittest.TestCase):
         # 让 manifest 的父路径变成文件，写入必然失败；切换本身仍应成功。
         (self.deps.diff_cache_dir / "delta").mkdir(parents=True)
         (self.deps.diff_cache_dir / "delta" / "manifest.json").mkdir()
-        self.assertTrue(checkout_delta(self.deps, "bilibili", "global", src_ctx, dst_ctx))
+        self.assertTrue(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx))
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"A" * 4096 + b"C" * 2048)
 
     def test_patch_mode_does_not_seed_full_source_cache(self):
         dest = "Client/Content/HD/data.pak"
         item = self.asset(dest, b"A" * 4096 + b"B" * 2048, b"A" * 4096 + b"C" * 2048)
         src_ctx, dst_ctx = self.ctx([item["src"]]), self.ctx([item["dst"]])
-        self.assertTrue(checkout_delta(self.deps, "bilibili", "global", src_ctx, dst_ctx, cache_mode="patch"))
+        self.assertTrue(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx, cache_mode="patch"))
         self.assertFalse((self.deps.diff_cache_dir / "bilibili" / dest).exists())
         self.assertFalse((self.deps.diff_cache_dir / "global" / dest).exists())
         self.assertTrue((self.deps.diff_cache_dir / "delta" / "bilibili-global" / (dest + ".patch")).exists())
@@ -192,7 +204,7 @@ class DeltaSwitchTests(unittest.TestCase):
         dest = "Client/Content/HD/large.bin"
         a = self.asset(dest, b"A" * (1 << 20), b"B" * (1 << 20))
         src_ctx, dst_ctx = self.ctx([a["src"]]), self.ctx([a["dst"]])
-        self.assertTrue(checkout_delta(self.deps, "bilibili", "global", src_ctx, dst_ctx, cache_mode="patch"))
+        self.assertTrue(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx, cache_mode="patch"))
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"B" * (1 << 20))
         patch = self.deps.diff_cache_dir / "delta" / "bilibili-global" / (dest + ".patch")
         self.assertFalse(patch.exists())
@@ -200,7 +212,9 @@ class DeltaSwitchTests(unittest.TestCase):
     def test_size_change_falls_back_to_full_download(self):
         dest = "Client/Binaries/Win64/dll.bin"
         a = self.asset(dest, b"old" * 10, b"new" * 20)
-        self.assertTrue(checkout_delta(self.deps, "bilibili", "global", self.ctx([a["src"]]), self.ctx([a["dst"]])))
+        self.assertTrue(
+            checkout_delta(self.deps.services, "bilibili", "global", self.ctx([a["src"]]), self.ctx([a["dst"]]))
+        )
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"new" * 20)
         patch = self.deps.diff_cache_dir / "delta" / "bilibili-global" / (dest + ".patch")
         self.assertFalse(patch.exists())
@@ -219,7 +233,7 @@ class DeltaSwitchTests(unittest.TestCase):
         target = b"A" * index_offset + dst_index + footer(dst_index)
         item = self.asset(dest, source, target)
         src_ctx, dst_ctx = self.ctx([item["src"]]), self.ctx([item["dst"]])
-        self.assertTrue(checkout_delta(self.deps, "bilibili", "global", src_ctx, dst_ctx))
+        self.assertTrue(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx))
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), target)
         patch = self.deps.diff_cache_dir / "delta" / "bilibili-global" / (dest + ".patch")
         self.assertLess(patch.stat().st_size, 4096)
@@ -230,7 +244,7 @@ class DeltaSwitchTests(unittest.TestCase):
         old.write_bytes(b"old")
         src_ctx = self.ctx([keep["src"], {"dest": "Client/old.bin", "size": 3, "md5": md5(b"old")}])
         dst_ctx = self.ctx([keep["dst"]])
-        self.assertTrue(checkout_delta(self.deps, "bilibili", "global", src_ctx, dst_ctx))
+        self.assertTrue(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx))
         self.assertFalse(old.exists())
         self.assertEqual((self.deps.game_folder / "Client/keep.bin").read_bytes(), b"same")
 

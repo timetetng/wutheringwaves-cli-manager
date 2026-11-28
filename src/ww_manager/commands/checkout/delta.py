@@ -21,6 +21,7 @@ import os
 import struct
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol, Tuple
 from urllib.parse import quote, urljoin
@@ -47,16 +48,38 @@ MAX_PATCH_BYTES = 64 * 1024 * 1024
 PATCH_RATIO_MIN_SIZE = 1024 * 1024
 
 
-class DeltaDeps(Protocol):
+@dataclass(frozen=True)
+class DeltaContext:
     game_folder: Path
-    md5_cache: Any
     diff_cache_dir: Path
+    md5_cache: Any
 
-    def _safe_md5(self, path: Path) -> Optional[str]: ...
-    def _download_diff_dst(self, dst: str, to_download: Any, dst_ctx: Dict[str, Any], *, force_space: bool) -> int: ...
-    def _check_download_space(self, tasks: List[dict], force_space: bool = False) -> None: ...
-    def _isolate_src_only(self, src: str, dest: str) -> None: ...
-    def _update_local_config(self) -> None: ...
+
+class DeltaTransfer(Protocol):
+    def download_diff(self, dst: str, to_download: Any, dst_ctx: Dict[str, Any], *, force_space: bool) -> int: ...
+    def check_download_space(self, tasks: List[dict], force_space: bool = False) -> None: ...
+
+
+class DeltaSource(Protocol):
+    def isolate_source_only(self, src: str, dest: str) -> None: ...
+
+
+class DeltaConfig(Protocol):
+    def update_local_config(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class DeltaServices:
+    context: DeltaContext
+    transfer: DeltaTransfer
+    source: DeltaSource
+    config: DeltaConfig
+
+
+def _safe_md5(context: DeltaContext, path: Path) -> Optional[str]:
+    if not path.exists() or not path.is_file():
+        return None
+    return context.md5_cache.get(path)
 
 
 def _resource_path(game_folder: Path, dest: str) -> Path:
@@ -152,26 +175,26 @@ def _decode_ranges(items: Any) -> List[Tuple[int, bytes, bytes]]:
     return out
 
 
-def _patch_dir(deps: DeltaDeps, src: str, dst: str) -> Path:
-    return deps.diff_cache_dir / "delta" / f"{src}-{dst}"
+def _patch_dir(services: DeltaServices, src: str, dst: str) -> Path:
+    return services.context.diff_cache_dir / "delta" / f"{src}-{dst}"
 
 
-def _patch_path(deps: DeltaDeps, src: str, dst: str, dest: str) -> Path:
+def _patch_path(services: DeltaServices, src: str, dst: str, dest: str) -> Path:
     rel = resource_rel_path(dest)
-    return _patch_dir(deps, src, dst) / rel.parent / (rel.name + ".patch")
+    return _patch_dir(services, src, dst) / rel.parent / (rel.name + ".patch")
 
 
-def _save_patch(deps: DeltaDeps, src: str, dst: str, dest: str, data: dict) -> None:
-    path = _patch_path(deps, src, dst, dest)
+def _save_patch(services: DeltaServices, src: str, dst: str, dest: str, data: dict) -> None:
+    path = _patch_path(services, src, dst, dest)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
 
 
-def _load_patch(deps: DeltaDeps, src: str, dst: str, dest: str) -> Optional[dict]:
+def _load_patch(services: DeltaServices, src: str, dst: str, dest: str) -> Optional[dict]:
     for a, b in ((src, dst), (dst, src)):
-        path = _patch_path(deps, a, b, dest)
+        path = _patch_path(services, a, b, dest)
         if not path.is_file():
             continue
         try:
@@ -276,7 +299,7 @@ def _probe_plain_tail(
         start = new_start
 
 
-def _discover(deps: DeltaDeps, local: Path, dest: str, item: dict, url: str) -> Optional[dict]:
+def _discover(services: DeltaServices, local: Path, dest: str, item: dict, url: str) -> Optional[dict]:
     size = int(item["size"])
     if local.stat().st_size != size:
         return None
@@ -305,11 +328,11 @@ def _discover(deps: DeltaDeps, local: Path, dest: str, item: dict, url: str) -> 
     return payload
 
 
-def _full_cache_path(deps: DeltaDeps, server: str, dest: str) -> Path:
-    return server_cache_path(deps.diff_cache_dir, server, dest)
+def _full_cache_path(services: DeltaServices, server: str, dest: str) -> Path:
+    return server_cache_path(services.context.diff_cache_dir, server, dest)
 
 
-def _restore_cached_file(deps: DeltaDeps, cached: Path, local: Path, expected_md5: str) -> bool:
+def _restore_cached_file(services: DeltaServices, cached: Path, local: Path, expected_md5: str) -> bool:
     """把完整缓存原子恢复到游戏目录；失败返回 False，让调用方走下载。
 
     这里不重新哈希整个恢复文件：缓存命中前刚用 ``_safe_md5`` 按 mtime/ctime/size
@@ -320,7 +343,7 @@ def _restore_cached_file(deps: DeltaDeps, cached: Path, local: Path, expected_md
     try:
         reflink_or_copy(cached, tmp)
         os.replace(tmp, local)
-        deps.md5_cache.set(local, expected_md5)
+        services.context.md5_cache.set(local, expected_md5)
         return True
     except OSError as e:
         logger.warning(f"完整缓存恢复失败，改整文件下载 {local}: {e}")
@@ -329,20 +352,20 @@ def _restore_cached_file(deps: DeltaDeps, cached: Path, local: Path, expected_md
         return False
 
 
-def _restore_full_if_cached(deps: DeltaDeps, server: str, dest: str, expected_md5: str, local: Path) -> bool:
-    cached = _full_cache_path(deps, server, dest)
-    if not cached.is_file() or deps._safe_md5(cached) != expected_md5:
+def _restore_full_if_cached(services: DeltaServices, server: str, dest: str, expected_md5: str, local: Path) -> bool:
+    cached = _full_cache_path(services, server, dest)
+    if not cached.is_file() or _safe_md5(services.context, cached) != expected_md5:
         return False
-    return _restore_cached_file(deps, cached, local, expected_md5)
+    return _restore_cached_file(services, cached, local, expected_md5)
 
 
-def _store_full_cache(deps: DeltaDeps, server: str, dest: str, expected_md5: str, path: Path) -> None:
+def _store_full_cache(services: DeltaServices, server: str, dest: str, expected_md5: str, path: Path) -> None:
     """把一份完整文件放进某服的本地缓存；reflink 可用时几乎不占额外空间。
 
     失败只记警告：缓存是加速手段，不能因为缓存写不进去就让已经校验通过的切换失败。
     """
-    cache = _full_cache_path(deps, server, dest)
-    if cache.is_file() and deps._safe_md5(cache) == expected_md5:
+    cache = _full_cache_path(services, server, dest)
+    if cache.is_file() and _safe_md5(services.context, cache) == expected_md5:
         return
     if not path.is_file():
         return
@@ -351,7 +374,7 @@ def _store_full_cache(deps: DeltaDeps, server: str, dest: str, expected_md5: str
     try:
         reflink_or_copy(path, tmp)
         os.replace(tmp, cache)
-        deps.md5_cache.set(cache, expected_md5)
+        services.context.md5_cache.set(cache, expected_md5)
     except OSError as e:
         logger.warning(f"完整缓存写入失败，保留补丁模式 {dest}: {e}")
         with suppress(OSError):
@@ -359,7 +382,7 @@ def _store_full_cache(deps: DeltaDeps, server: str, dest: str, expected_md5: str
 
 
 def checkout_delta(
-    deps: DeltaDeps,
+    services: DeltaServices,
     src: str,
     dst: str,
     src_ctx: Dict[str, Any],
@@ -378,7 +401,7 @@ def checkout_delta(
     """
     if cache_mode not in CACHE_MODES:
         raise ConfigError(f"无效的缓存策略: {cache_mode}")
-    use_full = cache_mode == "full" or (cache_mode == "auto" and supports_reflink(deps.game_folder))
+    use_full = cache_mode == "full" or (cache_mode == "auto" and supports_reflink(services.context.game_folder))
     _same, diff_or_new, only_src = compute_diff_sets(src_ctx["resource"], dst_ctx["resource"])
     src_map = {item["dest"]: item for item in src_ctx["resource"]}
     dst_map = {item["dest"]: item for item in dst_ctx["resource"]}
@@ -387,25 +410,25 @@ def checkout_delta(
 
     for dest in diff_or_new:
         item = dst_map[dest]
-        local = _resource_path(deps.game_folder, dest)
+        local = _resource_path(services.context.game_folder, dest)
         source = src_map.get(dest)
-        local_md5 = deps._safe_md5(local) if local.is_file() else None
+        local_md5 = _safe_md5(services.context, local) if local.is_file() else None
 
         # 已经是目标版本：只补缓存，不必再探测或下载。
         if local_md5 == item["md5"]:
             if use_full:
-                _store_full_cache(deps, dst, dest, item["md5"], local)
+                _store_full_cache(services, dst, dest, item["md5"], local)
             continue
 
         # 源服版本先留一份完整缓存，反向切换就不用再请求网络。
         if use_full and source and local_md5 == source["md5"]:
-            _store_full_cache(deps, src, dest, source["md5"], local)
+            _store_full_cache(services, src, dest, source["md5"], local)
 
         # 完整缓存命中：直接 reflink，网络为 0。
-        if use_full and _restore_full_if_cached(deps, dst, dest, item["md5"], local):
+        if use_full and _restore_full_if_cached(services, dst, dest, item["md5"], local):
             continue
 
-        cached = _load_patch(deps, src, dst, dest)
+        cached = _load_patch(services, src, dst, dest)
         if cached and cached.get("size") == item["size"]:
             target_md5 = cached["dst_md5"] if cached.get("_forward", True) else cached["src_md5"]
             if target_md5 == item["md5"]:
@@ -413,13 +436,13 @@ def checkout_delta(
                 continue
 
         if not local.is_file() or not source or local_md5 != source["md5"]:
-            if _restore_full_if_cached(deps, dst, dest, item["md5"], local):
+            if _restore_full_if_cached(services, dst, dest, item["md5"], local):
                 continue
             download.append((dest, int(item["size"]), item["md5"]))
             continue
         url = quote(urljoin(dst_ctx["cdn"], f"{dst_ctx['res_base']}/{dest}"), safe=":/")
         try:
-            patch = _discover(deps, local, dest, item, url)
+            patch = _discover(services, local, dest, item, url)
         except (NetworkError, ConfigError) as e:
             logger.warning(f"尾部差分探测失败，改整文件下载 {dest}: {e}")
             patch = None
@@ -428,7 +451,7 @@ def checkout_delta(
             continue
         patch.update({"size": int(item["size"]), "src_md5": source["md5"], "dst_md5": item["md5"]})
         try:
-            _save_patch(deps, src, dst, dest, patch)
+            _save_patch(services, src, dst, dest, patch)
         except OSError as e:
             logger.warning(f"补丁缓存写入失败，直接应用 {dest}: {e}")
         patch["_current_md5"] = local_md5
@@ -438,16 +461,16 @@ def checkout_delta(
     # 文件间互不依赖，按小批线程并行。
     def apply_one(entry: Tuple[str, dict]) -> Tuple[str, bool]:
         dest, patch = entry
-        local = _resource_path(deps.game_folder, dest)
+        local = _resource_path(services.context.game_folder, dest)
         current_md5 = patch.pop("_current_md5", None)
         forward = patch.get("_forward", True)
         try:
             ok = _apply_patch(local, patch, forward, current_md5=current_md5)
             target_md5 = patch["dst_md5"] if forward else patch["src_md5"]
             if ok:
-                deps.md5_cache.set(local, target_md5)
+                services.context.md5_cache.set(local, target_md5)
                 if use_full:
-                    _store_full_cache(deps, dst, dest, target_md5, local)
+                    _store_full_cache(services, dst, dest, target_md5, local)
             return dest, ok
         except (OSError, KeyError, TypeError, ValueError) as e:
             logger.warning(f"补丁应用异常，改整文件下载 {dest}: {e}")
@@ -457,8 +480,8 @@ def checkout_delta(
         # 每个补丁先写一份同尺寸临时文件；最多同时写 8 个，峰值按最大的 8 个估算。
         workers = min(8, len(patches))
         peak = sum(sorted((int(p["size"]) for p in patches.values()), reverse=True)[:workers])
-        deps._check_download_space(
-            [{"path": _resource_path(deps.game_folder, next(iter(patches))), "size": peak}],
+        services.transfer.check_download_space(
+            [{"path": _resource_path(services.context.game_folder, next(iter(patches))), "size": peak}],
             force_space,
         )
         with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -471,27 +494,27 @@ def checkout_delta(
             item = dst_map[dest]
             download.append((dest, int(item["size"]), item["md5"]))
 
-    pending = [{"path": _resource_path(deps.game_folder, d), "size": s} for d, s, _m in download]
-    deps._check_download_space(pending, force_space)
+    pending = [{"path": _resource_path(services.context.game_folder, d), "size": s} for d, s, _m in download]
+    services.transfer.check_download_space(pending, force_space)
     if download:
-        deps._download_diff_dst(dst, download, dst_ctx, force_space=force_space)
+        services.transfer.download_diff(dst, download, dst_ctx, force_space=force_space)
     if use_full:
         for dest, _size, md5 in download:
-            cache = _full_cache_path(deps, dst, dest)
+            cache = _full_cache_path(services, dst, dest)
             if cache.is_file():
                 # _download_diff_dst 刚复制并校验过，直接登记，避免再哈希 80 GiB。
-                deps.md5_cache.set(cache, md5)
+                services.context.md5_cache.set(cache, md5)
             else:
-                _store_full_cache(deps, dst, dest, md5, _resource_path(deps.game_folder, dest))
+                _store_full_cache(services, dst, dest, md5, _resource_path(services.context.game_folder, dest))
     for dest in only_src:
-        deps._isolate_src_only(src, dest)
+        services.source.isolate_source_only(src, dest)
 
     logger.info(f"差分切换完成: 区间补丁 {len(patches)} 个，整文件下载 {len(download)} 个，隔离 {len(only_src)} 个")
     # 先落 launcher 配置，再写纯书签型的 manifest；磁盘满时不能让 manifest
     # 把已经完成的切换变成 traceback，更不能让配置与游戏目录状态相反。
-    deps._update_local_config()
+    services.config.update_local_config()
 
-    manifest_path = deps.diff_cache_dir / "delta" / "manifest.json"
+    manifest_path = services.context.diff_cache_dir / "delta" / "manifest.json"
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
