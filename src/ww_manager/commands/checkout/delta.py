@@ -1,14 +1,11 @@
 """跨服切换的尾部差分：只传输与目标服不同的字节区间。
 
-大 pak 的数据区在两个渠道之间通常完全相同，差异集中在加密索引、哈希表和
-文件尾部的签名区。这里不复制整份文件，而是：
+1. 按 Range 从目标服取候选尾部（先取索引 + footer，失败后倍增窗口）；
+2. 本地前缀 + 目标尾部算出 md5，命中目标清单才认为可移植；
+3. 差异区间存成可逆补丁；应用时 reflink 复制本地文件、写入区间、整文件 md5 校验后
+   原子替换。
 
-1. 从目标服按 Range 只取「候选尾部」（先取索引+footer，失败再倍增）；
-2. 用本地文件前缀 + 目标尾部计算 md5，命中目标清单才认为可移植；
-3. 把真正不同的字节区间存成可逆补丁；应用时用 reflink 复制本地文件、
-   写入区间、整文件 md5 校验后原子替换。
-
-任何一步不满足就退回整文件下载，绝不写未校验的游戏文件。
+任一步不满足则退回整文件下载。
 """
 
 from __future__ import annotations
@@ -299,8 +296,7 @@ def _probe_pak_tail(
     parsed = _parse_pak_footer(footer)
     index_size = parsed[1] if parsed else 0
     cap = min(size, MAX_PAK_PROBE)
-    # index_size 来自清单，首个窗口也要被 cap 约束：否则一个异常值会让这次 Range
-    # 请求把几百 MB 读进内存，而下面的 cap 检查发生在 md5 尝试之后。
+    # index_size 来自清单，首个窗口也要受 cap 约束：该 Range 请求会把整段读进内存。
     window = min(max(MIN_TAIL, index_size + FOOTER_SIZE + MIN_TAIL), cap)
     start = max(0, size - window)
     if not _prefix_matches(url, local, min(PROBE_HEADER, start), deadline):
@@ -372,7 +368,7 @@ def _full_cache_path(services: DeltaServices, server: str, dest: str) -> Path:
 def _restore_cached_file(services: DeltaServices, cached: Path, local: Path, expected_md5: str) -> bool:
     """把完整缓存原子恢复到游戏目录；失败返回 False，让调用方走下载。
 
-    这里不重新哈希整个恢复文件：缓存命中前刚用 ``_safe_md5`` 按 mtime/ctime/size
+    这里不重新哈希整个恢复文件：缓存命中前刚用 _safe_md5 按 mtime/ctime/size
     校验过，恢复后再读几十 GiB 会让完整缓存失去“避免整文件重读”的意义。
     """
     local.parent.mkdir(parents=True, exist_ok=True)
@@ -466,15 +462,12 @@ def checkout_delta(
 ) -> None:
     """用尾部差分完成一次切换；无法差分的文件在内部退回整文件下载。
 
-    这里没有「悄悄放弃、交回调用方重跑」的结局：要么切换完成，要么抛异常
-    （``WWError`` / ``OSError``），由 ``use_case.checkout`` 决定是否退回全量同步。
-    以前的 ``-> bool`` 声明永远返回 True，调用方那个 ``if`` 是死分支。
+    失败抛 WWError / OSError，由调用方 use_case.checkout 决定是否退回全量同步。
+    cache_mode 只影响本地缓存的形态：
 
-    ``cache_mode`` 只影响本地缓存的形态：
-
-    - ``patch``：只存尾部区间补丁和无法差分的整文件；
-    - ``full``：保存两服的完整差异文件，下次切换直接 reflink 恢复，网络为 0；
-    - ``auto``：reflink 可用时用 ``full``，否则用 ``patch``。
+    - patch：只存尾部区间补丁和无法差分的整文件；
+    - full：保存两服的完整差异文件，下次切换直接 reflink 恢复，网络为 0；
+    - auto：reflink 可用时用 full，否则用 patch。
     """
     if cache_mode not in CACHE_MODES:
         raise ConfigError(f"无效的缓存策略: {cache_mode}")
@@ -555,8 +548,7 @@ def checkout_delta(
         if cached and cached.get("size") == item["size"]:
             target_md5 = cached["dst_md5"] if cached.get("_forward", True) else cached["src_md5"]
             if target_md5 == item["md5"]:
-                # 带上这一轮已经算好的摘要：否则 _apply_patch 会为缓存命中再整份读一遍
-                # 大文件（几 GiB 到十几 GiB），把「命中缓存」优化成「零网络但全盘重算」。
+                # 带上本轮已算好的摘要：否则 _apply_patch 命中缓存时仍会整份重算大文件。
                 cached["_current_md5"] = local_md5
                 patches[dest] = cached
                 continue
@@ -670,7 +662,7 @@ def checkout_delta(
             else:
                 _store_full_cache(services, dst, dest, md5, _resource_path(services.context.game_folder, dest))
     # 仅源服存在的文件不会进入 diff_or_new；full 模式必须在删除前留一份源服
-    # 缓存，否则反向切换只能重新下载这些文件（B 服 3.8.0 实测约 1.19 GiB）。
+    # 缓存，否则反向切换只能重新下载这些文件。
     for dest in only_src:
         source = src_map.get(dest)
         local = _resource_path(services.context.game_folder, dest)

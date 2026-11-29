@@ -1,7 +1,5 @@
 # download.py
-"""
-通用下载模块：单文件下载（大文件自动多连接分段）与批量并行下载
-"""
+"""下载：单文件分段并发、批量并行、断点续传与进度。"""
 
 from __future__ import annotations
 
@@ -59,7 +57,7 @@ SEGMENT_THRESHOLD = _env_int("WW_DL_SEGMENT_THRESHOLD", DEFAULT_SEGMENT_THRESHOL
 class DownloadSession:
     """一次下载过程的共享状态：取消标志、连接预算、分段参数。
 
-    模块级 ``default_session`` 供 CLI 使用；调用方可自建 session 传入，
+    模块级 default_session 供 CLI 使用；调用方可自建 session 传入，
     这样两批下载并行时不会互相打断、也不会共享连接预算。
     """
 
@@ -446,7 +444,7 @@ def download_single_file(
         task_id = progress.add_task(description=dest.name, total=expected_size if expected_size > 0 else None)
 
     temp_file = dest.with_suffix(dest.suffix + ".temp")
-    # 总进度条只进不退：`granted` 记已经累加进去的字节数，是单调递增的高水位。
+    # 总进度条只进不退：granted 记已经累加进去的字节数，是单调递增的高水位。
     # 分成两个量是因为这里有两种上报方式：绝对量（update_progress，复位时会把
     # completed 调小）与增量（report_bytes，分段下载）。共用一个变量时，CDN 忽略
     # Range 触发的复位（resume_byte = 0）会让 delta 变成负数，总进度条当场倒退。
@@ -626,7 +624,7 @@ def batch_download(
         return 0, []
 
     session = session or default_session
-    # 大小未知的任务（只在探测阶段）按 0 计，不能让一个 None 把整批下载变成 TypeError。
+    # 大小未知的任务（只在探测阶段）按 0 计。
     total_size = sum(int(t.get("size") or 0) for t in tasks)
 
     # 不传 progress 就不画进度条：渲染归 ui/，引擎不认识终端。
@@ -659,8 +657,8 @@ def batch_download(
                     if not future.result():
                         failed.append(name)
             except KeyboardInterrupt:
-                # Ctrl-C 先置取消标志，再取消未开始的任务；不要 wait=True 等正在读
-                # 网络的线程，否则用户还要再等一个 socket 超时。
+                # Ctrl-C 先置取消标志再取消未开始的任务，不等正在读网络的线程，
+                # 否则用户还要再等一个 socket 超时。
                 interrupted = True
                 session.cancel()
                 for future in futures:

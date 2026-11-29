@@ -1,16 +1,13 @@
-"""ww sync / ww download：把公共资源与画质档位一次对齐到官方清单。
+"""ww sync / ww download：把公共资源与画质档位对齐到官方清单。
 
-这是唯一会同时改动「公共资源 + 画质档位」两套记录的用例，所以顺序是硬要求：
+同时改动两套记录，执行顺序固定：
 
-1. 先确定版本（公共包与画质包必须同为 index 版本，否则拒绝组合安装）；
-2. 只读校验，算出要下载的清单，不写任何记录；
-3. 一次性检查合计磁盘空间；
-4. 写文件前先把相关分包标成"更新未完成"，中途失败也不会谎报完整；
-5. 全部文件复核通过后，才登记版本、切换默认档位；
-6. 最后清理 manifest 里已经没有、但本工具曾下载过的旧文件（Issue #19）。
-
-函数第一个参数是 :class:`SyncDeps`；``core.WGameManager`` 保留同名的一行委托，
-所以 ``manager.sync_files(...)`` / ``manager.download_full(...)`` 这些既有调用不变。
+1. 确定版本，公共包与画质包必须同为 index 版本；
+2. 只读校验，算出下载清单；
+3. 检查合计磁盘空间；
+4. 写文件前把相关分包标成「更新未完成」；
+5. 全部复核通过后登记版本、切换默认档位；
+6. 清理官方清单已没有的旧文件。
 """
 
 import logging
@@ -251,7 +248,7 @@ def sync_files(
 def cleanup_stale_files(deps: SyncDeps, res_list: List[dict]) -> None:
     """删除本工具管理过、但已不在当前 manifest 中的旧文件（Issue #19）。
 
-    跳过 `Saved/` 和 `Client/Content/{SD,HD,UHD}`：档位包由档位清单管理，
+    跳过 Saved/ 和 Client/Content/{SD,HD,UHD}：档位包由档位清单管理，
     公共清单不会列出。不在 md5 缓存中的文件一律保留。
     """
     # 1) 当前 manifest 声明的全部相对路径（POSIX 风格）

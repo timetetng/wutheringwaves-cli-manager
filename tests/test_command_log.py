@@ -1,4 +1,4 @@
-"""`ww log`：日志里的抽卡链接提取（明文/加密/无链接/无文件）。"""
+"""ww log：日志里的抽卡链接提取（明文/加密/无链接/无文件）。"""
 
 import tempfile
 import unittest

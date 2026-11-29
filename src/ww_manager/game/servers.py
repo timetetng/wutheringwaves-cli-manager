@@ -1,12 +1,6 @@
-"""渠道上下文的判断逻辑：入口列表、CDN 节点、清单地址。
+"""渠道上下文：入口列表、CDN 节点选择、清单地址拼接。
 
-`core` 的三个缓存属性（launcher_info / cdn_node / game_index）与
-`commands/checkout` 的跨服上下文原本各写了一遍同样的流程——
-「逐个 api_urls 试 → 归一化 → 选 P 最大的可用节点 → 用节点拼清单地址」，
-两边的错误文案不同，判断却必须一致。这里只留判断；网络请求由调用方注入，
-错误文案也留在调用方（core 说「无法获取启动器配置信息」，
-checkout 要说清是哪个服）。
-"""
+网络请求与错误文案由调用方提供。"""
 
 from queue import Queue
 from threading import Thread
@@ -17,7 +11,7 @@ from ww_manager.game.official import normalize_channel_index
 
 
 def channel_urls(config: Dict[str, Any]) -> List[str]:
-    """渠道的所有入口 URL：``api_urls`` 优先，其次单个 ``api_url``。"""
+    """渠道的所有入口 URL：api_urls 优先，其次单个 api_url。"""
     return [str(u) for u in (config.get("api_urls") or (config["api_url"],))]
 
 
@@ -58,7 +52,7 @@ def fetch_channel_info(urls: List[str], fetch: Callable[[str], Any]) -> Optional
 
 
 def _node_priority(node: Dict[str, Any]) -> float:
-    """节点的 ``P``（优先级）；缺失或非数值按 0 处理，不让单个坏节点拖垮整组。"""
+    """节点的 P（优先级）；缺失或非数值按 0 处理。"""
     try:
         return float(node.get("P") or 0)
     except (TypeError, ValueError):
@@ -66,7 +60,7 @@ def _node_priority(node: Dict[str, Any]) -> float:
 
 
 def pick_cdn_node(info: Dict[str, Any]) -> Optional[str]:
-    """``K1``/``K2`` 都放通、``P`` 最大的节点地址；没有可用节点返回 None。"""
+    """K1/K2 都放通、P 最大的节点地址；没有可用节点返回 None。"""
     nodes = (info.get("default") or {}).get("cdnList") or []
     valid = [
         n

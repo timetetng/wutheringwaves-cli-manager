@@ -1,13 +1,4 @@
-"""`ww` 命令入口：只做 typer 装配。
-
-这一层只干三件事：把命令行参数翻成 Python 值、按需构造 `WGameManager`、
-把用例的结果翻译成终端输出与退出码。业务判断都在 `commands/` 里，
-所以本文件的每个命令体都该在十行上下——变长了说明逻辑还没下沉。
-
-`WGameManager` 与 `load_app_config` 刻意在这里构造/读取：它们是测试注入
-依赖的接缝（`patch("ww_manager.cli.WGameManager")`），搬进 commands 会让
-既有测试的 patch 静静失效、变成假绿。
-"""
+"""ww 命令入口：typer 装配、参数转换、构造 WGameManager、结果转输出与退出码。"""
 
 import logging
 import os
@@ -43,11 +34,9 @@ _CONFIG_LOCK = threading.Lock()
 
 
 def _update_app_config(**changes: object) -> None:
-    """在一把锁内读-改-写用户配置；值为 ``None`` 表示删除该键。
+    """在一把锁内读-改-写用户配置；值为 None 表示删除该键。
 
-    版本检查跑在后台线程，主线程同时会写 ``default_path``；两边各自
-    ``load → 改 → save`` 时，后写的一方会把先写的一方整份覆盖掉。
-    读改写都走这个函数，两个写者就不会丢更新。
+    后台版本检查与主线程都会写这个文件，读改写统一走这里。
     """
     with _CONFIG_LOCK:
         config = load_app_config()

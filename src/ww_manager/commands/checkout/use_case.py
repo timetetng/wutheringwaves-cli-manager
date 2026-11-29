@@ -1,11 +1,7 @@
-"""ww checkout：在官服 / B 服之间切换，尽量用本地差异缓存代替重新下载。
+"""ww checkout：在官服 / B 服之间切换，用本地差异缓存代替重新下载。
 
-函数第一个参数是 :class:`CheckoutDeps`：checkout 需要管理器提供什么，写在协议里，
-不靠继承猜。``core.WGameManager`` 保留同名的一行委托，所以
-``patch.object(manager, "_fetch_server_context")`` 这类方法级接缝照旧有效。
-
-差异缓存只在官服↔B 服之间生效：两服共享大部分文件，切换时只搬运 md5 不同的部分。
-涉及国际服的切换先走 delta 的尾部字节区间差分；差分失败才回退全量同步。
+差异缓存只在官服↔B 服之间生效，只搬运 md5 不同的文件。涉及国际服的切换先走
+.delta 的尾部差分，失败则回退全量同步。
 """
 
 import json
@@ -192,7 +188,7 @@ def resolve_checkout_cache_mode(
     ask: Callable[[], Optional[str]],
     interactive: bool,
 ) -> Optional[str]:
-    """决定本次缓存策略并按需保存默认；``ask`` 由交互层提供。"""
+    """决定本次缓存策略并按需保存默认；ask 由交互层提供。"""
     decision = resolve_cache_mode(
         current=deps.current_server(),
         target=target,
@@ -354,9 +350,7 @@ def _safe_md5(deps: CheckoutDeps, path: Path) -> Optional[str]:
 def _backup_src_to_cache(deps: CheckoutDeps, src: str, dest: str, item: Optional[Dict[str, Any]] = None) -> None:
     """把当前磁盘上的源服版本备份进缓存，供切回源服时快速恢复。
 
-    缓存已存在时按源服清单校验 md5：中断留下的截断文件不能因为「存在」就被当成有效缓存，
-    否则每次切回源服都要重新下载且永不自愈。重建前还要确认游戏目录里那份确实是源服版本，
-    否则会把上次切换遗留的目标服内容存成源服备份。
+    缓存存在时按清单 md5 判断是否有效；重建前确认游戏目录里的文件确实是源服版本。
     """
     game_path = deps.game_folder / _resource_rel_path(dest)
     if not game_path.is_file():

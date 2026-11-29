@@ -1,10 +1,10 @@
-"""增量应用的编排链路：`prepare_apply` → `apply_into` → 迁移 → 登记版本。
+"""增量应用的编排链路：prepare_apply → apply_into → 迁移 → 登记版本。
 
-这里跑的是**整条 apply 流程**，只有补丁器是假的（一个遵守 krpatch 命令行约定
+这里跑的是整条 apply 流程，只有补丁器是假的（一个遵守 krpatch 命令行约定
 的 Python 脚本），所以不联网、不需要真实 krpdiff，但每一步都真的写文件：
 krpatch 调用、staging 缓存、覆盖游戏文件、删除废弃补丁、版本登记、清理下载目录。
 
-与 `tests/test_krpatch.py` 的分工：那边逐条打 `_apply_single_group` 的失败分支
+与 tests/test_krpatch.py 的分工：那边逐条打 _apply_single_group 的失败分支
 （超时、md5 不符、源文件缺失），这边看的是「整段流程能不能把一次更新做完」。
 """
 
@@ -330,7 +330,7 @@ class HpatchzPipelineTests(ApplyPipelineTests):
 
 
 class HpatchzRunnerTests(unittest.TestCase):
-    """`_run_hpatchz` 自己：命令拼装、超时、wine server 重试、退出码。"""
+    """_run_hpatchz 自己：命令拼装、超时、wine server 重试、退出码。"""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="ww-hpatchz-")

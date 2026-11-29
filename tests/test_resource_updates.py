@@ -411,7 +411,7 @@ class ResourceUpdateTests(unittest.TestCase):
         self.assertEqual(self.owner.resource_pack_version("uhd"), TARGET)
 
     def test_source_version_change_is_reported_with_context(self):
-        """摘要来源改变时，下载侧也要带上「分包增量下载失败」前缀，不能只丢一句裸错误。"""
+        """源版本改变时，下载失败信息带「分包增量下载失败」前缀。"""
         self.assertTrue(self.updater.download())
         self.owner._record_resource_pack("uhd", "3.6.0")
         with self.assertRaises(ConfigError) as caught:
@@ -425,7 +425,7 @@ class ResourceUpdateTests(unittest.TestCase):
             self.updater.apply()
 
     def test_pack_index_paths_are_case_insensitive(self):
-        """清单大小写变化不该被报成「清单越界」：三处前缀比较统一按小写。"""
+        """清单路径按小写前缀比较。"""
         plan = self.updater._create_plan(None)
         engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
         engine.validate_index(
@@ -439,7 +439,7 @@ class ResourceUpdateTests(unittest.TestCase):
         )
 
     def test_mismatched_hd_version_never_lands_in_base_slot(self):
-        """HD 包版本与基础版本不一致时只记 incomplete，不冒充已安装。"""
+        """HD 包版本与基础版本不一致时登记该版本并标为未完成。"""
         self.bundle["resourcePacks"]["hd"] = {"version": "3.6.9", "baseUrl": "files", "indexFile": "full/hd.json"}
         self.owner._launcher_info = self.bundle
         self.owner._record_hd_version(SOURCE)
@@ -784,7 +784,7 @@ class ResourceUpdateTests(unittest.TestCase):
             return real_check(entries, **kwargs)
 
         with (
-            # 两个模块各自 `from ... import check_files`，只 patch 一个会漏掉另一半调用点。
+            # 两个模块各自 from ... import check_files，只 patch 一个会漏掉另一半调用点。
             patch.object(engine_module, "check_files", side_effect=counting_check),
             patch.object(updates_module, "check_files", side_effect=counting_check),
             patch.object(engine_module, "_calculate_file_md5", side_effect=AssertionError("不该重复算 MD5")),

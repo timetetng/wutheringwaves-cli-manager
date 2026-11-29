@@ -1,4 +1,4 @@
-"""分包增量编排；复用已有差分引擎，不推测尚未开放的官方补丁格式。"""
+"""分包增量编排：计划、下载、应用、校验。"""
 
 import hashlib
 import json
@@ -125,7 +125,7 @@ class PackIncrementalManager(IncrementalManager):
                         raise ConfigError(f"common 清单试图覆盖管理记录: {dest}")
                 elif prefix == ("client", "saved", "resources"):
                     # 3.7.0+ 官方把版本化可选包放 Client/Saved/Resources/<版本>/；档位包仅可写本包目标版本目录。
-                    # 前缀统一小写比较：清单大小写一变不该被报成「清单越界」。
+                    # 前缀统一按小写比较。
                     if len(rel.parts) < 4 or rel.parts[3] != self.entry["to_version"]:
                         raise ConfigError(f"{self.pack_name} 清单越界: {dest}")
                 elif len(rel.parts) < 4 or prefix != ("client", "content", self.pack_name):
@@ -330,7 +330,7 @@ class ResourceUpdater:
         try:
             cdn = max(nodes, key=lambda n: int(n["P"]))["url"]
         except (KeyError, TypeError, ValueError) as e:
-            # 和 resource.py 保持同一口径：坏节点报 ConfigError，不让 KeyError 直接冒到 CLI。
+            # 节点缺字段时报 ConfigError。
             raise ConfigError(f"分包配置中的 CDN 节点缺少可用字段: {e}") from e
         plan = {
             "schema": 1,
@@ -342,7 +342,7 @@ class ResourceUpdater:
             "ready": False,
             "predownload": is_predownload,
         }
-        # 只消费官方明确提供的 resourcePacks；未来预下载配置从此入口适配，绝不拼猜版本路径。
+        # 版本号只取自官方 resourcePacks 的条目。
         for name in ("common", tier):
             config = bundle["resourcePacks"].get(name)
             current = self.owner.resource_pack_version(name)

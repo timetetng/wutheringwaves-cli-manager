@@ -98,7 +98,7 @@ if __name__ == "__main__":
 
 
 class ResourceRelPathTests(unittest.TestCase):
-    """清单路径规范化：绝对路径必须报错，而不是被悄悄改成相对路径。"""
+    """清单路径规范化：绝对路径报错。"""
 
     def test_absolute_paths_are_rejected(self):
         for dest in ("/etc/passwd", "//server/share/x", "\\windows\\system32"):

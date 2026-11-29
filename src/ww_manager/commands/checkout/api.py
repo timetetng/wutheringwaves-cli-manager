@@ -1,9 +1,4 @@
-"""``checkout`` 对装配层暴露的公开接缝。
-
-``WGameManager`` 需要在一行委托里调用差异缓存、缓存清单和下载辅助函数，
-但不应该依赖 ``use_case`` 的下划线实现。这里用公开名字固定这层契约，
-内部实现（函数名、拆分方式）可以继续调整，不影响 core。
-"""
+"""checkout 对装配层暴露的公开接口：core 通过这些名字调用 use_case 的实现。"""
 
 from pathlib import Path
 from typing import Any, Dict, Optional

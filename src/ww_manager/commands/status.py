@@ -1,8 +1,4 @@
-"""`ww status`：现状汇报。
-
-只读：不发网络请求、不改任何文件。``latest`` 由调用方（CLI）传入，因为
-「有没有新版本」是启动时后台线程查到的结果，不在这个用例的职责里。
-"""
+"""ww status：只读的现状汇报，不发请求、不改文件；新版本信息由调用方传入。"""
 
 from pathlib import Path
 from typing import Any, Dict, Optional

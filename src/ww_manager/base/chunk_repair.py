@@ -1,11 +1,7 @@
-"""按官方 chunkInfos（100 MiB 分块 md5）修复本地文件，只重取坏块。
+"""按官方 chunkInfos 分块重取损坏的本地文件，只修复坏块。
 
-官方增量索引在 ``resource`` 与 ``groupInfos[].dstFiles`` 上都可能带 ``chunkInfos``：
-``[{"start": 0, "end": 104857599, "md5": ...}, ...]``，闭区间、首尾相连、覆盖整份文件。
-丢失或损坏一个分块时，整文件重下要付几百 MB 到 1 GB，按块重取只需约 100 MB。
-
-这里的修复是**就地**的：调用方只在文件已确认不合格（md5 不符、被截断）时才调用，
-因此中断最坏情况仍是这份已损坏的文件，不会额外破坏好文件。
+chunkInfos 形如 [{"start": 0, "end": 104857599, "md5": ...}, ...]，闭区间、
+首尾相连、覆盖整份文件。修复就地写入调用方指定的文件。
 """
 
 from __future__ import annotations
@@ -86,7 +82,7 @@ def _as_list(value: object) -> Iterable:
 
 
 def file_md5(path: Path) -> str:
-    """整文件 MD5；分块修复的所有摘要计算都走 :mod:`ww_manager.base.verify`。"""
+    """整文件 MD5；分块修复的所有摘要计算都走 ww_manager.base.verify。"""
     return verify.file_md5(path)
 
 

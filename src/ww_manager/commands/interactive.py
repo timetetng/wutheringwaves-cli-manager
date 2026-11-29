@@ -1,11 +1,4 @@
-"""用例的交互外壳：服务器/档位菜单与确认。
-
-和 `commands/` 里其它模块的区别：那些是「纯用例」，只做事不说话；这里负责
-把用例摆成一个菜单——选服务器、选档位、选中后调用，删档位前先确认。
-
-所以本模块允许 import typer 与 `ui.menu`（其它 use case 模块不允许），
-由它把「问」和「做」分开：问在这里，做在 `commands/<name>.py` 与管理器里。
-"""
+"""交互外壳：服务器/档位菜单与确认，允许 import typer 与 ui.menu。"""
 
 import logging
 import sys

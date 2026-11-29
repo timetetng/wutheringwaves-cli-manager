@@ -1,13 +1,7 @@
 # incremental/appliers.py
-"""增量补丁应用器的获取与环境检查。
+"""补丁器的获取与环境检查：原生 krpatch 与 wine + hpatchz.exe。
 
-两条路线：
-
-* 原生 ``krpatch``（Linux x86_64，官方 Release 提供，自动下载 + sha256 校验）
-* ``wine + hpatchz.exe``（跨平台兜底）
-
-这里只管「能不能应用补丁」，不涉及补丁本身的应用流程——那条流水线在
-``incremental/engine.py`` 的 ``IncrementalManager`` 里。
+只负责「能不能打补丁」，应用流程在 ww_manager.incremental.engine.IncrementalManager。
 """
 
 import hashlib

@@ -1,15 +1,11 @@
-"""游戏目录内托管文件的路径解析与原子写入。
+"""游戏目录内托管文件的路径解析、原子写入与 reflink 复制。
 
-把三条规则收在一处，避免每个调用点各写一份：
-
-1. 相对路径必须落在游戏目录内（拒绝绝对路径、``..``、Windows 盘符，见
-   :func:`ww_manager.base.paths.resource_rel_path`）；
-2. 路径上任何一级是软链接都拒绝，否则下载、清理或登记可能写到管理范围之外；
+1. 相对路径必须落在游戏目录内（绝对路径、..、Windows 盘符由
+   ww_manager.base.paths.resource_rel_path 拒绝）；
+2. 路径上任何一级是软链接都拒绝；
 3. 写 JSON 走同目录临时文件 + 原子替换，失败时保留旧文件。
 
-类的读接口只做 JSON 解析，不做领域校验：``launcherDownloadConfig.json`` 与
-``wwm_resource_state.json`` 的字段约束留在 :class:`ww_manager.core.WGameManager`，
-避免把游戏厂商的 schema 知识挪进通用工具类。
+JSON 只做解析，字段约束在 ww_manager.core.WGameManager。
 """
 
 import json
@@ -33,7 +29,7 @@ def reflink_or_copy(src: Path, dst: Path) -> None:
     """优先用 btrfs/XFS reflink 复制，失败时退回普通复制。
 
     缓存与游戏目录通常在同一文件系统；reflink 让大体积完整缓存只占元数据，
-    切换时也不用真的搬字节。跨文件系统或 ext4 会自动退回 ``copy2``。
+    切换时也不用真的搬字节。跨文件系统或 ext4 会自动退回 copy2。
     """
     if src.resolve() == dst.resolve():
         raise ValueError(f"源和目标不能是同一路径: {src}")
@@ -50,10 +46,10 @@ def reflink_or_copy(src: Path, dst: Path) -> None:
 
 
 def replace_with_file(src: Path, dst: Path) -> None:
-    """用 ``src`` 的内容原子替换 ``dst``：同目录临时文件 + reflink/复制 + ``os.replace``。
+    """用 src 的内容原子替换 dst：同目录临时文件 + reflink/复制 + os.replace。
 
-    直接 ``copy2`` 到目标路径，中断时会留下半截文件；对游戏 pak 而言那就是一个
-    能通过存在性检查、却过不了 md5 校验的坏档。``os.replace`` 保证目标要么是旧内容、
+    直接 copy2 到目标路径，中断时会留下半截文件；对游戏 pak 而言那就是一个
+    能通过存在性检查、却过不了 md5 校验的坏档。os.replace 保证目标要么是旧内容、
     要么是完整新内容。临时文件与目标同目录，跨文件系统也不会退化成非原子拷贝。
     """
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -95,7 +91,7 @@ class Workspace:
         self._migrated = False
 
     def path(self, relative: str) -> Path:
-        """解析相对路径；越界或经过软链接时抛 :class:`ConfigError`。"""
+        """解析相对路径；越界或经过软链接时抛 ConfigError。"""
         try:
             rel = resource_rel_path(relative)
         except IncrementalError as e:
@@ -108,7 +104,7 @@ class Workspace:
         return path
 
     def read_json(self, relative: str) -> Optional[Any]:
-        """读 JSON；文件不存在返回 None，内容损坏或不可读抛 :class:`ConfigError`。"""
+        """读 JSON；文件不存在返回 None，内容损坏或不可读抛 ConfigError。"""
         path = self.path(relative)
         if not path.exists():
             return None
@@ -134,9 +130,9 @@ class Workspace:
                 temporary.unlink()
 
     def migrate(self, legacy: Iterable[Tuple[str, str]] = LEGACY_PATHS) -> None:
-        """把旧版散在游戏根目录的托管文件搬进 :data:`TOOL_DIR`。
+        """把旧版散在游戏根目录的托管文件搬进 TOOL_DIR。
 
-        只移动本工具自己写过的文件，不碰游戏原生的 ``launcherDownloadConfig.json``。
+        只移动本工具自己写过的文件，不碰游戏原生的 launcherDownloadConfig.json。
         幂等：目标已存在时保留目标、跳过源，不覆盖也不删除（旧文件可能是用户手改的）。
         单个文件移动失败只记警告，不中断整次运行——游戏文件本身由清单校验，
         丢一份缓存最多多算一次哈希，不应因此卡死。
@@ -162,8 +158,7 @@ class Workspace:
                 logger.warning(f"迁移 {old_rel} 失败，将保留在原位置: {e}")
 
         for old_dir in LEGACY_DIRS:
-            # 非空、不存在，或是指向管理范围外的软链接：保留。迁移是 best-effort，
-            # 不能因为一个遗留软链接就让整个管理器初始化失败。
+            # 非空、不存在，或指向管理范围外的软链接：保留（迁移是 best-effort）。
             with suppress(OSError, ConfigError):
                 self.path(old_dir).rmdir()
         logger.debug(f"托管文件迁移检查完成（目录 {TOOL_DIR}）")

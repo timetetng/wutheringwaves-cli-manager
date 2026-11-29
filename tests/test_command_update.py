@@ -1,4 +1,4 @@
-"""`ww update` 的三条升级路线与源码仓库识别（全部离线，subprocess 打桩）。"""
+"""ww update 的三条升级路线与源码仓库识别（全部离线，subprocess 打桩）。"""
 
 import subprocess
 import tempfile

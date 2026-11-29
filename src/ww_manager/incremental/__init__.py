@@ -1,16 +1,12 @@
-"""增量更新子系统：把「要下什么」和「怎么打上补丁」拆成几层。
+"""增量更新子系统。
 
-* :mod:`~ww_manager.incremental.protocol` —— 索引协议：patchConfig 解析、URL 拼接、
-  分组大小，全是纯函数，不碰网络也不读磁盘。
-* :mod:`~ww_manager.incremental.appliers` —— 补丁器：原生 krpatch 与 wine+hpatchz 的
-  获取与可用性检查。
-* :mod:`~ww_manager.incremental.engine` —— 引擎：plan / prepare / apply / verify 流水线。
-* :mod:`~ww_manager.incremental.scheduler` —— 调度：应用线程池与多包下载批。
-* :mod:`~ww_manager.incremental.run` —— 一次 apply 的运行状态（`ApplyRun`）与统计
-  （`ApplyStats`）。
+- .protocol —— 索引协议（纯函数）
+- .appliers —— 补丁器获取与可用性检查
+- .engine —— plan / prepare / apply / verify 流水线
+- .scheduler —— 应用线程池与多包下载批
+- .run —— 一次 apply 的运行状态与统计
 
-对外只需要 ``from ww_manager.incremental import IncrementalManager``；这里的重导出
-是外部唯一依赖的入口，内部模块之间不要互相从这里取名字。
+对外入口只导出 IncrementalManager。
 """
 
 from ww_manager.incremental.appliers import (

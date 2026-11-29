@@ -1,15 +1,11 @@
 """ww predownload / ww predownload --apply：分包增量更新的下载与应用。
 
-增量更新的编排本体在 :mod:`ww_manager.commands.resource_updates`（新式分包计划）与
-:class:`ww_manager.incremental.IncrementalManager`（老的整包差分）。这里只做
-「选哪条路、失败怎么兜」：
+编排本体在 ww_manager.commands.resource_updates（分包计划）与
+ww_manager.incremental.IncrementalManager（整包差分）。这里只做分流：
 
-* 有计划就按计划走，计划里的分包各自独立断点；
-* 没有计划时只允许 HD 走老引擎——其它档位的差分格式还没确认，不能猜；
-* 版本记录只在真的成功后写，避免把失败说成已完成。
-
-首参是 :class:`UpdaterDeps`（定义在 `commands/resource_updates`，只列真正用到的方法），
-``core.WGameManager`` 保留同名的一行委托。
+- 有计划时按计划走，分包各自独立断点；
+- 没有计划时仅 HD 走整包差分；
+- 版本记录在成功后才写。
 """
 
 import logging

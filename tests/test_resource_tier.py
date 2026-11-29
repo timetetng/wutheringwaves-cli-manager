@@ -361,7 +361,7 @@ class ResourceTierTests(unittest.TestCase):
         self.assertNotIn("hd", state["incomplete"])
 
     def test_hd_pack_version_mismatch_is_marked_incomplete(self):
-        """官方若给 HD 单独版本号，不能再按基础版本登记成「已安装」。"""
+        """HD 版本与基础版本不一致时，登记该版本并标为未完成。"""
         self.manager._launcher_info = {"default": {"version": "3.8.0"}, "resourcePacks": {"hd": {"version": "3.7.1"}}}
         self.manager._record_hd_version("3.8.0")
         state = self.manager._read_resource_state()

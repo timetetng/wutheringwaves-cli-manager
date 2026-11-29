@@ -1,13 +1,5 @@
 # incremental/engine.py
-"""
-增量更新模块：处理 krpdiff 增量包的下载和应用
-
-使用方式与 predownload 类似：
-1. ww incremental     - 提前下载增量包（仅在新版本预下载开放期间可用）
-2. ww incremental --apply  - 应用已下载的增量包
-
-支持 cn、global、bilibili 三个服务器
-"""
+"""整包差分引擎：krpdiff 增量包的下载与应用，支持 cn / global / bilibili。"""
 
 import contextlib
 import json
@@ -96,8 +88,7 @@ def _calculate_file_md5(file_path: Path) -> str:
 def _repair_transport(path: Path, url: str, md5: Optional[str], info: Dict[str, Any]) -> bool:
     """按 chunkInfos 就地修复传输文件；不可修或未完全修好时返回 False。
 
-    只看 md5 与 chunkInfos：坏块修复不需要知道整份大小，以前多一个 `size` 参数
-    从头到尾没被读过。
+    只用 md5 与 chunkInfos，不需要整份大小。
     """
     chunks = info.get("chunkInfos") if isinstance(info, dict) else None
     if not chunks or not path.is_file():
@@ -166,8 +157,7 @@ class IncrementalManager:
         space_check: Optional[Callable[[List[dict], bool], None]] = None,
     ):
         self.game_folder = game_folder
-        # 写回启动器配置走受限视图：原子替换 + 拒绝经过软链接的路径。直接 write_text
-        # 曾经让「写坏了就是半截文件」和「顺着软链接写到目录外」两件事同时可能发生。
+        # 写回启动器配置走受限视图：原子替换，且拒绝经过软链接的路径。
         self.workspace = Workspace(game_folder)
         self.server_type = server_type
         self.cdn_base = cdn_base.rstrip("/")
@@ -192,10 +182,7 @@ class IncrementalManager:
 
     @property
     def result_key(self) -> str:
-        """应用结果归档用的键：分包名；老的整体更新没有分包，用 ``default``。
-
-        以前用 ``id(engine)``：不可序列化、引擎对象一旦重建就取不到自己的结果。
-        """
+        """应用结果归档用的键：分包名；整包差分没有分包名，用 default。"""
         return self.pack_name or "default"
 
     @property
@@ -207,8 +194,8 @@ class IncrementalManager:
     def predownload_config(self) -> Dict:
         """获取预下载配置（仅在预下载开放期间存在）。
 
-        真实 3.8 渠道 index 把 ``predownload`` 写成显式 null，
-        不能靠 ``get(key, {})`` 的默认值兜底。
+        真实 3.8 渠道 index 把 predownload 写成显式 null，
+        不能靠 get(key, {}) 的默认值兜底。
         """
         return (self.api_data.get("predownload") or {}).get("config", {})
 
@@ -325,8 +312,8 @@ class IncrementalManager:
     def _full_resource_base(self) -> Optional[str]:
         """完整资源文件所在的全量目录。
 
-        3.8 的 index 里补丁 baseUrl 是 `<pack>/<ver>/resources`（只有 krpdiff），
-        完整文件在 `<ver>/zip/`；旧 schema 两者的 baseUrl 同构，所以以前没暴露。
+        3.8 起补丁 baseUrl 是 <pack>/<ver>/resources（只有 krpdiff），完整文件在
+        <ver>/zip/。
         """
         base = self.default_config.get("baseUrl")
         if base:
@@ -372,8 +359,7 @@ class IncrementalManager:
         if self._space_check is not None:
             self._space_check(tasks, self.force_space)
             return
-        # 不要在这里把 DownloadSpaceError 换成 IncrementalError：它特意继承
-        # DiskSpaceError，就是为了让「腾空间」和「可重试」可区分（CLI 也按它给不同建议）。
+        # DownloadSpaceError 继承 DiskSpaceError，CLI 据此区分「腾空间」与「可重试」。
         check_space_requirement(tasks, available_disk_space(self.game_folder), self.force_space)
 
     def _probe_download_state(self, *, refresh: bool = False) -> Dict[str, Any]:
@@ -448,7 +434,7 @@ class IncrementalManager:
         """只读预检待传输资源；供多包合计检查和国际服下载复用。
 
         每次调用都重新探测（调用方可能刚补好文件），结果同时缓存给紧随其后的
-        :meth:`plan_download` 复用——那条路径上两次探测之间不会有文件变化。
+        plan_download 复用——那条路径上两次探测之间不会有文件变化。
         """
         return list(self._probe_download_state(refresh=True)["tasks"])
 
@@ -885,7 +871,7 @@ class IncrementalManager:
         overall_task: Optional[TaskID] = None,
         tag: str = "",
     ) -> Dict[str, Dict[str, str]]:
-        """把作业交给 scheduler 的线程池驱动；保留方法形式是为已有的 patch 接缝。"""
+        """把作业交给 scheduler 的线程池驱动。"""
         return run_apply_jobs(jobs, progress, tracker, overall_task, tag)
 
     def migrate_outputs(self, progress: Progress, stats: "ApplyStats", label: Optional[str] = None) -> bool:
@@ -1210,13 +1196,13 @@ class IncrementalManager:
         return success
 
     KRPATCH_MIN_TIMEOUT = 600.0
-    # 保守下限：本机实测 19.6 GiB 分组（含 md5）约 34 s，即 ~570 MiB/s。
+    # krpatch 吞吐的保守下限（MiB/s），用于推算单组超时。
     KRPATCH_MIN_MB_PER_S = 20.0
 
     def _select_applier(self) -> Optional[str]:
         """选补丁应用器：优先原生 krpatch，否则回退 wine + hpatchz。
 
-        ``WW_APPLIER=hpatchz`` 可强制旧路径（调试/对照用）。
+        WW_APPLIER=hpatchz 可强制旧路径（调试/对照用）。
         """
         forced = (os.environ.get("WW_APPLIER") or "").strip().lower()
         if forced in ("hpatchz", "wine"):
@@ -1278,10 +1264,10 @@ class IncrementalManager:
     ) -> Tuple[set, set, Optional[str]]:
         """用原生 krpatch 应用一个分组。
 
-        返回 ``(verified_dests, needs_fallback, error)``：
-        ``verified_dests`` 是已经在二进制内部与官方 md5 对过的输出（不必再读一遍）；
-        ``needs_fallback`` 是输出对不上或缺失、要回退完整下载的文件；
-        ``error`` 非空表示整个分组不可用（旧文件缺失、补丁损坏、超时……）。
+        返回 (verified_dests, needs_fallback, error)：
+        verified_dests 是已经在二进制内部与官方 md5 对过的输出（不必再读一遍）；
+        needs_fallback 是输出对不上或缺失、要回退完整下载的文件；
+        error 非空表示整个分组不可用（旧文件缺失、补丁损坏、超时……）。
         """
         all_dests = {self._krpatch_key(item["dest"]) for item in dst_files}
 
@@ -1453,9 +1439,7 @@ class IncrementalManager:
             else:
                 logger.error(msg)
 
-        # 自己建的临时源文件目录只有自己清：整组源文件可能是 GB 级，失败或中断路径
-        # 若留着，会在 cache/packs/<pack>/patch_temp/ 下越积越多（以前只靠成功路径上的
-        # _cleanup_cache_dir）。调用方预建的目录仍由调用方负责。
+        # 自己建的临时源文件目录由自己在 finally 清理；调用方预建的目录仍由调用方负责。
         owns_olddir = temp_olddir is None
         if temp_olddir is None:
             set_status("准备 hpatchz 源文件")
@@ -1831,11 +1815,7 @@ class IncrementalManager:
         error_callback: Optional[Callable[[str], None]] = None,
         suppress_success_log: bool = False,
     ) -> bool:
-        """下载单个文件并校验 MD5（大文件自动分段）。
-
-        原本有两个只差"要不要进度条/错误往哪写"的包装（``_download_and_verify`` 与
-        ``_download_and_verify_complete``）；合并成一个，参数缺省即无进度条的行为。
-        """
+        """下载单个文件并校验 MD5（大文件自动分段）；不给 progress 时不显示进度条。"""
         self.check_download_space([{"path": dest, "size": expected_size}])
 
         def emit_error(msg: str):

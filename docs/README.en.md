@@ -139,7 +139,14 @@ ww checkout cn
 
 Use ↑↓ to select, Enter to confirm, and Esc to cancel. In the resource menu, press `d` to delete the highlighted tier; confirmation is required.
 
-Server arguments: `cn` for the official Chinese server, `bilibili` for the Bilibili server, and `global` for the international server. The first switch involving `global` opens a cache-mode menu: `full` keeps both servers' complete file caches for the fastest later switches, sharing data blocks on filesystems with reflink support and using close to a full copy otherwise; `patch` keeps only patches and necessary whole files, uses less disk, and is slower to switch; `auto` chooses by filesystem. The choice is saved in the game directory and reused; on a global-server switch, `--cache-mode` overrides and updates the default. `incremental` is an alias for `predownload`. After switching, the log reports the cache file count, logical size, and actual occupancy.
+Server arguments: `cn` for the official Chinese server, `bilibili` for the Bilibili server, and `global` for the international server.
+
+Switching between the Chinese and international servers: the first `checkout` to `global` (or back to `cn` / `bilibili`) opens a cache-mode menu:
+
+- `full` keeps both servers' complete caches, fastest to switch, **seconds**, using little extra space on filesystems with reflink support and close to a full copy otherwise;
+- `patch` keeps only patches and necessary whole files, uses less disk, and is slower to switch, **minutes**;
+- `auto` chooses by filesystem. The choice is saved in the game directory and reused;
+- on a global-server switch, `--cache-mode` overrides and updates the default.
 
 For available options:
 
@@ -152,6 +159,7 @@ ww resource --help
 
 - [Linux launch instructions and troubleshooting](linux.md) (Chinese)
 - [Running the official launcher on Linux](wuwa-launcher.md) (Chinese)
+- [Update process for game resource index addresses (appKey)](launcher-index.md) (Chinese)
 
 ## Feedback
 

@@ -1,9 +1,4 @@
-"""`ww update`：按安装方式挑一条升级路线。
-
-三条路互斥，判断顺序不能乱：源码仓库 → AUR → uv tool。
-顺序的理由：源码目录里 `uv tool install` 装的可能就是它自己，直接 `git pull` 最准；
-AUR 包的 `pacman -Qq` 能确定归属，避免被 `uv tool upgrade` 装出第二份。
-"""
+"""ww update：按安装方式选择升级路线，顺序为源码仓库 → AUR → uv tool。"""
 
 import logging
 import shutil
@@ -69,7 +64,7 @@ def update_aur() -> Optional[bool]:
 
 
 def update_uv_tool() -> Optional[bool]:
-    """uv tool 安装：`uv tool upgrade`；没有 uv 则返回 None。"""
+    """uv tool 安装：uv tool upgrade；没有 uv 则返回 None。"""
     if not shutil.which("uv"):
         return None
     try:
@@ -81,7 +76,7 @@ def update_uv_tool() -> Optional[bool]:
 
 
 def installed_by_aur() -> bool:
-    """`pacman -Qq ww-manager` 有输出就说明系统里有这个包。"""
+    """pacman -Qq ww-manager 有输出就说明系统里有这个包。"""
     if not shutil.which("pacman"):
         return False
     return subprocess.run(["pacman", "-Qq", "ww-manager"], capture_output=True, text=True).returncode == 0

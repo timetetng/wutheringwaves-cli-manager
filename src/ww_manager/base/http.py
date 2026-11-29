@@ -1,14 +1,8 @@
 # http.py
-"""HTTP 访问层（控制面）。
+"""控制面 HTTP 请求：UA、超时与重试。游戏资源的分块下载归 base.download。
 
-统一 UA、超时与重试，把 urllib / requests 两套用法收敛到一处：
-
-- 索引 JSON、版本号、补丁器下载这类「控制面」请求走本模块；
-- 游戏资源的分块下载仍归 download.py——它需要 Range 请求、并发限流和逐块退避，
-  外面再套一层通用重试会打乱取消与续传语义。
-
-返回值约定：`request_json` / `content_length` 失败只返回 None（调用方按「没拿到」
-处理），`request_bytes` / `stream_to_file` 失败抛 NetworkError（调用方按异常处理）。
+失败约定：request_json / content_length 返回 None，request_bytes /
+stream_to_file 抛 NetworkError。
 """
 
 from __future__ import annotations
@@ -29,7 +23,7 @@ logger = logging.getLogger("WW_Manager")
 
 
 def _tool_version() -> str:
-    """包里声明的版本号；取不到就退到 ``unknown``（UA 不该让模块 import 失败）。"""
+    """包里声明的版本号；取不到就退到 unknown（UA 不该让模块 import 失败）。"""
     try:
         from importlib.metadata import PackageNotFoundError, version
 
@@ -165,7 +159,7 @@ def request_range(
     timeout: float = TOOL_TIMEOUT,
     retries: int = RETRIES,
 ) -> bytes:
-    """按字节区间下载（含 ``start``、含 ``end``）。
+    """按字节区间下载（含 start、含 end）。
 
     只接受 206；CDN 忽略 Range 返回 200 时直接失败，避免把整个文件读进内存。
     """

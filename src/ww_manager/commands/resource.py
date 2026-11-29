@@ -1,13 +1,7 @@
 """ww resource：SD / HD / UHD 档位包的安装、校验、切换与移除。
 
-函数第一个参数是 :class:`ResourceDeps`：档位逻辑需要管理器提供什么，写在协议里，
-不靠继承猜。``core.WGameManager`` 保留同名的一行委托，所以
-``manager.download_resource_tier(...)``、``patch.object(manager, "_prepare_resource_tier")``
-这些既有接缝照旧有效。
-
-只读与写入严格分开：``resource_tier_status`` / ``resource_menu_data`` 不联网、不改记录；
-只有确认要改动时才清除安装标记、下载并重新登记。目录存在从不等于完整安装——
-完整性只认 ``STATE`` 里的版本记录与官方启动器记录两处一致。
+resource_tier_status / resource_menu_data 只读，不联网也不改记录。档位完整
+以 STATE 的版本记录与启动器记录一致为准，目录存在不代表已安装。
 """
 
 import json
@@ -173,7 +167,7 @@ def _resource_download_tasks(
 
 
 def _tier_is_current(states: Dict[str, dict], tier: str, version: str) -> bool:
-    """按已取到的档位状态表判断（状态表的读取含读 marker 与配置，不要每档位重读一次）。"""
+    """按已取到的档位状态表判断；状态表只读一次。"""
     state = states.get(tier) or {}
     return state.get("state") == TIER_INSTALLED and state.get("version") == version
 

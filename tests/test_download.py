@@ -158,7 +158,7 @@ class DownloadSegmentTests(unittest.TestCase):
     def test_progress_never_rewinds_when_cdn_ignores_range(self):
         """CDN 忽略 Range 时要从头覆盖：本任务的条可以归零，总进度条只能前进。
 
-        以前 `reported` 同时当「绝对 completed」和「增量累加」用，复位那一下
+        以前 reported 同时当「绝对 completed」和「增量累加」用，复位那一下
         delta 变成负数，总进度条当场倒退。
         """
 

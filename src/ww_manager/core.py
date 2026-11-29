@@ -95,7 +95,7 @@ class WGameManager:
     def workspace(self) -> Workspace:
         """游戏目录的受限视图。
 
-        ``game_folder`` 是可替换的普通属性（测试与部分调用方会直接赋值），所以这里
+        game_folder 是可替换的普通属性（测试与部分调用方会直接赋值），所以这里
         按当前值惰性重建，避免缓存的 Workspace 指向旧目录。
         """
         if self._workspace is None or self._workspace.root != Path(self.game_folder).resolve():
@@ -396,7 +396,7 @@ class WGameManager:
         """按显式档位初始化，成功后记住选择供后续同步使用。"""
         sync_cmd.download_full(self, tier=tier, force_space=force_space)
 
-    # --- ww checkout：服务器切换（实现在 commands/checkout/，这里只留接缝）---
+    # --- ww checkout：服务器切换（实现在 commands/checkout/）---
 
     def checkout_cache_mode(self) -> Optional[str]:
         """已保存的国际服缓存策略；没有选择过或文件损坏时返回 None。"""
@@ -477,11 +477,10 @@ class WGameManager:
             logger.info(f"本地配置已更新: {self.server_type} ({v})")
 
     def _record_hd_version(self, base_version: str) -> None:
-        """登记 HD 包版本：与基础版本相同才记为已安装。
+        """按 resourcePacks["hd"].version 登记 HD 包版本。
 
-        2026-11-29 实测三服 3.8.0 的 common/sd/hd/uhd 版本全部等于基础版本，所以正常路径
-        就是「写同一个号」；但官方万一给 HD 单独发版本，按基础版本写入会留下一个自相矛盾的
-        登记，后续「已是最新」与不降级判断全部跟着错。老 schema 没有分包表时保持原行为。
+        与基础版本一致时记为已安装；不一致时记该版本并标未完成；启动器配置没有分包表时
+        按基础版本登记。
         """
         packs = self.launcher_info.get("resourcePacks") or {}
         entry = packs.get("hd")
