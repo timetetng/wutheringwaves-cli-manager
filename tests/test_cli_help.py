@@ -32,6 +32,7 @@ class CliHelpTests(unittest.TestCase):
             "查看状态",
             "下载或应用增量更新",
             "校验并修复文件",
+            "清理磁盘资源",
             "获取抽卡记录链接",
             "更新工具",
         ):
@@ -45,6 +46,7 @@ class CliHelpTests(unittest.TestCase):
             "resource": ("按 d", "删除", "确认", "--force-md5", "--remove"),
             "checkout": ("不带参数", "差异缓存", "--force-sync"),
             "predownload": ("--apply", "维护", "--force"),
+            "clean": ("服务器", "画质", "确认", "--yes"),
         }
         for command, expected in examples.items():
             with self.subTest(command=command):

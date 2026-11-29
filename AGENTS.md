@@ -50,6 +50,7 @@ commands/resource.py — 档位安装、校验、切换、移除
 commands/resource_updates.py — 分包增量计划：下载、应用、校验
 commands/incremental.py — 新旧引擎分流
 commands/interactive.py — 菜单与确认
+commands/clean.py — 磁盘资源分类统计与删除
 commands/status.py、log.py、update.py — 状态、日志、自更新
 ui/ — progress 进度条、menu 单选菜单、report 统计文案
 

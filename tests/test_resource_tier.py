@@ -1159,7 +1159,7 @@ class ResourceTierTests(unittest.TestCase):
         uhd = next(option for option in options if option.key == "uhd")
         self.assertIn("完整包", uhd.details)
         self.assertIn("本次下载", uhd.details)
-        self.assertEqual(uhd.description_style, "fg:ansired bold")
+        self.assertEqual(uhd.description_style, "red bold")
 
     def test_menu_select_uninstalled_downloads_and_registers(self):
         with (

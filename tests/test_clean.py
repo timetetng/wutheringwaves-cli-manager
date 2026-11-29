@@ -1,0 +1,268 @@
+"""清理命令的路径守卫、分组规则与收尾逻辑；不访问网络，不动真实游戏目录。"""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from typer.testing import CliRunner
+
+from ww_manager.base.errors import ConfigError
+from ww_manager.cli import app
+from ww_manager.commands import clean, interactive
+from ww_manager.core import WGameManager
+from ww_manager.ui.menu import MenuOption
+
+
+class CleanTargetTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="ww-clean-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.tool = self.root / ".ww_manager"
+        self.diff = self.tool / "diff_cache"
+
+    def put(self, relative, content=b"x"):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return path
+
+    def test_guarded_path_rejects_outside_and_unmanaged(self):
+        outside = self.root.parent / "ww-clean-outside"
+        for path in (
+            outside,
+            self.root,
+            self.tool,
+            self.tool / "state.json",
+            self.root / "Client/Content/Paks/pakchunk0-WindowsNoEditor.pak",
+        ):
+            with self.subTest(path=str(path)):
+                with self.assertRaises(ConfigError):
+                    clean.guarded_path(self.root, path)
+
+    def test_guarded_path_accepts_managed_paths(self):
+        for relative in (
+            ".ww_manager/diff_cache/global",
+            ".ww_manager/diff_cache/delta/global-cn",
+            ".ww_manager/download/packs",
+            ".ww_manager/cache/packs",
+            ".ww_manager/md5_cache.json",
+            ".ww_manager/md5_cache_resource_hd.json",
+            "Client/Content/HD",
+        ):
+            with self.subTest(relative=relative):
+                self.assertEqual(
+                    clean.guarded_path(self.root, self.root / relative),
+                    (self.root / relative).resolve(),
+                )
+
+    def test_server_targets_group_delta_by_side(self):
+        for server in ("cn", "bilibili", "global"):
+            self.put(f".ww_manager/diff_cache/{server}/Client/Content/Paks/a.pak")
+        for pair in ("bilibili-global", "cn-global"):
+            self.put(f".ww_manager/diff_cache/delta/{pair}/patch.bin")
+
+        targets = {target.key: target for target in clean.server_targets(self.root)}
+
+        self.assertEqual(set(targets), {"server:cn", "server:bilibili", "server:global"})
+        self.assertEqual(
+            [path.name for path in targets["server:global"].paths],
+            ["global", "bilibili-global", "cn-global"],
+        )
+        self.assertEqual([path.name for path in targets["server:bilibili"].paths], ["bilibili", "bilibili-global"])
+        self.assertEqual(targets["server:cn"].cleanup, clean.CLEANUP_DELTA)
+
+    def test_server_targets_keep_delta_without_cached_server(self):
+        self.put(".ww_manager/diff_cache/delta/cn-bilibili/patch.bin")
+
+        targets = clean.server_targets(self.root)
+
+        self.assertEqual([target.key for target in targets], ["server:delta"])
+
+    def test_remove_target_deletes_paths_and_prunes_delta_manifest(self):
+        self.put(".ww_manager/diff_cache/global/Client/Content/Paks/a.pak")
+        self.put(".ww_manager/diff_cache/delta/global-cn/patch.bin")
+        self.put(".ww_manager/diff_cache/delta/cn-bilibili/patch.bin")
+        manifest = self.tool / "diff_cache/delta/manifest.json"
+        manifest.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "global->cn": {"files": 1, "downloads": 0},
+                    "cn->bilibili": {"files": 2, "downloads": 1},
+                }
+            ),
+            encoding="utf-8",
+        )
+        target = next(item for item in clean.server_targets(self.root) if item.key == "server:global")
+
+        freed = clean.remove_target(self.root, target)
+
+        self.assertFalse((self.diff / "global").exists())
+        self.assertFalse((self.diff / "delta/global-cn").exists())
+        self.assertTrue((self.diff / "delta/cn-bilibili").exists())
+        self.assertEqual(freed.files, 2)
+        kept = json.loads(manifest.read_text(encoding="utf-8"))
+        self.assertEqual(set(kept), {"version", "cn->bilibili"})
+
+    def test_digest_targets_clear_verification_record(self):
+        self.put(".ww_manager/md5_cache.json", b"{}")
+        self.put(".ww_manager/md5_cache_resource_hd.json", b"{}")
+        (self.tool / "state.json").write_text(
+            json.dumps({"active_tier": "hd", "verified": {"server": "bilibili", "tier": "hd", "fingerprint": "abc"}}),
+            encoding="utf-8",
+        )
+
+        targets = clean.digest_targets(self.root)
+
+        self.assertEqual(len(targets), 1)
+        self.assertEqual(targets[0].cleanup, clean.CLEANUP_DIGEST)
+        self.assertEqual(len(targets[0].paths), 2)
+        clean.remove_target(self.root, targets[0])
+
+        self.assertFalse((self.tool / "md5_cache.json").exists())
+        state = json.loads((self.tool / "state.json").read_text(encoding="utf-8"))
+        self.assertNotIn("verified", state)
+        self.assertEqual(state["active_tier"], "hd")
+
+    def test_tier_targets_only_list_present_tiers(self):
+        targets = clean.tier_targets(self.root, ["hd"])
+
+        self.assertEqual([target.key for target in targets], ["tier:hd"])
+        self.assertEqual(targets[0].tier, "hd")
+        with self.assertRaises(ConfigError):
+            clean.remove_target(self.root, targets[0])
+
+    def test_measure_counts_repeated_path_once(self):
+        self.put(".ww_manager/diff_cache/global/a.pak", b"12345")
+
+        usage = clean.measure([self.diff / "global", self.diff / "global"])
+
+        self.assertEqual(usage.files, 1)
+        self.assertEqual(usage.logical, 5)
+        self.assertGreaterEqual(usage.exclusive + usage.shared, 0)
+
+    def test_describe_usage_marks_empty_targets(self):
+        self.assertEqual(clean.describe_usage(clean.Usage()), "无可删除内容")
+        self.assertEqual(clean.describe_usage(clean.Usage(2, 2048, 4096, 0)), "释放 4.00 KiB")
+
+    def test_describe_usage_keeps_shared_blocks_short(self):
+        self.assertEqual(
+            clean.describe_usage(clean.Usage(files=3, logical=4096, exclusive=0, shared=8192)),
+            "不释放 · 共用 8.00 KiB",
+        )
+        self.assertEqual(
+            clean.describe_usage(clean.Usage(files=3, logical=8192, exclusive=1024, shared=2048)),
+            "释放 1.00 KiB · 共用 2.00 KiB",
+        )
+
+    def test_usage_style_marks_reclaimable_and_shared(self):
+        self.assertEqual(clean.usage_style(clean.Usage(files=1, logical=1, exclusive=1)), "green")
+        self.assertEqual(clean.usage_style(clean.Usage(files=1, logical=1, exclusive=0, shared=1)), "yellow")
+        self.assertEqual(clean.usage_style(clean.Usage()), "")
+
+
+class CleanCommandTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="ww-clean-cli-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / ".ww_manager/diff_cache/global").mkdir(parents=True)
+        (self.root / ".ww_manager/diff_cache/global/a.pak").write_bytes(b"x" * 16)
+        self.manager = Mock(spec=WGameManager)
+        self.manager.game_folder = self.root
+        self.manager.resource_tier_status.return_value = []
+        self.factory = self.start_patch("ww_manager.cli.WGameManager", return_value=self.manager)
+        self.terminal = self.start_patch("ww_manager.commands.interactive.interactive_terminal", return_value=False)
+        self.menu = self.start_patch("ww_manager.commands.interactive.build_selection_menu")
+        self.confirm = self.start_patch("ww_manager.commands.interactive.confirm_clean", return_value=True)
+        self.start_patch("ww_manager.cli._auto_install_completion")
+        self.start_patch("ww_manager.cli.setup_logging")
+        self.start_patch("ww_manager.cli.check_pypi_version_silent")
+        self.start_patch(
+            "ww_manager.cli.load_app_config",
+            return_value={"default_path": str(self.root)},
+        )
+
+    def start_patch(self, target, **kwargs):
+        patcher = patch(target, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def invoke(self, *args):
+        return CliRunner().invoke(app, list(args))
+
+    def test_non_interactive_prints_category_summary(self):
+        result = self.invoke("clean")
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("服务器差异缓存", result.output)
+        self.assertIn("摘要缓存", result.output)
+
+    def test_menu_flow_deletes_selected_target_after_confirm(self):
+        self.terminal.return_value = True
+        self.menu.return_value.run.side_effect = [
+            MenuOption(clean.CATEGORY_SERVERS, "服务器差异缓存"),
+            MenuOption("server:global", "国际服 · 差异缓存"),
+            None,
+        ]
+
+        result = self.invoke("clean")
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        # 删完之后二级菜单会重算占用并回到一级菜单等下一次选择。
+        self.assertEqual(self.menu.call_count, 3)
+        self.assertIn("清理什么资源", self.menu.call_args_list[0].kwargs["title"])
+        self.assertEqual(self.menu.call_args_list[1].kwargs["title"], "服务器差异缓存")
+        self.assertEqual(self.menu.call_args_list[1].kwargs["shortcuts"], interactive.BACK_SHORTCUTS)
+        options = self.menu.call_args_list[1].args[0]
+        chosen = next(option for option in options if option.key == "server:global")
+        self.assertIn("释放", chosen.description)
+        self.assertEqual(chosen.details, "", "菜单只留一行占用说明，路径在确认页列出")
+        prompt = self.confirm.call_args.args[0]
+        self.assertEqual(prompt.label, "国际服")
+        self.assertEqual(prompt.key, "server:global")
+        self.assertIn(str(self.root / ".ww_manager/diff_cache/global"), prompt.paths[0].as_posix())
+        self.assertNotIn("diff_cache", chosen.details)
+        self.assertFalse((self.root / ".ww_manager/diff_cache/global").exists())
+
+    def test_yes_skips_confirmation(self):
+        self.terminal.return_value = True
+        self.menu.return_value.run.side_effect = [
+            MenuOption(clean.CATEGORY_SERVERS, "服务器差异缓存"),
+            MenuOption("server:global", "国际服 · 差异缓存"),
+            None,
+        ]
+
+        result = self.invoke("clean", "--yes")
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.confirm.assert_not_called()
+        self.assertFalse((self.root / ".ww_manager/diff_cache/global").exists())
+
+    def test_empty_category_reports_nothing_to_clean(self):
+        self.terminal.return_value = True
+        self.menu.return_value.run.side_effect = [MenuOption(clean.CATEGORY_TEMPS, "临时文件"), None]
+
+        result = self.invoke("clean")
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(self.menu.call_count, 2)
+        self.assertIn("清理什么资源", self.menu.call_args_list[1].kwargs["title"])
+
+    def test_back_shortcut_returns_to_category_menu_without_deleting(self):
+        self.terminal.return_value = True
+        self.menu.return_value.run.side_effect = [
+            MenuOption(clean.CATEGORY_SERVERS, "服务器差异缓存"),
+            MenuOption("server:global", "国际服 · 差异缓存", action="back"),
+            None,
+        ]
+
+        result = self.invoke("clean")
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(self.menu.call_args_list[2].kwargs["title"], "清理什么资源")
+        self.assertTrue((self.root / ".ww_manager/diff_cache/global/a.pak").exists())
+        self.confirm.assert_not_called()
