@@ -1,4 +1,4 @@
-"""缓存目录统计：逻辑大小、分配块回退与 btrfs 独占大小解析。"""
+"""规模统计：逻辑大小、分配块回退、btrfs 独占/共用两列解析。"""
 
 import subprocess
 import tempfile
@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ww_manager.base.disk_usage import _btrfs_exclusive_size, directory_usage
+from ww_manager.base.disk_usage import _btrfs_usage, directory_usage, human_size, subtree_usage
 
 
 class DirectoryUsageTests(unittest.TestCase):
@@ -15,7 +15,7 @@ class DirectoryUsageTests(unittest.TestCase):
             root = Path(tmp)
             (root / "a").write_bytes(b"x" * 10)
             (root / "b").write_bytes(b"y" * 20)
-            with patch("ww_manager.base.disk_usage._btrfs_exclusive_size", return_value=None):
+            with patch("ww_manager.base.disk_usage._btrfs_usage", return_value=None):
                 files, logical, actual = directory_usage(root)
         self.assertEqual(files, 2)
         self.assertEqual(logical, 30)
@@ -25,12 +25,34 @@ class DirectoryUsageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="ww-usage-") as tmp:
             root = Path(tmp)
             (root / "a").write_bytes(b"x")
-            with patch("ww_manager.base.disk_usage._btrfs_exclusive_size", return_value=123):
+            with patch("ww_manager.base.disk_usage._btrfs_usage", return_value=(123, 456)):
                 files, _logical, actual = directory_usage(root)
+                _files, _logical, exclusive, shared = subtree_usage(root)
         self.assertEqual(files, 1)
         self.assertEqual(actual, 123)
+        self.assertEqual((exclusive, shared), (123, 456))
 
-    def test_btrfs_raw_output_parses_exclusive_column(self):
+    def test_file_usage_uses_btrfs_numbers(self):
+        with tempfile.TemporaryDirectory(prefix="ww-usage-") as tmp:
+            path = Path(tmp) / "a.bin"
+            path.write_bytes(b"x" * 10)
+            with patch("ww_manager.base.disk_usage._btrfs_usage", return_value=(7, 3)):
+                files, logical, exclusive, shared = subtree_usage(path)
+        self.assertEqual((files, logical, exclusive, shared), (1, 10, 7, 3))
+
+    def test_file_usage_falls_back_to_blocks(self):
+        with tempfile.TemporaryDirectory(prefix="ww-usage-") as tmp:
+            path = Path(tmp) / "a.bin"
+            path.write_bytes(b"x" * 10)
+            with patch("ww_manager.base.disk_usage._btrfs_usage", return_value=None):
+                _files, _logical, exclusive, shared = subtree_usage(path)
+        self.assertGreaterEqual(exclusive, 0)
+        self.assertEqual(shared, 0)
+
+    def test_missing_path_is_empty(self):
+        self.assertEqual(subtree_usage(Path("/nonexistent/ww-usage")), (0, 0, 0, 0))
+
+    def test_btrfs_raw_output_parses_exclusive_and_shared(self):
         completed = subprocess.CompletedProcess(
             args=["btrfs"],
             returncode=0,
@@ -40,7 +62,7 @@ class DirectoryUsageTests(unittest.TestCase):
             patch("ww_manager.base.disk_usage.shutil.which", return_value="/usr/bin/btrfs"),
             patch("ww_manager.base.disk_usage.subprocess.run", return_value=completed),
         ):
-            self.assertEqual(_btrfs_exclusive_size(Path("/tmp/cache")), 40)
+            self.assertEqual(_btrfs_usage(Path("/tmp/cache")), (40, 60))
 
     def test_btrfs_failure_returns_none(self):
         completed = subprocess.CompletedProcess(args=["btrfs"], returncode=1, stdout="", stderr="not btrfs")
@@ -48,7 +70,16 @@ class DirectoryUsageTests(unittest.TestCase):
             patch("ww_manager.base.disk_usage.shutil.which", return_value="/usr/bin/btrfs"),
             patch("ww_manager.base.disk_usage.subprocess.run", return_value=completed),
         ):
-            self.assertIsNone(_btrfs_exclusive_size(Path("/tmp/cache")))
+            self.assertIsNone(_btrfs_usage(Path("/tmp/cache")))
+
+    def test_btrfs_missing_binary_returns_none(self):
+        with patch("ww_manager.base.disk_usage.shutil.which", return_value=None):
+            self.assertIsNone(_btrfs_usage(Path("/tmp/cache")))
+
+    def test_human_size_switches_units(self):
+        self.assertEqual(human_size(512), "512 B")
+        self.assertEqual(human_size(2048), "2.00 KiB")
+        self.assertEqual(human_size(5 * 1024**3), "5.00 GiB")
 
 
 if __name__ == "__main__":

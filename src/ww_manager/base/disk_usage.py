@@ -1,7 +1,13 @@
-"""缓存目录的规模统计。
+"""缓存目录与文件的规模统计。
 
-逻辑大小是文件长度之和；独占空间在 btrfs 上取 btrfs filesystem du 的独占字节数
-（reflink 共享块不计入），其他文件系统累加分配块。
+逻辑大小是文件长度之和。真实占用分两个口径：
+
+- 独占：只被这组路径引用的数据块，删掉即刻腾出；
+- 共用：同时被别处引用的块（reflink 复制、硬链接），单独删除不腾空间，
+  要和另一份引用一起删才释放。
+
+btrfs 上两个数取自 btrfs filesystem du；其他文件系统没有共享块概念，
+独占按分配块累加，共用恒为 0。
 """
 
 import os
@@ -11,16 +17,16 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 
-def _btrfs_exclusive_size(directory: Path) -> Optional[int]:
-    """btrfs 下取独占字节数；命令不可用或输出异常时返回 None。"""
+def _btrfs_usage(path: Path) -> Optional[Tuple[int, int]]:
+    """btrfs 下的 (独占字节数, 共用字节数)；命令不可用或输出异常时返回 None。"""
     if shutil.which("btrfs") is None:
         return None
     try:
         result = subprocess.run(
-            ["btrfs", "filesystem", "du", "-s", "--raw", str(directory)],
+            ["btrfs", "filesystem", "du", "-s", "--raw", str(path)],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=60,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -31,33 +37,63 @@ def _btrfs_exclusive_size(directory: Path) -> Optional[int]:
     if len(lines) < 2:
         return None
     try:
-        return int(lines[-1].split()[1])
+        exclusive, shared = lines[-1].split()[1:3]
+        return int(exclusive), int(shared)
     except (IndexError, ValueError):
         return None
 
 
-def directory_usage(directory: Path) -> Tuple[int, int, int]:
-    """返回 (文件数, 逻辑字节数, 独占空间字节数)。
-
-    btrfs 的独占空间不含与其他文件共享的 extent；其他文件系统用
-    st_blocks * 512。reflink 下逻辑大小会明显大于独占空间，显示时必须
-    把两个值分开。
-    """
-    if not directory.exists():
-        return 0, 0, 0
+def _walk_sizes(path: Path) -> Tuple[int, int, int]:
+    """目录树的 (文件数, 逻辑字节数, 分配块字节数)；跳过软链接。"""
     files = 0
     logical = 0
     allocated = 0
-    for root, _dirs, names in os.walk(directory):
+    for root, _dirs, names in os.walk(path):
         for name in names:
-            path = Path(root) / name
+            entry = Path(root) / name
             try:
-                stat = path.stat()
+                stat = entry.stat()
             except OSError:
                 continue
-            if not path.is_symlink():
-                files += 1
-                logical += stat.st_size
-                allocated += stat.st_blocks * 512
-    exclusive = _btrfs_exclusive_size(directory)
-    return files, logical, exclusive if exclusive is not None else allocated
+            if entry.is_symlink():
+                continue
+            files += 1
+            logical += stat.st_size
+            allocated += stat.st_blocks * 512
+    return files, logical, allocated
+
+
+def subtree_usage(path: Path) -> Tuple[int, int, int, int]:
+    """返回 (文件数, 逻辑字节数, 独占字节数, 共用字节数)。
+
+    接受文件与目录：btrfs 上两者都有独占/共用口径，其它文件系统退化成
+    分配块，共用恒为 0。
+    """
+    if not path.exists():
+        return 0, 0, 0, 0
+    if not path.is_dir():
+        try:
+            stat = path.stat()
+        except OSError:
+            return 0, 0, 0, 0
+        measured = _btrfs_usage(path)
+        exclusive, shared = measured if measured else (stat.st_blocks * 512, 0)
+        return 1, stat.st_size, exclusive, shared
+    files, logical, allocated = _walk_sizes(path)
+    measured = _btrfs_usage(path)
+    exclusive, shared = measured if measured else (allocated, 0)
+    return files, logical, exclusive, shared
+
+
+def directory_usage(directory: Path) -> Tuple[int, int, int]:
+    """返回 (文件数, 逻辑字节数, 独占空间字节数)。"""
+    files, logical, exclusive, _shared = subtree_usage(directory)
+    return files, logical, exclusive
+
+
+def human_size(size: int) -> str:
+    """紧凑尺寸文案：按 GiB/MiB/KiB 自适应，低于 1 KiB 时用字节。"""
+    for unit, scale in (("GiB", 1024**3), ("MiB", 1024**2), ("KiB", 1024)):
+        if size >= scale:
+            return f"{size / scale:.2f} {unit}"
+    return f"{size} B"

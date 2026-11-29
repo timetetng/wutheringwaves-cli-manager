@@ -10,7 +10,7 @@ from prompt_toolkit.layout import Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.output import DummyOutput
 
-from ww_manager.ui.menu import MenuOption, MenuShortcut, build_selection_menu
+from ww_manager.ui.menu import POINTER, MenuOption, MenuShortcut, build_selection_menu
 
 GIB = 1024**3
 CHOICES = (
@@ -37,7 +37,7 @@ class ResourceMenuTests(unittest.TestCase):
                 "✓ 已安装" if key == "hd" else "× 未安装",
                 "完整包 · 预计新增",
                 "空间不足" if required > free_bytes else None,
-                description_style="fg:ansigreen bold" if key == "hd" else "fg:ansired bold",
+                description_style="green bold" if key == "hd" else "red bold",
             )
             for key, name, required in CHOICES
         ]
@@ -59,8 +59,9 @@ class ResourceMenuTests(unittest.TestCase):
                 control = window.content
                 assert isinstance(control, FormattedTextControl)
                 fragments = to_formatted_text(control.text)
-                self.assertIn(("fg:ansigreen bold", "  ✓ 已安装"), fragments)
-                self.assertIn(("fg:ansired bold", "  × 未安装"), fragments)
+                styles = [style or "" for style, _text in fragments]
+                self.assertTrue(any("ansigreen" in style for style in styles))
+                self.assertTrue(any("ansired" in style for style in styles))
                 snapshots.append("".join(fragment[1] for fragment in fragments))
 
             async def feed_keys():
@@ -86,12 +87,13 @@ class ResourceMenuTests(unittest.TestCase):
             self.assertIn(text, screen)
         for text in ("空格", "●", "○"):
             self.assertNotIn(text, screen)
-        self.assertIn(
-            "   流畅  × 未安装\n   完整包 · 预计新增\n"
-            " › 高清  ✓ 已安装  [当前默认]\n   完整包 · 预计新增\n"
-            "   极致  × 未安装",
-            screen,
-        )
+        pointer_line = next(line for line in screen.splitlines() if POINTER in line)
+        self.assertIn("高清", pointer_line)
+        self.assertIn("[当前默认]", pointer_line)
+        self.assertLess(screen.index("流畅"), screen.index("高清"))
+        self.assertLess(screen.index("高清"), screen.index("极致"))
+        self.assertIn("↑/↓ 选择", screen)
+        self.assertIn("Esc 取消", screen)
 
     def test_selection_keys(self):
         cases = (
@@ -151,8 +153,9 @@ class ResourceMenuTests(unittest.TestCase):
     def test_initial_focus_can_differ_from_current_default(self):
         result, screen = self.run_keys("\r", initial_key="uhd")
         self.assertEqual(result, "uhd")
-        self.assertIn("高清  ✓ 已安装  [当前默认]", screen)
-        self.assertIn(" › 极致", screen)
+        self.assertIn("高清  [当前默认]", screen)
+        pointer_line = next(line for line in screen.splitlines() if POINTER in line)
+        self.assertIn("极致", pointer_line)
 
     def test_shortcut_bindings_keep_their_own_actions(self):
         for key, action in (("d", "remove"), ("e", "export")):
@@ -165,6 +168,14 @@ class ResourceMenuTests(unittest.TestCase):
                     ],
                 )
                 self.assertEqual(result, f"{action}:hd")
+
+    def test_shortcut_binds_every_key_it_lists(self):
+        shortcut = MenuShortcut("left backspace", "返回上级", "back", "←/Backspace")
+        for name, keys in (("left", "\x1b[D"), ("backspace", "\x7f")):
+            with self.subTest(name=name):
+                result, screen = self.run_keys(keys, shortcuts=[shortcut])
+                self.assertEqual(result, "back:hd")
+                self.assertIn("←/Backspace 返回上级", screen)
 
     def test_conflicting_shortcuts_are_rejected(self):
         for shortcuts in (

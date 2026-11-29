@@ -16,6 +16,7 @@ from typing_extensions import Annotated
 from ww_manager.base.appconfig import load_app_config, save_app_config
 from ww_manager.base.http import request_json
 from ww_manager.base.versions import parse_version
+from ww_manager.commands import clean as clean_commands
 from ww_manager.commands import interactive
 from ww_manager.commands import log as log_commands
 from ww_manager.commands import status as status_commands
@@ -472,6 +473,36 @@ def incremental(
     用法与 ww predownload 一致：下载增量包，应用时使用 'apply'。
     """
     _run_incremental(ctx, action, apply_flag, config_url, force_space=force)
+
+
+@app.command()
+def clean(
+    ctx: typer.Context,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="选中后不再确认，直接删除")] = False,
+):
+    """清理磁盘资源
+
+    不带参数进入菜单：先选类别（服务器差异缓存、下载缓存、画质档位、摘要缓存、
+    临时文件），再选具体项；列表里显示实际占用，删除前列出完整路径并要求确认。
+    只删工具托管目录与档位目录，不碰游戏本体。
+    当前正在使用的服务器不能删：切换是把目标服补丁打在源服文件上，
+    要先 ww checkout 到其它服务器，源服那份资源才不再被引用。
+    本机只有这一个服时，选它等于卸载游戏本体（删游戏目录里除 .ww_manager
+    以外的全部内容，需键入服务器名确认）。
+    非交互环境只打印各类实际占用。
+    """
+    path = get_game_path(ctx)
+    try:
+        mgr = WGameManager(path, detect_server(path))
+        if interactive.interactive_terminal():
+            interactive.run_clean_menu(mgr, assume_yes=yes)
+            return
+        active = detect_server(path, None)
+        for line in clean_commands.render_summary(mgr.game_folder, interactive.installed_tiers(mgr), active):
+            typer.echo(line)
+    except (WWError, OSError) as e:
+        typer.secho(f"清理失败: {e}", fg="red")
+        raise typer.Exit(1) from None
 
 
 @app.command()

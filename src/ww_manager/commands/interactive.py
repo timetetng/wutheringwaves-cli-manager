@@ -2,14 +2,18 @@
 
 import logging
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING, List, Optional
 
 import typer
 from prompt_toolkit.application import Application
 
+from ww_manager.base.disk_usage import human_size
 from ww_manager.base.errors import WWError
 from ww_manager.base.paths import tier_content_dir
+from ww_manager.commands import clean
 from ww_manager.commands.checkout.policy import CACHE_MODES, DEFAULT_CACHE_MODE
+from ww_manager.config import SERVER_NAMES
 from ww_manager.game.launcher import detect_server
 from ww_manager.game.tiers import DEFAULT_TIER, TIER_INSTALLED, TIER_MENU_ORDER, TIER_NAMES, tier_state_label
 from ww_manager.ui.menu import MenuOption, MenuShortcut, build_selection_menu
@@ -18,8 +22,6 @@ if TYPE_CHECKING:  # 仅供类型标注：真实对象由 cli.py 注入，避免
     from ww_manager.core import WGameManager
 
 logger = logging.getLogger("WW_Manager")
-
-SERVER_NAMES = {"cn": "官服", "bilibili": "哔哩哔哩服", "global": "国际服"}
 
 
 def interactive_terminal() -> bool:
@@ -71,7 +73,7 @@ def select_cache_mode(*, current: str = DEFAULT_CACHE_MODE) -> Optional[str]:
             details = "不建立源服完整缓存；切换时应用补丁，通常比完整缓存慢"
         else:
             details = "支持 reflink 时用完整缓存，否则用补丁缓存"
-        style = "fg:ansigreen bold" if mode == "full" else ""
+        style = "green bold" if mode == "full" else ""
         options.append(MenuOption(mode, label, description=description, details=details, description_style=style))
     choice = run_menu(
         build_selection_menu(
@@ -154,7 +156,7 @@ def run_resource_menu(manager: "WGameManager", *, force_space: bool = False) -> 
                     description=description,
                     details=details,
                     blocked_reason=blocked,
-                    description_style="fg:ansigreen bold" if row["installed"] else "fg:ansired bold",
+                    description_style="green bold" if row["installed"] else "red bold",
                 )
             )
         space = f"{free / 1024**3:.2f} GiB" if free is not None else "未知（无法检查）"
@@ -183,6 +185,113 @@ def run_resource_menu(manager: "WGameManager", *, force_space: bool = False) -> 
         row = next(row for row in rows if row["tier"] == selected.key)
         manager.select_resource_tier(selected.key, row["prepared"], force_space=force_space)
         return
+
+
+def installed_tiers(manager: "WGameManager") -> List[str]:
+    """有目录或版本记录的档位；清理菜单只列这些，不展示空项。"""
+    return [row["tier"] for row in manager.resource_tier_status() if row["present"] or row["version"]]
+
+
+def relative_to_game(game_folder: Path, path: Path) -> str:
+    """菜单里的路径按游戏目录相对显示，确认提示里再给绝对路径。"""
+    try:
+        return path.resolve().relative_to(Path(game_folder).resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def confirm_clean(target: "clean.CleanTarget", usage: "clean.Usage") -> bool:
+    """把要删的路径与占用逐条列出，默认不删；卸载游戏本体要求键入服务器名。"""
+    lines = [
+        f"确定删除「{target.label}」吗？",
+        f"可释放: {human_size(usage.exclusive)}（{usage.files} 个文件，逻辑 {human_size(usage.logical)}）",
+    ]
+    if usage.shared:
+        lines.append(f"另有 {human_size(usage.shared)} 与其它资源共用同一份数据块，只删这一项不会腾出这部分空间")
+    lines.append("将删除:")
+    lines.extend(f"  {path}" for path in target.paths if path.exists())
+    if target.cleanup == clean.CLEANUP_UNINSTALL:
+        lines.append(f"删除游戏本体后需要重新下载。输入服务器名 {target.server} 确认:")
+        try:
+            answer = typer.prompt("\n".join(lines), default="", show_default=False)
+        except (typer.Abort, EOFError, KeyboardInterrupt):
+            return False
+        return answer.strip() == target.server
+    try:
+        return typer.confirm("\n".join(lines), default=False)
+    except (typer.Abort, EOFError, KeyboardInterrupt):
+        return False
+
+
+# 二级菜单返回上级；Esc 仍是退出整个菜单。
+BACK_SHORTCUTS = (MenuShortcut("left backspace", "返回上级", "back", "←/Backspace"),)
+
+
+def _clean_block_reason(target: "clean.CleanTarget", usage: "clean.Usage") -> Optional[str]:
+    """当前服与空目标都不可确认；当前服的提示要把下一步命令写清楚。"""
+    if target.active:
+        return "当前正在使用该服务器，请先 ww checkout 到其它服务器"
+    return "没有可删除的内容" if usage.empty else None
+
+
+def run_clean_menu(manager: "WGameManager", *, assume_yes: bool = False) -> None:
+    """两级菜单：先选类别，选中后才统计该类各项的占用。"""
+    while True:
+        category = run_menu(
+            build_selection_menu(
+                [
+                    MenuOption(key, label, description=description)
+                    for key, (label, description) in clean.CATEGORY_LABELS.items()
+                ],
+                None,
+                title="清理什么资源",
+            )
+        )
+        if category is None:
+            return
+        if not run_clean_category(manager, category.key, assume_yes=assume_yes):
+            return
+
+
+def run_clean_category(manager: "WGameManager", category: str, *, assume_yes: bool = False) -> bool:
+    """二级菜单：返回 True 表示回到一级，False 表示退出整个菜单。
+
+    删除完成后重算占用并留在二级菜单，方便连续清理同类资源。
+    """
+    label = clean.CATEGORY_LABELS[category][0]
+    active = local_server(manager.game_folder)
+    while True:
+        targets = clean.category_targets(manager.game_folder, category, installed_tiers(manager), active)
+        if not targets:
+            logger.info("没有可清理的内容")
+            return True
+        usages = {target.key: clean.measure(target.paths) for target in targets}
+        options = [
+            MenuOption(
+                target.key,
+                target.label,
+                description=clean.describe_usage(usages[target.key]),
+                blocked_reason=_clean_block_reason(target, usages[target.key]),
+                description_style=clean.usage_style(usages[target.key]),
+            )
+            for target in targets
+        ]
+        selected = run_menu(build_selection_menu(options, None, title=label, shortcuts=BACK_SHORTCUTS))
+        if selected is None:
+            return False
+        if selected.action == "back":
+            return True
+        target = next(item for item in targets if item.key == selected.key)
+        if not assume_yes and not confirm_clean(target, usages[target.key]):
+            continue
+        if target.cleanup == clean.CLEANUP_TIER and target.tier:
+            manager.remove_resource_tier(target.tier)
+            continue
+        freed = clean.remove_target(manager.game_folder, target)
+        if freed.exclusive:
+            logger.info(f"已删除 {target.label}，释放 {human_size(freed.exclusive)}")
+        else:
+            logger.info(f"已删除 {target.label}；数据块仍被其它资源引用，暂时没有腾出空间")
 
 
 def require_interactive(hint: str) -> None:

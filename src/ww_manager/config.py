@@ -11,6 +11,9 @@ from typing import Optional
 # 目录与清单文件名在 layout；涉及国际服的切换走尾部字节区间差分。
 DIFF_CACHE_SERVERS = ("cn", "bilibili")
 
+# 三服的中文名：菜单、状态表与清理确认共用这一份。
+SERVER_NAMES = {"cn": "官服", "bilibili": "哔哩哔哩服", "global": "国际服"}
+
 
 def parse_major_minor(version: Optional[str]) -> Optional[tuple]:
     """把版本号解析成 (major, minor)，如 "3.6.0" -> (3, 6)。

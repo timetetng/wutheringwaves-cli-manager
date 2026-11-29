@@ -30,7 +30,7 @@ def demo_options(free_bytes: int):
             key=tier,
             label=f"{tier.upper()} · {name}",
             description="✓ 已安装 · v3.7.1" if tier == "hd" else "× 未安装",
-            description_style="fg:ansigreen bold" if tier == "hd" else "fg:ansired bold",
+            description_style="green bold" if tier == "hd" else "red bold",
             details=f"完整包 {format_size(total)} · 预计新增 {format_size(required)}",
             blocked_reason=f"空间不足，拒绝下载 {tier.upper()}" if required > free_bytes else None,
         )
