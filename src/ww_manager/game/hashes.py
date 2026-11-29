@@ -6,8 +6,9 @@
 import json
 import logging
 import threading
+from contextlib import suppress
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Iterable, Optional
 
 from ww_manager.base.verify import safe_file_md5
 
@@ -21,6 +22,32 @@ class MD5Cache:
         self.cache: Dict[str, Dict[str, Any]] = self._load()
         self._updated = False
         self._lock = threading.Lock()
+        self._absorbed: list[Path] = []
+
+    def absorb(self, paths: Iterable[Path]) -> int:
+        """把旧的分档位摘要文件并入这本缓存，下次 save 成功后删除旧文件。
+
+        两份存储都是同一格式、同一个相对路径键；合并时已有的条目优先。
+        """
+        merged = 0
+        for raw in paths:
+            path = Path(raw)
+            if path == self.cache_path or not path.is_file():
+                continue
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = None
+            if isinstance(data, dict):
+                with self._lock:
+                    for rel, entry in data.items():
+                        if isinstance(entry, dict) and rel not in self.cache:
+                            self.cache[rel] = entry
+                            merged += 1
+            self._absorbed.append(path)
+        if merged:
+            self._updated = True
+        return merged
 
     def _load(self) -> Dict[str, Any]:
         if self.cache_path.exists():
@@ -43,6 +70,11 @@ class MD5Cache:
             logger.debug("MD5 缓存已保存")
         except Exception as e:
             logger.error(f"保存 MD5 缓存失败: {e}")
+            return
+        for path in self._absorbed:
+            with suppress(OSError):
+                path.unlink()
+        self._absorbed.clear()
 
     def get(self, file_path: Path, *, on_bytes: Optional[Callable[[int], None]] = None) -> Optional[str]:
         """取摘要：命中缓存直接返回，未命中则现算（现算时按块回报 on_bytes，供进度条使用）。"""

@@ -41,9 +41,9 @@ class CliHelpTests(unittest.TestCase):
 
     def test_subcommand_help_keeps_menu_and_safety_details(self):
         examples = {
-            "download": ("不带参数", "服务器", "画质", "--allow-untested", "--force"),
+            "download": ("不带参数", "服务器", "画质", "--force"),
             "resource": ("按 d", "删除", "确认", "--force-md5", "--remove"),
-            "checkout": ("不带参数", "差异缓存", "--force-sync", "--allow-untested"),
+            "checkout": ("不带参数", "差异缓存", "--force-sync"),
             "predownload": ("--apply", "维护", "--force"),
         }
         for command, expected in examples.items():
@@ -52,6 +52,7 @@ class CliHelpTests(unittest.TestCase):
                 self.assertEqual(result.exit_code, 0, result.output)
                 for text in expected:
                     self.assertIn(text, result.output)
+                self.assertNotIn("allow-untested", result.output)
 
     def test_hidden_alias_still_has_help(self):
         result = self.runner.invoke(app, ["incremental", "--help"])

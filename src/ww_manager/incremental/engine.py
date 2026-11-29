@@ -65,6 +65,7 @@ from ww_manager.incremental.protocol import (
 )
 from ww_manager.incremental.run import ApplyRun, ApplyStats
 from ww_manager.incremental.scheduler import APPLY_MAX_WORKERS, DownloadBatch, run_apply_jobs
+from ww_manager.ui.console import console as shared_console
 from ww_manager.ui.progress import (
     GroupActivityTracker,
     create_apply_progress,
@@ -1618,6 +1619,7 @@ class IncrementalManager:
             TimeRemainingColumn(),
             expand=True,
             transient=True,
+            console=shared_console,
         ) as progress:
             status = check_files(
                 [
@@ -1682,6 +1684,7 @@ class IncrementalManager:
             TransferSpeedColumn(),
             TimeRemainingColumn(),
             transient=True,
+            console=shared_console,
         ) as progress:
             overall_task = progress.add_task("修复文件", total=total_size)
 

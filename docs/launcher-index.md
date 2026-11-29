@@ -163,4 +163,3 @@ print('schema:', '3.7 老结构' if 'default' in d else '3.8+ 新结构')
   apply 会在迁移前中止。
 - 国际服地址为 <appId>_<appKey>/G153/official/index.json，resourcePacks 的 common/sd/hd/uhd
   与 patchConfig 齐全，走与国服相同的分包增量路径。
-- --allow-untested 已废弃，接受该参数但不产生作用。

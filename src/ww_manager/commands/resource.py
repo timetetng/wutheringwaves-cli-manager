@@ -42,6 +42,7 @@ class ResourceDeps(Protocol):
 
     game_folder: Path
     server_type: str
+    md5_cache: MD5Cache
 
     def _managed_path(self, relative: str) -> Path: ...
     def _read_local_config(self) -> Dict[str, Any]: ...
@@ -141,7 +142,7 @@ def _resource_download_tasks(
 ) -> List[dict]:
     """校验档位文件并返回需要下载的项；校验走与基础资源同一套并发逻辑。"""
     if cache is None:
-        cache = MD5Cache(deps._managed_path(md5_cache_for_tier(tier)), deps.game_folder)
+        cache = deps.md5_cache
     entries = [
         (item["dest"], deps._managed_path(item["dest"]), int(item["size"]), item["md5"])
         for item in prepared["resources"]
@@ -269,9 +270,8 @@ def _install_resource_tier(
     bundle, version = prepared["bundle"], prepared["version"]
     resources = prepared["resources"]
     cfg = deps._read_local_config()
-    cache_path = deps._managed_path(md5_cache_for_tier(tier))
     if cache is None:
-        cache = MD5Cache(cache_path, deps.game_folder)
+        cache = deps.md5_cache
     if tasks is None:
         logger.info(f"正在校验 {tier.upper()} v{version}: {len(resources)} 个文件")
         tasks = deps._resource_download_tasks(tier, prepared, force_check_md5, cache=cache)
@@ -384,7 +384,7 @@ def resource_tier_status(deps: ResourceDeps) -> List[dict]:
 
 
 def remove_resource_tier(deps: ResourceDeps, tier: str) -> None:
-    """删除用户明确选择的整个档位目录、独立缓存及两处安装记录。"""
+    """删除用户明确选择的整个档位目录、摘要登记及两处安装记录。"""
     tier = deps._validate_tier(tier)
     selection = deps._read_resource_state()
     selection["versions"].pop(tier, None)
@@ -394,16 +394,19 @@ def remove_resource_tier(deps: ResourceDeps, tier: str) -> None:
     deps._write_local_json(STATE, selection)
     cfg = deps._read_local_config()
     directory = deps._managed_path(tier_content_dir(tier))
-    cache = deps._managed_path(md5_cache_for_tier(tier))
-    deps._managed_path(tier_marker(tier))
+    legacy_cache = deps._managed_path(md5_cache_for_tier(tier))
+    prefix = f"{tier_content_dir(tier)}/"
     # 先撤销完整安装标记，即使删除中途失败也不谎报完整。
     deps._unregister_installed_tier(tier, cfg)
     try:
         if directory.exists():
             shutil.rmtree(directory)
-        cache.unlink(missing_ok=True)
+        legacy_cache.unlink(missing_ok=True)
     except OSError as e:
         raise as_context(e, f"删除 {tier.upper()} 档位失败: {e}") from e
+    for relative in [rel for rel in deps.md5_cache.cache if rel.startswith(prefix)]:
+        deps.md5_cache.cache.pop(relative, None)
+    deps.md5_cache.save()
     logger.info(f"已移除 {tier.upper()} 档位；其它档位与基础资源未修改")
 
 

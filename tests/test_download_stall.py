@@ -17,6 +17,7 @@ from ww_manager.base.download import (
     DownloadSession,
     _download_block,
     _download_segmented,
+    _segment_done_bytes,
     _StallGuard,
     _watch_stalls,
     download_single_file,
@@ -145,6 +146,80 @@ class SegmentedRetryTests(unittest.TestCase):
         self.assertEqual(len(attempts), 3)
         self.assertTrue(all(guard is not None for guard in attempts))
         self.assertEqual(len(stalls), 3)
+
+
+class RecordingProgress:
+    """记录进度条收到的更新，用来检查「续传先打底」是否生效。"""
+
+    def __init__(self) -> None:
+        self.adds = []
+        self.updates = []
+        self.removed = []
+
+    def add_task(self, description, total=None, **kwargs):
+        self.adds.append((description, total))
+        return 7
+
+    def update(self, task_id, **kwargs):
+        self.updates.append((task_id, kwargs))
+
+    def remove_task(self, task_id):
+        self.removed.append(task_id)
+
+
+class ResumeProgressTests(unittest.TestCase):
+    def make_state(self, tmp, size, block, blocks, content=None):
+        temp = Path(tmp) / "file.pak.temp"
+        temp.write_bytes(content if content is not None else b"\0" * size)
+        state = Path(str(temp) + ".segments")
+        state.write_text(f"size {size}\nblock {block}\n" + "".join(f"{index}\n" for index in blocks))
+        return temp
+
+    def test_done_bytes_counts_partial_last_block(self) -> None:
+        size, block = 3000, 1024
+        with TemporaryDirectory() as tmp:
+            temp = self.make_state(tmp, size, block, [0, 1, 2])
+            self.assertEqual(_segment_done_bytes(temp, size, block), size)
+
+    def test_done_bytes_is_zero_without_state(self) -> None:
+        with TemporaryDirectory() as tmp:
+            temp = Path(tmp) / "file.pak.temp"
+            temp.write_bytes(b"\0" * 1024)
+            self.assertEqual(_segment_done_bytes(temp, 1024, 1024), 0)
+
+    def test_resume_seeds_progress_before_downloading(self) -> None:
+        size, block = 4096, 1024
+        payload = os.urandom(size)
+        session = DownloadSession(segments=1, max_connections=1, block_size=block, segment_threshold=0, stall_seconds=5)
+
+        def fake_segment(url, temp_file, expected_size, report, block=None, timeout=30, session=None, on_stall=None):
+            temp_file.write_bytes(payload)
+            report(expected_size - 2048)
+            return True
+
+        with TemporaryDirectory() as tmp:
+            # 前两块已完成、后两块是零填充：md5 不符才走分段续传分支。
+            self.make_state(tmp, size, block, [0, 1], content=payload[:2048] + b"\0" * (size - 2048))
+            dest = Path(tmp) / "file.pak"
+            progress = RecordingProgress()
+            with (
+                patch.object(download, "probe_range_support", return_value=size),
+                patch.object(download, "_download_segmented", fake_segment),
+            ):
+                ok = download_single_file(
+                    "http://cdn/x",
+                    dest,
+                    size,
+                    progress=progress,
+                    overall_task_id=0,
+                    expected_md5=md5(payload),
+                    session=session,
+                )
+        self.assertTrue(ok)
+
+        advances = [kwargs["advance"] for task, kwargs in progress.updates if task == 0 and "advance" in kwargs]
+        self.assertEqual(advances[0], 2048, "续传应先按已完成块给总进度打底")
+        self.assertEqual(sum(advances), size, "打底 + 新下载应正好等于文件大小")
 
 
 class SingleFileMessageTests(unittest.TestCase):

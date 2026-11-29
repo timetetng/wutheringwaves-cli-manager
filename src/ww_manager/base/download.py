@@ -11,7 +11,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, List, Optional
 from urllib.request import Request, urlopen
@@ -37,6 +37,11 @@ READ_SIZE = 1024 * 1024
 DEFAULT_STALL_SECONDS = 20
 DEFAULT_STALL_RATE = 8 * 1024
 DEFAULT_GLOBAL_STALL_SECONDS = 60
+
+TEMP_SUFFIX = ".temp"
+SEGMENT_SUFFIX = ".segments"
+# 中间文件修改时间在这个秒数内的不清理：可能是别的进程正在写的下载。
+STALE_TEMP_AGE = 3600.0
 
 
 def _env_int(name: str, default: int) -> int:
@@ -278,6 +283,71 @@ def _load_segment_done(state_path: Path, size: int, block: int) -> Optional[set]
 
 def clear_segment_state(temp_file: Path) -> None:
     _segment_state_path(temp_file).unlink(missing_ok=True)
+
+
+def sweep_stale_temp(root: Path, min_age: float = STALE_TEMP_AGE) -> int:
+    """删除正式文件已存在的下载中间文件，返回删除数量。
+
+    下载成功时中间文件会被替换成正式文件，进程被中断时则留在原地。正式文件
+    存在说明这份中间文件不会再被续传使用。修改时间在 min_age 秒以内的跳过，
+    以免删掉并行进程正在写的下载；正式文件缺失的中间文件是可续传的进度，保留。
+
+    扫描范围是 root 下的全部子目录，跳过软链接与工具托管目录。
+    """
+    removed = 0
+    base = Path(root)
+    if not base.is_dir():
+        return 0
+    now = time.time()
+    for current, directories, files in os.walk(base, followlinks=False):
+        directories[:] = [d for d in directories if not (Path(current) / d).is_symlink()]
+        for name in files:
+            path = Path(current) / name
+            if path.is_symlink():
+                continue
+            if name.endswith(SEGMENT_SUFFIX):
+                # 状态文件跟着中间文件走：中间文件没了，它就是孤儿。
+                if not path.with_name(name[: -len(SEGMENT_SUFFIX)]).exists():
+                    with suppress(OSError):
+                        path.unlink()
+                        removed += 1
+                continue
+            if not name.endswith(TEMP_SUFFIX):
+                continue
+            final = path.with_name(name[: -len(TEMP_SUFFIX)])
+            if not final.is_file():
+                continue
+            try:
+                if now - path.stat().st_mtime < min_age:
+                    continue
+            except OSError:
+                continue
+            for victim in (path, _segment_state_path(path)):
+                with suppress(OSError):
+                    victim.unlink()
+                    removed += 1
+    if removed:
+        logger.info(f"清理下载中间文件: {removed} 个")
+    return removed
+
+
+def _segment_done_bytes(temp_file: Path, expected_size: int, block: int) -> int:
+    """已完成块折合的字节数。
+
+    续传时先用它给进度条打底：否则这些字节会在校验通过那一刻一次性加进总进度，
+    速度显示被冲成几 GB/s。
+    """
+    if expected_size <= 0 or block <= 0 or not temp_file.is_file():
+        return 0
+    done = _load_segment_done(_segment_state_path(temp_file), expected_size, block)
+    if not done:
+        return 0
+    total = 0
+    for index in done:
+        start = index * block
+        if 0 <= start < expected_size:
+            total += min(block, expected_size - start)
+    return total
 
 
 def _prepare_segment_state(temp_file: Path, expected_size: int, block: int) -> set:
@@ -663,7 +733,7 @@ def download_single_file(
                 if resume_support and expected_size >= session.segment_threshold:
                     remote_size = probe_range_support(url)
                     if remote_size == expected_size:
-                        update_progress(0)
+                        update_progress(_segment_done_bytes(temp_file, expected_size, session.block_size))
                         if not _download_segmented(
                             url, temp_file, expected_size, report_bytes, session=session, on_stall=note_stall
                         ):
@@ -868,4 +938,5 @@ __all__ = [
     "format_bytes",
     "probe_range_support",
     "space_shortage",
+    "sweep_stale_temp",
 ]

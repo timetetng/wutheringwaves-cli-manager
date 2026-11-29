@@ -47,13 +47,18 @@ MAX_OTHER_PROBE = 8 * 1024 * 1024
 CHUNK = 1024 * 1024
 MAX_PATCH_BYTES = 64 * 1024 * 1024
 PATCH_RATIO_MIN_SIZE = 1024 * 1024
-# 尾部探测是可选优化，不能用一个 60 秒超时把切换卡死；超时就退回整文件下载。
-PROBE_TIMEOUT = 20.0
-PROBE_DEADLINE = 25.0
-PROBE_BUDGET = 120.0
+# 尾部探测是可选优化：预算别太长，但也不能短到让大 pak 必然超时——那样每次切服都整包重下。
+PROBE_TIMEOUT = 25.0
+PROBE_DEADLINE = 30.0
+PROBE_BUDGET = 180.0
 PROBE_RETRIES = 1
-PROBE_WORKERS = 8
+PROBE_WORKERS = 12
 PROBE_HEADER = 64 * 1024
+# 下载后本地比对的块大小；只读差异块，相同的块直接跳过。
+LOCAL_DIFF_BLOCK = 4 * 1024 * 1024
+# 资源节点选路：拉一小段比吞吐，首个响应快不代表能跑满带宽。
+CDN_SAMPLE_BYTES = 8 * 1024 * 1024
+CDN_PROBE_TIMEOUT = 15.0
 
 
 @dataclass(frozen=True)
@@ -145,6 +150,22 @@ def _parse_pak_footer(data: bytes) -> Optional[Tuple[int, int]]:
     return index_offset, index_size
 
 
+def _runs(offset: int, src: bytes, dst: bytes) -> List[Tuple[int, bytes, bytes]]:
+    """在一段字节里找连续差异，返回 (绝对偏移, 源字节, 目标字节)。"""
+    ranges: List[Tuple[int, bytes, bytes]] = []
+    start = None
+    for i, (a, b) in enumerate(zip(src, dst, strict=False)):
+        if a == b:
+            if start is not None:
+                ranges.append((offset + start, src[start:i], dst[start:i]))
+                start = None
+        elif start is None:
+            start = i
+    if start is not None:
+        ranges.append((offset + start, src[start:], dst[start:]))
+    return ranges
+
+
 def _diff_ranges(local: Path, offset: int, target_tail: bytes) -> List[Tuple[int, bytes, bytes]]:
     """比较本地 [offset:] 与目标尾部，返回 (绝对偏移, 源字节, 目标字节)。"""
     ranges: List[Tuple[int, bytes, bytes]] = []
@@ -159,17 +180,39 @@ def _diff_ranges(local: Path, offset: int, target_tail: bytes) -> List[Tuple[int
         if src_chunk == dst_chunk:
             continue
         # 块内再逐字节找连续差异；典型 pak 只有索引/哈希区不同，块命中率很高。
-        start = None
-        for i, (a, b) in enumerate(zip(src_chunk, dst_chunk, strict=False)):
-            if a == b:
-                if start is not None:
-                    ranges.append((offset + base + start, src_chunk[start:i], dst_chunk[start:i]))
-                    start = None
-            elif start is None:
-                start = i
-        if start is not None:
-            ranges.append((offset + base + start, src_chunk[start:], dst_chunk[start:]))
+        ranges.extend(_runs(offset + base, src_chunk, dst_chunk))
     return ranges
+
+
+def _local_diff_ranges(source: Path, target: Path, size: int) -> Optional[List[Tuple[int, bytes, bytes]]]:
+    """本地逐块比对两个整文件；差异超过补丁上限时返回 None。"""
+    ranges: List[Tuple[int, bytes, bytes]] = []
+    changed = 0
+    with open(source, "rb") as a, open(target, "rb") as b:
+        offset = 0
+        while offset < size:
+            n = min(LOCAL_DIFF_BLOCK, size - offset)
+            src_chunk = a.read(n)
+            dst_chunk = b.read(n)
+            if len(src_chunk) != n or len(dst_chunk) != n:
+                return None
+            if src_chunk != dst_chunk:
+                for base in range(0, n, CHUNK):
+                    s = src_chunk[base : base + CHUNK]
+                    d = dst_chunk[base : base + CHUNK]
+                    if s == d:
+                        continue
+                    changed += sum(1 for x, y in zip(s, d, strict=False) if x != y)
+                    if changed > MAX_PATCH_BYTES:
+                        return None
+                    ranges.extend(_runs(offset + base, s, d))
+            offset += n
+    return ranges
+
+
+def _patch_worth_it(changed: int, size: int) -> bool:
+    """区间补丁值得存吗：太大或占比过高就整份更划算。"""
+    return changed <= MAX_PATCH_BYTES and not (size >= PATCH_RATIO_MIN_SIZE and changed * 5 > size)
 
 
 def _encode_ranges(ranges: List[Tuple[int, bytes, bytes]]) -> List[dict]:
@@ -348,7 +391,7 @@ def _discover(
     changed = sum(len(t) for _o, _s, t in ranges)
     # 逐字节交替差异会生成几十万条区间，JSON/base64 反而放大几十倍；
     # 大段不同也不值得存补丁，直接整文件下载更省内存和空间。
-    if changed > MAX_PATCH_BYTES or (size >= PATCH_RATIO_MIN_SIZE and changed * 5 > size):
+    if not _patch_worth_it(changed, size):
         logger.debug(f"差异过大，放弃补丁: {dest} 差异 {changed / 2**20:.1f} MiB / 文件 {size / 2**20:.1f} MiB")
         return None
     payload = {
@@ -357,8 +400,95 @@ def _discover(
         "md5": item["md5"],
         "ranges": _encode_ranges(ranges),
     }
-    logger.debug(f"分析差异: {dest} 仅 {sum(len(t) for _o, _s, t in ranges)} 字节不同")
+    logger.debug(f"分析差异: {dest} 仅 {changed} 字节不同")
     return payload
+
+
+def _snapshot_dir(services: DeltaServices) -> Path:
+    return services.context.diff_cache_dir / "staging"
+
+
+def _snapshot_before_download(
+    services: DeltaServices, src: str, download: List[Tuple[str, int, str]], src_map: dict
+) -> Dict[str, Path]:
+    """下载会覆盖本地文件，先留一份源版本的 reflink 快照，下完才能本地差分出补丁。"""
+    snapshots: Dict[str, Path] = {}
+    for dest, _size, _md5 in download:
+        source = src_map.get(dest)
+        local = _resource_path(services.context.game_folder, dest)
+        if not source or not local.is_file():
+            continue
+        if _safe_md5(services.context, local) != source["md5"]:
+            continue
+        snap = _snapshot_dir(services) / dest
+        try:
+            snap.parent.mkdir(parents=True, exist_ok=True)
+            if snap.exists():
+                snap.unlink()
+            reflink_or_copy(local, snap)
+        except OSError as e:
+            logger.debug(f"快照失败，无法本地差分 {dest}: {e}")
+            _store_full_cache(services, src, dest, source["md5"], local)
+            continue
+        snapshots[dest] = snap
+    return snapshots
+
+
+def _patch_after_download(
+    services: DeltaServices,
+    src: str,
+    dst: str,
+    snapshots: Dict[str, Path],
+    src_map: dict,
+    dst_map: dict,
+) -> int:
+    """下载完成后本地比对源/DEP 两份文件：差得少存补丁并删掉整份，差太多保留源服整份。"""
+    stored = 0
+    for dest, snap in snapshots.items():
+        source = src_map.get(dest)
+        item = dst_map.get(dest)
+        local = _resource_path(services.context.game_folder, dest)
+        try:
+            if not source or not item or not local.is_file():
+                continue
+            size = int(item["size"])
+            ranges = _local_diff_ranges(snap, local, size)
+            changed = sum(len(d) for _o, _s, d in ranges) if ranges else None
+            if ranges and changed is not None and _patch_worth_it(changed, size):
+                payload = {
+                    "schema": PATCH_SCHEMA,
+                    "size": size,
+                    "md5": item["md5"],
+                    "ranges": _encode_ranges(ranges),
+                    "src_md5": source["md5"],
+                    "dst_md5": item["md5"],
+                }
+                _save_patch(services, src, dst, dest, payload)
+                # 补丁已能双向恢复，整份缓存多余（下载时回填的那一份）。
+                full = _full_cache_path(services, dst, dest)
+                if full.is_file():
+                    full.unlink()
+                stored += 1
+                logger.debug(f"本地差分已缓存: {dest} 仅 {changed} 字节不同")
+            else:
+                # 差不出补丁：留下源服整份，反向切换才不用重新下载。
+                _store_full_cache(services, src, dest, source["md5"], snap)
+        except (OSError, KeyError, TypeError, ValueError) as e:
+            logger.debug(f"下载后本地差分失败 {dest}: {e}")
+        finally:
+            if snap.exists():
+                snap.unlink()
+    return stored
+
+
+def _twin_index(src_ctx: Dict[str, Any]) -> Dict[Tuple[str, int], dict]:
+    """源服清单按 (文件名, 大小) 建索引：各服同一份包可能只是换了目录。"""
+    index: Dict[Tuple[str, int], dict] = {}
+    for item in src_ctx.get("resource") or []:
+        dest = item.get("dest")
+        if isinstance(dest, str) and dest:
+            index.setdefault((Path(dest).name.lower(), int(item.get("size") or 0)), item)
+    return index
 
 
 def _full_cache_path(services: DeltaServices, server: str, dest: str) -> Path:
@@ -414,11 +544,28 @@ def _store_full_cache(services: DeltaServices, server: str, dest: str, expected_
             tmp.unlink()
 
 
+def _copy_twin(services: DeltaServices, twin: Path, local: Path) -> bool:
+    """把同名同大小的另一份本地文件 reflink 到目标位置；失败交给下载。"""
+    local.parent.mkdir(parents=True, exist_ok=True)
+    tmp = local.with_name(local.name + ".twin")
+    try:
+        reflink_or_copy(twin, tmp)
+        os.replace(tmp, local)
+        return True
+    except OSError as e:
+        logger.debug(f"本地复用失败，改为下载 {local.name}: {e}")
+        with suppress(OSError):
+            tmp.unlink()
+        return False
+
+
 def _select_resource_cdn(dst_ctx: Dict[str, Any]) -> None:
-    """用一小段资源 Range 选实际可用的 CDN；index 最快不代表资源节点可用。"""
+    """按真实吞吐选 CDN：首个响应快不代表能跑满带宽。"""
     info = dst_ctx.get("info") or {}
     resource = dst_ctx.get("resource") or []
-    sample = next((item for item in resource if int(item.get("size") or 0) >= 64 * 1024), None)
+    sample = next((item for item in resource if int(item.get("size") or 0) >= CDN_SAMPLE_BYTES), None)
+    if sample is None:
+        sample = next((item for item in resource if int(item.get("size") or 0) >= 64 * 1024), None)
     if not sample:
         return
     dest = sample.get("dest")
@@ -430,24 +577,34 @@ def _select_resource_cdn(dst_ctx: Dict[str, Any]) -> None:
     if len(candidates) <= 1:
         return
     urls = [(cdn, quote(urljoin(cdn, f"{res_base}/{dest}"), safe=":/")) for cdn in candidates]
+    want = min(CDN_SAMPLE_BYTES, size) - 1
 
-    def probe(url: str) -> bytes:
-        return request_range(url, 0, min(64 * 1024, size) - 1, timeout=8, retries=1)
+    def measure(url: str) -> float:
+        started = time.monotonic()
+        try:
+            got = request_range(url, 0, want, timeout=CDN_PROBE_TIMEOUT, retries=0)
+        except (NetworkError, OSError):
+            return 0.0
+        elapsed = max(time.monotonic() - started, 1e-3)
+        return len(got) / elapsed
 
+    best_cdn, best_speed = "", 0.0
     pool = ThreadPoolExecutor(max_workers=min(4, len(urls)))
-    futures = {pool.submit(probe, url): cdn for cdn, url in urls}
+    futures = {pool.submit(measure, url): cdn for cdn, url in urls}
     try:
         for future in as_completed(futures):
             try:
-                future.result()
+                speed = future.result()
             except (NetworkError, OSError):
                 continue
-            chosen = futures[future]
-            dst_ctx["cdn"] = chosen
-            logger.info(f"资源 CDN: {chosen.split('//')[-1].split('/')[0]}")
-            break
+            if speed > best_speed:
+                best_cdn, best_speed = futures[future], speed
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
+    if best_speed <= 0 or not best_cdn:
+        return
+    dst_ctx["cdn"] = best_cdn
+    logger.info(f"资源 CDN: {best_cdn.split('//')[-1].split('/')[0]}（{best_speed / 2**20:.1f} MiB/s）")
 
 
 def checkout_delta(
@@ -478,6 +635,7 @@ def checkout_delta(
     dst_map = {item["dest"]: item for item in dst_ctx["resource"]}
     download: List[Tuple[str, int, str]] = []
     patches: Dict[str, dict] = {}
+    twins = _twin_index(src_ctx)
     probe_jobs: List[Tuple[str, dict, Path, str, dict, Optional[str]]] = []
     restored = 0
     already = 0
@@ -557,9 +715,20 @@ def checkout_delta(
             if _restore_full_if_cached(services, dst, dest, item["md5"], local):
                 restored += 1
                 continue
+            # 各服对同一份包可能只是换了目录；同名同大小的本机文件先拷过来，
+            # 命中目标摘要就算完成，否则先当探测/差分基底。
+            twin = twins.get((Path(dest).name.lower(), int(item["size"])))
+            if twin is not None:
+                twin_local = _resource_path(services.context.game_folder, twin["dest"])
+                if twin_local.is_file() and _copy_twin(services, twin_local, local):
+                    local_md5 = _safe_md5(services.context, local)
+                    if local_md5 == item["md5"]:
+                        already += 1
+                        continue
             download.append((dest, int(item["size"]), item["md5"]))
             continue
-        url = quote(urljoin(dst_ctx["cdn"], f"{dst_ctx['res_base']}/{dest}"), safe=":/")
+        # 档位包清单项自带 baseUrl，优先用它，避免把 pak 拼到公共资源路径下。
+        url = item.get("url") or quote(urljoin(dst_ctx["cdn"], f"{dst_ctx['res_base']}/{dest}"), safe=":/")
         probe_jobs.append((dest, item, local, url, source, local_md5))
 
     phase.stop()
@@ -593,6 +762,8 @@ def checkout_delta(
                 if error is not None:
                     failures.append((dest, error))
                 if not patch:
+                    # 差不出补丁的文件同样要下载；下载前先快照源版本，
+                    # 下完再本地差分：差得少就存补丁删整份，差太多才留源服整份。
                     download.append((dest, int(item["size"]), item["md5"]))
                     continue
                 patch.update({"size": int(item["size"]), "src_md5": source["md5"], "dst_md5": item["md5"]})
@@ -647,12 +818,24 @@ def checkout_delta(
         if not ok:
             logger.warning(f"缓存应用失败，改整文件下载 {dest}")
             item = dst_map[dest]
+            source = src_map.get(dest)
+            local = _resource_path(services.context.game_folder, dest)
+            # 补丁没打成时本地还是源服版本，先存一份再用整文件覆盖。
+            if source and local.is_file() and _safe_md5(services.context, local) == source["md5"]:
+                _store_full_cache(services, src, dest, source["md5"], local)
             download.append((dest, int(item["size"]), item["md5"]))
 
     pending = [{"path": _resource_path(services.context.game_folder, d), "size": s} for d, s, _m in download]
     services.transfer.check_download_space(pending, force_space)
+    snapshots: Dict[str, Path] = {}
     if download:
+        if not use_full:
+            snapshots = _snapshot_before_download(services, src, download, src_map)
         services.transfer.download_diff(dst, download, dst_ctx, force_space=force_space)
+        if snapshots:
+            stored = _patch_after_download(services, src, dst, snapshots, src_map, dst_map)
+            if stored:
+                logger.info(f"下载后本地差分: {stored} 个文件改存补丁")
     if use_full:
         for dest, _size, md5 in download:
             cache = _full_cache_path(services, dst, dest)

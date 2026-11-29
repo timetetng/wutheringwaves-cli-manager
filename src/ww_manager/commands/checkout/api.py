@@ -27,8 +27,8 @@ def detect_current_server(deps: CheckoutDeps) -> str:
     return _detect_current_server(deps)
 
 
-def fetch_server_context(deps: CheckoutDeps, server: str) -> Dict[str, Any]:
-    return _fetch_server_context(deps, server)
+def fetch_server_context(deps: CheckoutDeps, server: str, tier: Optional[str] = None) -> Dict[str, Any]:
+    return _fetch_server_context(deps, server, tier)
 
 
 def checkout_via_cache(

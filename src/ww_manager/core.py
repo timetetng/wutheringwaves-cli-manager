@@ -33,6 +33,7 @@ from ww_manager.base.paths import (
     SERVER_DIFF_CACHE_DIR,
     SERVER_DIFF_CACHE_MANIFEST,
     STATE,
+    md5_cache_for_tier,
 )
 from ww_manager.commands import incremental as incremental_cmd
 from ww_manager.commands import resource as resource_cmd
@@ -82,6 +83,9 @@ class WGameManager:
         self.workspace.migrate()
 
         self.md5_cache = MD5Cache(self.game_folder / MD5_CACHE, self.game_folder)
+        # 旧版按档位分开存的摘要并进这一本：切服写入的摘要也让 sync 直接命中，
+        # 否则每次切服后都要把整棵资源树重新哈希一遍。
+        self.md5_cache.absorb(self._managed_path(md5_cache_for_tier(t)) for t in RESOURCE_TIERS)
 
         # 服务器差异缓存目录（游戏目录内集中管理）
         self.diff_cache_dir = self.game_folder / SERVER_DIFF_CACHE_DIR
@@ -429,8 +433,8 @@ class WGameManager:
     def _detect_current_server(self) -> str:
         return checkout_api.detect_current_server(self)
 
-    def _fetch_server_context(self, server: str) -> Dict[str, Any]:
-        return checkout_api.fetch_server_context(self, server)
+    def _fetch_server_context(self, server: str, tier: Optional[str] = None) -> Dict[str, Any]:
+        return checkout_api.fetch_server_context(self, server, tier)
 
     @staticmethod
     def _compute_diff_sets(src_res: List[Dict], dst_res: List[Dict]):
