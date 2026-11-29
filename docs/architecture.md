@@ -33,6 +33,63 @@ core.py / cli.py
 config.py
     游戏侧数据表（服务器入口、CDN、资源路径），不 import 任何内部模块。
 
+## 源码结构
+
+包路径是 src/ww_manager，目录与上面五层一一对应；每个文件的职责见 AGENTS.md 的模块地图。
+commands 下只有 checkout 是子包，其余用例各占一个模块。
+
+    src/ww_manager/
+        cli.py
+        core.py
+        config.py
+        base/
+            appconfig.py
+            chunk_repair.py
+            disk_usage.py
+            download.py
+            errors.py
+            fs.py
+            http.py
+            paths.py
+            verify.py
+            versions.py
+        game/
+            hashes.py
+            launcher.py
+            logs.py
+            manifests.py
+            official.py
+            servers.py
+            tiers.py
+        incremental/
+            appliers.py
+            engine.py
+            protocol.py
+            run.py
+            scheduler.py
+        ui/
+            console.py
+            logging.py
+            menu.py
+            progress.py
+            report.py
+        commands/
+            checkout/
+                api.py
+                cache.py
+                delta.py
+                policy.py
+                use_case.py
+            clean.py
+            incremental.py
+            interactive.py
+            log.py
+            resource.py
+            resource_updates.py
+            status.py
+            sync.py
+            update.py
+
 ## 依赖规则
 
 由 tests/test_layers.py 用 ast 静态检查，违反即测试失败。
