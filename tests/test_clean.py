@@ -74,6 +74,93 @@ class CleanTargetTests(unittest.TestCase):
         self.assertEqual([path.name for path in targets["server:bilibili"].paths], ["bilibili", "bilibili-global"])
         self.assertEqual(targets["server:cn"].cleanup, clean.CLEANUP_DELTA)
 
+    def test_active_server_is_marked_and_refused(self):
+        self.put(".ww_manager/diff_cache/global/a.pak")
+        self.put(".ww_manager/diff_cache/bilibili/a.pak")
+
+        targets = {target.key: target for target in clean.server_targets(self.root, "global")}
+
+        self.assertTrue(targets["server:global"].active)
+        self.assertFalse(targets["server:bilibili"].active)
+        with self.assertRaisesRegex(ConfigError, "请先 ww checkout"):
+            clean.remove_target(self.root, targets["server:global"])
+        self.assertTrue((self.diff / "global/a.pak").exists())
+        clean.remove_target(self.root, targets["server:bilibili"])
+        self.assertFalse((self.diff / "bilibili").exists())
+
+    def test_render_summary_marks_active_server(self):
+        self.put(".ww_manager/diff_cache/global/a.pak")
+        self.put(".ww_manager/diff_cache/bilibili/a.pak")
+
+        lines = clean.render_summary(self.root, [], "global")
+
+        self.assertTrue(any("当前服务器，需先 ww checkout" in line for line in lines))
+
+    def test_single_server_becomes_game_body_uninstall(self):
+        self.put(".ww_manager/diff_cache/bilibili/Client/Content/Paks/a.pak")
+        self.put("Client/Content/Paks/pakchunk0-WindowsNoEditor.pak")
+        self.put("Wuthering Waves.exe")
+        self.put("launcherDownloadConfig.json")
+
+        targets = clean.server_targets(self.root, "bilibili")
+
+        self.assertEqual(len(targets), 1)
+        target = targets[0]
+        self.assertEqual(target.cleanup, clean.CLEANUP_UNINSTALL)
+        self.assertEqual(target.server, "bilibili")
+        self.assertIn("卸载游戏本体", target.label)
+        names = {path.name for path in target.paths}
+        self.assertEqual(names, {"Client", "Wuthering Waves.exe", "launcherDownloadConfig.json", "bilibili"})
+        self.assertFalse(any(path.name == ".ww_manager" for path in target.paths))
+
+    def test_two_servers_block_the_active_one(self):
+        self.put(".ww_manager/diff_cache/bilibili/Client/Content/Paks/a.pak")
+        self.put(".ww_manager/diff_cache/global/Client/Content/Paks/a.pak")
+
+        targets = {target.key: target for target in clean.server_targets(self.root, "global")}
+
+        self.assertEqual(set(targets), {"server:bilibili", "server:global"})
+        self.assertTrue(targets["server:global"].active)
+        self.assertEqual(targets["server:global"].cleanup, clean.CLEANUP_DELTA)
+        self.assertNotIn("卸载", targets["server:bilibili"].label)
+
+    def test_uninstall_resets_install_state(self):
+        self.put(
+            ".ww_manager/state.json",
+            json.dumps(
+                {
+                    "active_tier": "hd",
+                    "versions": {"common": "3.8.0", "hd": "3.8.0"},
+                    "incomplete": ["hd"],
+                    "common_server": "bilibili",
+                    "verified": {"server": "bilibili", "tier": "hd", "fingerprint": "abc"},
+                }
+            ).encode(),
+        )
+        self.put("Client/Content/Paks/pakchunk0-WindowsNoEditor.pak")
+        target = next(
+            item for item in clean.server_targets(self.root, "bilibili") if item.cleanup == clean.CLEANUP_UNINSTALL
+        )
+
+        clean.remove_target(self.root, target)
+
+        self.assertFalse((self.root / "Client").exists())
+        state = json.loads((self.root / ".ww_manager/state.json").read_text())
+        self.assertEqual(state, {"common_server": "bilibili"})
+
+    def test_uninstall_keeps_tool_directory(self):
+        self.put(".ww_manager/diff_cache/bilibili/Client/Content/Paks/a.pak")
+        self.put("Engine/Binaries/ww.exe")
+        target = next(
+            item for item in clean.server_targets(self.root, "bilibili") if item.cleanup == clean.CLEANUP_UNINSTALL
+        )
+
+        clean.remove_target(self.root, target)
+
+        self.assertFalse((self.root / "Engine").exists())
+        self.assertFalse((self.root / ".ww_manager/diff_cache/bilibili").exists())
+        self.assertTrue((self.root / ".ww_manager").is_dir())
+
     def test_server_targets_keep_delta_without_cached_server(self):
         self.put(".ww_manager/diff_cache/delta/cn-bilibili/patch.bin")
 
@@ -252,6 +339,22 @@ class CleanCommandTests(unittest.TestCase):
         self.assertEqual(self.menu.call_count, 2)
         self.assertIn("清理什么资源", self.menu.call_args_list[1].kwargs["title"])
 
+    def test_current_server_row_is_blocked(self):
+        (self.root / "launcherDownloadConfig.json").write_text('{"appId": "10004", "bundles": {}}', encoding="utf-8")
+        (self.root / ".ww_manager/diff_cache/bilibili").mkdir(parents=True)
+        self.terminal.return_value = True
+        self.menu.return_value.run.side_effect = [
+            MenuOption(clean.CATEGORY_SERVERS, "服务器差异缓存"),
+            None,
+        ]
+
+        result = self.invoke("clean")
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        options = self.menu.call_args_list[1].args[0]
+        current = next(option for option in options if option.key == "server:bilibili")
+        self.assertIn("请先 ww checkout", current.blocked_reason)
+
     def test_back_shortcut_returns_to_category_menu_without_deleting(self):
         self.terminal.return_value = True
         self.menu.return_value.run.side_effect = [
@@ -266,3 +369,35 @@ class CleanCommandTests(unittest.TestCase):
         self.assertEqual(self.menu.call_args_list[2].kwargs["title"], "清理什么资源")
         self.assertTrue((self.root / ".ww_manager/diff_cache/global/a.pak").exists())
         self.confirm.assert_not_called()
+
+
+class ConfirmCleanTests(unittest.TestCase):
+    def setUp(self):
+        self.target = clean.CleanTarget(
+            "server:bilibili",
+            "哔哩哔哩服 · 卸载游戏本体",
+            (Path("/games/ww/Client"),),
+            cleanup=clean.CLEANUP_UNINSTALL,
+            server="bilibili",
+        )
+        self.usage = clean.Usage(files=3, logical=8, exclusive=8)
+
+    def test_uninstall_requires_server_name(self):
+        with patch("ww_manager.commands.interactive.typer.prompt", return_value="bilibili") as prompt:
+            self.assertTrue(interactive.confirm_clean(self.target, self.usage))
+        self.assertIn("输入服务器名 bilibili 确认", prompt.call_args.args[0])
+
+    def test_uninstall_rejects_other_answer(self):
+        for answer in ("", " yes", "global", "bilibili "):
+            with self.subTest(answer=answer):
+                with patch("ww_manager.commands.interactive.typer.prompt", return_value=answer):
+                    if answer.strip() == "bilibili":
+                        self.assertTrue(interactive.confirm_clean(self.target, self.usage))
+                    else:
+                        self.assertFalse(interactive.confirm_clean(self.target, self.usage))
+
+    def test_uninstall_does_not_use_yes_no_prompt(self):
+        with patch("ww_manager.commands.interactive.typer.prompt", return_value="bilibili"):
+            with patch("ww_manager.commands.interactive.typer.confirm") as confirm:
+                interactive.confirm_clean(self.target, self.usage)
+        confirm.assert_not_called()

@@ -201,7 +201,7 @@ def relative_to_game(game_folder: Path, path: Path) -> str:
 
 
 def confirm_clean(target: "clean.CleanTarget", usage: "clean.Usage") -> bool:
-    """把要删的路径与占用逐条列出，默认不删。"""
+    """把要删的路径与占用逐条列出，默认不删；卸载游戏本体要求键入服务器名。"""
     lines = [
         f"确定删除「{target.label}」吗？",
         f"可释放: {human_size(usage.exclusive)}（{usage.files} 个文件，逻辑 {human_size(usage.logical)}）",
@@ -210,6 +210,13 @@ def confirm_clean(target: "clean.CleanTarget", usage: "clean.Usage") -> bool:
         lines.append(f"另有 {human_size(usage.shared)} 与其它资源共用同一份数据块，只删这一项不会腾出这部分空间")
     lines.append("将删除:")
     lines.extend(f"  {path}" for path in target.paths if path.exists())
+    if target.cleanup == clean.CLEANUP_UNINSTALL:
+        lines.append(f"删除游戏本体后需要重新下载。输入服务器名 {target.server} 确认:")
+        try:
+            answer = typer.prompt("\n".join(lines), default="", show_default=False)
+        except (typer.Abort, EOFError, KeyboardInterrupt):
+            return False
+        return answer.strip() == target.server
     try:
         return typer.confirm("\n".join(lines), default=False)
     except (typer.Abort, EOFError, KeyboardInterrupt):
@@ -218,6 +225,13 @@ def confirm_clean(target: "clean.CleanTarget", usage: "clean.Usage") -> bool:
 
 # 二级菜单返回上级；Esc 仍是退出整个菜单。
 BACK_SHORTCUTS = (MenuShortcut("left backspace", "返回上级", "back", "←/Backspace"),)
+
+
+def _clean_block_reason(target: "clean.CleanTarget", usage: "clean.Usage") -> Optional[str]:
+    """当前服与空目标都不可确认；当前服的提示要把下一步命令写清楚。"""
+    if target.active:
+        return "当前正在使用该服务器，请先 ww checkout 到其它服务器"
+    return "没有可删除的内容" if usage.empty else None
 
 
 def run_clean_menu(manager: "WGameManager", *, assume_yes: bool = False) -> None:
@@ -245,8 +259,9 @@ def run_clean_category(manager: "WGameManager", category: str, *, assume_yes: bo
     删除完成后重算占用并留在二级菜单，方便连续清理同类资源。
     """
     label = clean.CATEGORY_LABELS[category][0]
+    active = local_server(manager.game_folder)
     while True:
-        targets = clean.category_targets(manager.game_folder, category, installed_tiers(manager))
+        targets = clean.category_targets(manager.game_folder, category, installed_tiers(manager), active)
         if not targets:
             logger.info("没有可清理的内容")
             return True
@@ -256,7 +271,7 @@ def run_clean_category(manager: "WGameManager", category: str, *, assume_yes: bo
                 target.key,
                 target.label,
                 description=clean.describe_usage(usages[target.key]),
-                blocked_reason="没有可删除的内容" if usages[target.key].empty else None,
+                blocked_reason=_clean_block_reason(target, usages[target.key]),
                 description_style=clean.usage_style(usages[target.key]),
             )
             for target in targets

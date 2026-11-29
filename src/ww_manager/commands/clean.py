@@ -54,6 +54,7 @@ CLEANUP_NONE = "none"
 CLEANUP_DELTA = "delta"  # 同步删掉补丁 manifest 里对应条目
 CLEANUP_DIGEST = "digest"  # 同步让 state 里的校验指纹失效
 CLEANUP_TIER = "tier"  # 档位由 remove_resource_tier 删除，这里只负责统计
+CLEANUP_UNINSTALL = "uninstall"  # 只有一个服时，删它等于卸载游戏本体
 
 _DELTA_DIR = "delta"
 _STAGING_DIR = "staging"
@@ -93,13 +94,19 @@ class Usage:
 
 @dataclass(frozen=True)
 class CleanTarget:
-    """一组待删除资源；paths 已包含该组要删的全部路径。"""
+    """一组待删除资源；paths 已包含该组要删的全部路径。
+
+    active 为真表示这是当前正在使用的服务器：删掉它会破坏游戏本体的完整性，
+    必须先切到别的服再删。
+    """
 
     key: str
     label: str
     paths: Tuple[Path, ...]
     cleanup: str = CLEANUP_NONE
     tier: Optional[str] = None
+    server: Optional[str] = None
+    active: bool = False
 
 
 def measure(paths: Iterable[Path]) -> Usage:
@@ -163,20 +170,51 @@ def _pair_sides(pair: str) -> Tuple[str, ...]:
     return tuple(pair.split("-"))
 
 
-def server_targets(game_dir: Path) -> List[CleanTarget]:
-    """每个已缓存的服一组：该服的文件缓存，加上涉及它的补丁目录。"""
+def game_body_paths(game_dir: Path) -> Tuple[Path, ...]:
+    """游戏目录下除 .ww_manager 以外的顶层条目。
+
+    不按清单枚举：游戏内下的热补丁、引擎文件等不一定在官方清单里。
+    """
+    root = Path(game_dir)
+    if not root.is_dir():
+        return ()
+    return tuple(sorted(entry for entry in root.iterdir() if entry.name != TOOL_DIR))
+
+
+def server_targets(game_dir: Path, active_server: Optional[str] = None) -> List[CleanTarget]:
+    """每个服一组：该服的文件缓存与补丁；本机只有这一个服时改为卸载游戏本体。
+
+    active_server 是当前运行的渠道。切换是把目标服的补丁打在源服文件上，所以
+    当前服那份资源要等切走之后才不再被引用，有别的服在场时禁止删除；只有它
+    一个服时没有别的服要保全，删它等于卸载整个游戏。
+    """
     diff_cache = game_dir / SERVER_DIFF_CACHE_DIR
     servers = cached_servers(diff_cache)
+    others = [server for server in servers if server != active_server]
     pairs = delta_pairs(diff_cache)
     targets: List[CleanTarget] = []
+    if active_server and not others:
+        targets.append(
+            CleanTarget(
+                key=f"server:{active_server}",
+                label=f"{SERVER_NAMES.get(active_server, active_server)} · 卸载游戏本体",
+                paths=(*game_body_paths(game_dir), diff_cache / active_server),
+                cleanup=CLEANUP_UNINSTALL,
+                server=active_server,
+            )
+        )
     for server in servers:
         related = tuple(diff_cache / _DELTA_DIR / pair for pair in pairs if server in _pair_sides(pair))
+        if server == active_server and not others:
+            continue
         targets.append(
             CleanTarget(
                 key=f"server:{server}",
                 label=SERVER_NAMES.get(server, server),
                 paths=(diff_cache / server, *related),
                 cleanup=CLEANUP_DELTA,
+                server=server,
+                active=server == active_server,
             )
         )
     orphans = tuple(
@@ -232,10 +270,15 @@ def temp_targets(game_dir: Path) -> List[CleanTarget]:
     return [CleanTarget("temp:staging", "切换暂存目录", (staging,))]
 
 
-def category_targets(game_dir: Path, category: str, tiers: Sequence[str] = ()) -> List[CleanTarget]:
-    """按类别列出一级目标；tiers 是当前已安装的档位。"""
+def category_targets(
+    game_dir: Path,
+    category: str,
+    tiers: Sequence[str] = (),
+    active_server: Optional[str] = None,
+) -> List[CleanTarget]:
+    """按类别列出一级目标；tiers 是当前已安装的档位，active_server 是当前渠道。"""
     if category == CATEGORY_SERVERS:
-        return server_targets(game_dir)
+        return server_targets(game_dir, active_server)
     if category == CATEGORY_DOWNLOADS:
         return download_targets(game_dir)
     if category == CATEGORY_TIERS:
@@ -247,13 +290,18 @@ def category_targets(game_dir: Path, category: str, tiers: Sequence[str] = ()) -
     raise ConfigError(f"未知的清理类别: {category}")
 
 
-def guarded_path(game_dir: Path, path: Path) -> Path:
-    """校验路径可删并返回解析后的绝对路径；越界或未登记抛 ConfigError。"""
+def guarded_path(game_dir: Path, path: Path, *, allow_game_body: bool = False) -> Path:
+    """校验路径可删并返回解析后的绝对路径；越界或未登记抛 ConfigError。
+
+    allow_game_body 只给卸载用：允许游戏目录下的顶层条目，.ww_manager 永远不动。
+    """
     root = Path(game_dir).resolve()
     target = Path(path).resolve()
     if target == root or root not in target.parents:
         raise ConfigError(f"拒绝删除游戏目录之外的内容: {path}")
     relative = target.relative_to(root).as_posix()
+    if allow_game_body and target.parent == root and target.name != TOOL_DIR:
+        return target
     if relative in TIER_CONTENT_DIRS.values():
         return target
     for prefix in _REMOVABLE_PREFIXES:
@@ -272,7 +320,10 @@ def remove_target(game_dir: Path, target: CleanTarget) -> Usage:
     """
     if target.cleanup == CLEANUP_TIER:
         raise ConfigError("档位请用 ww resource <tier> --remove 删除")
-    paths = [guarded_path(game_dir, path) for path in target.paths]
+    if target.active:
+        raise ConfigError(f"{target.label} 是当前正在使用的服务器，请先 ww checkout 到其它服务器再删除")
+    uninstall = target.cleanup == CLEANUP_UNINSTALL
+    paths = [guarded_path(game_dir, path, allow_game_body=uninstall) for path in target.paths]
     freed = measure(paths)
     for path in paths:
         if not path.exists() or path.is_symlink():
@@ -288,7 +339,26 @@ def remove_target(game_dir: Path, target: CleanTarget) -> Usage:
         drop_delta_entries(game_dir)
     elif target.cleanup == CLEANUP_DIGEST:
         forget_verification(game_dir)
+    elif uninstall:
+        reset_install_state(game_dir)
     return freed
+
+
+def reset_install_state(game_dir: Path) -> None:
+    """游戏本体删除后清掉 state 的安装记录：版本、档位、未完成标记与校验指纹。"""
+    workspace = Workspace(game_dir)
+    try:
+        state = workspace.read_json(STATE)
+    except ConfigError:
+        return
+    if not isinstance(state, dict):
+        return
+    for key in ("verified", "versions", "active_tier", "incomplete"):
+        state.pop(key, None)
+    try:
+        workspace.write_json(STATE, state)
+    except ConfigError:
+        return
 
 
 def drop_delta_entries(game_dir: Path) -> None:
@@ -328,7 +398,11 @@ def forget_verification(game_dir: Path) -> None:
         return
 
 
-def render_summary(game_dir: Path, tiers: Sequence[str] = ()) -> List[str]:
+def render_summary(
+    game_dir: Path,
+    tiers: Sequence[str] = (),
+    active_server: Optional[str] = None,
+) -> List[str]:
     """非交互模式的汇总：每项一行，不把各项的共用字节相加。
 
     共用字节是「与别处共享」的口径，两项之间也会互相共享，相加会重复计数。
@@ -336,12 +410,15 @@ def render_summary(game_dir: Path, tiers: Sequence[str] = ()) -> List[str]:
     lines = []
     for category in CATEGORY_ORDER:
         label = CATEGORY_LABELS[category][0]
-        targets = category_targets(game_dir, category, tiers)
+        targets = category_targets(game_dir, category, tiers, active_server)
         if not targets:
             lines.append(f"{label}: 无可删除内容")
             continue
         for target in targets:
-            lines.append(f"{label} · {target.label}: {describe_usage(measure(target.paths))}")
+            detail = describe_usage(measure(target.paths))
+            if target.active:
+                detail += "（当前服务器，需先 ww checkout 才能删除）"
+            lines.append(f"{label} · {target.label}: {detail}")
     return lines
 
 
