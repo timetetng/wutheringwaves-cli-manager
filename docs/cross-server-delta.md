@@ -94,7 +94,7 @@ common 里有 7 个大 pak 与国服大小不同（`pakchunk0/1/4/20/21/22/70`�
        a. Range 取目标最后 204 字节，解析 footer 的 index_offset/index_size
        b. Range 取目标 index 段，拼到本地前缀后，校验目标 md5
        c. 成功 -> 保存 index 段与 footer 的字节区间补丁
-       d. 失败 -> 从 64 KiB 开始倍增尾部窗口（上限 256 MiB），
+       d. 失败 -> 从 64 KiB 开始倍增尾部窗口（上限 `MAX_PAK_PROBE` = 64 MiB），
           用“本地前缀 + 目标尾部”的 md5 判断是否对齐；
           成功 -> 保存尾部区间补丁；仍失败 -> 整文件下载
   4. 非 .pak：同样的尾部对齐，窗口上限 8 MiB

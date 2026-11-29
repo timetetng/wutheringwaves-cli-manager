@@ -92,7 +92,11 @@ def resource_rel_path(dest: str) -> Path:
     官方 ``dest`` 始终是正斜杠分隔的相对路径；``..``、绝对路径和 Windows 盘符都视为
     清单被篡改或格式错误，直接抛错而不是猜一个能用的路径。
     """
-    normalized = dest.replace("\\", "/").lstrip("/")
+    normalized = dest.replace("\\", "/")
+    if normalized.startswith("/"):
+        # 以前用 lstrip("/") 静默剥掉前导斜杠，与 docstring 承诺的「直接抛错」相反：
+        # 调用方以为传进来的是相对路径，实际上被修正成了一个看似合法的路径。
+        raise IncrementalError(f"非法资源路径（绝对路径）: {dest}")
     rel_path = PurePosixPath(normalized)
     if not normalized or ".." in rel_path.parts or (rel_path.parts and rel_path.parts[0].endswith(":")):
         raise IncrementalError(f"非法资源路径: {dest}")

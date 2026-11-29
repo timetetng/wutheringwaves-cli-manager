@@ -313,12 +313,13 @@ def _download_segmented(
     semaphore = session.slots
     threads_count = max(1, min(session.segments, session.max_connections, len(pending)))
     state_stream = state_path.open("a", encoding="utf-8")
+    closed = False
     try:
 
         def worker() -> None:
             while True:
                 with lock:
-                    if not queue or session.cancelled():
+                    if closed or not queue or session.cancelled():
                         return
                     index = queue.popleft()
                 start = index * block
@@ -364,6 +365,10 @@ def _download_segmented(
                         return
                     time.sleep(1 + attempt)
                 with lock:
+                    # 中断后主线程会关流；此时不能再写，否则 daemon 线程里抛
+                    # ValueError: I/O operation on closed file。漏记一个块只会多下一次分块。
+                    if closed:
+                        return
                     state_stream.write(f"{index}\n")
                     state_stream.flush()
 
@@ -385,7 +390,9 @@ def _download_segmented(
                 thread.join(max(0.0, deadline - time.monotonic()))
             raise
     finally:
-        state_stream.close()
+        with lock:
+            closed = True
+            state_stream.close()
 
     if session.cancelled():
         raise KeyboardInterrupt
@@ -619,7 +626,8 @@ def batch_download(
         return 0, []
 
     session = session or default_session
-    total_size = sum(t["size"] for t in tasks)
+    # 大小未知的任务（只在探测阶段）按 0 计，不能让一个 None 把整批下载变成 TypeError。
+    total_size = sum(int(t.get("size") or 0) for t in tasks)
 
     # 不传 progress 就不画进度条：渲染归 ui/，引擎不认识终端。
     with progress if progress is not None else nullcontext():

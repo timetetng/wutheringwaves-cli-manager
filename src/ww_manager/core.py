@@ -454,8 +454,8 @@ class WGameManager:
     def _safe_md5(self, path: Path) -> Optional[str]:
         return checkout_api.safe_md5(self, path)
 
-    def _backup_src_to_cache(self, src: str, dest: str) -> None:
-        checkout_api.backup_src_to_cache(self, src, dest)
+    def _backup_src_to_cache(self, src: str, dest: str, item: Optional[Dict[str, Any]] = None) -> None:
+        checkout_api.backup_src_to_cache(self, src, dest, item)
 
     def _isolate_src_only(self, src: str, dest: str) -> None:
         checkout_api.isolate_src_only(self, src, dest)
@@ -473,8 +473,24 @@ class WGameManager:
             self._write_local_json(LAUNCHER_CONFIG, cfg)
             self._record_resource_pack("common", v)
             if (tier or self._read_resource_state()["active_tier"]) == "hd":
-                self._record_resource_pack("hd", v)
+                self._record_hd_version(v)
             logger.info(f"本地配置已更新: {self.server_type} ({v})")
+
+    def _record_hd_version(self, base_version: str) -> None:
+        """登记 HD 包版本：与基础版本相同才记为已安装。
+
+        2026-11-29 实测三服 3.8.0 的 common/sd/hd/uhd 版本全部等于基础版本，所以正常路径
+        就是「写同一个号」；但官方万一给 HD 单独发版本，按基础版本写入会留下一个自相矛盾的
+        登记，后续「已是最新」与不降级判断全部跟着错。老 schema 没有分包表时保持原行为。
+        """
+        packs = self.launcher_info.get("resourcePacks") or {}
+        entry = packs.get("hd")
+        hd_version = entry.get("version") if isinstance(entry, dict) else None
+        if not hd_version or hd_version == base_version:
+            self._record_resource_pack("hd", base_version)
+            return
+        logger.warning(f"HD 包版本 {hd_version} 与基础版本 {base_version} 不一致，HD 记为未完成")
+        self._record_resource_pack("hd", hd_version, incomplete=True)
 
     def download_incremental(self, config_url: Optional[str] = None, force_space: bool = False) -> bool:
         """统一下载 common + 当前档位；渠道未开放的分包不会降级到 HD。"""

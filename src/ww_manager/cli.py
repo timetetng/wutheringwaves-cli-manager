@@ -39,6 +39,25 @@ __version__ = metadata.version("ww-manager")
 
 UNTESTED_HELP = "已废弃：国际服已改用官方画质清单，此参数不再生效"
 
+_CONFIG_LOCK = threading.Lock()
+
+
+def _update_app_config(**changes: object) -> None:
+    """在一把锁内读-改-写用户配置；值为 ``None`` 表示删除该键。
+
+    版本检查跑在后台线程，主线程同时会写 ``default_path``；两边各自
+    ``load → 改 → save`` 时，后写的一方会把先写的一方整份覆盖掉。
+    读改写都走这个函数，两个写者就不会丢更新。
+    """
+    with _CONFIG_LOCK:
+        config = load_app_config()
+        for key, value in changes.items():
+            if value is None:
+                config.pop(key, None)
+            else:
+                config[key] = value
+        save_app_config(config)
+
 
 def check_pypi_version_silent():
     """后台线程执行：检测 PyPI 版本并保存到配置"""
@@ -53,12 +72,9 @@ def check_pypi_version_silent():
 
         config = load_app_config()
         if latest_v > current_v:
-            config["latest_available_version"] = latest_version
-            save_app_config(config)
-        else:
-            if "latest_available_version" in config:
-                del config["latest_available_version"]
-                save_app_config(config)
+            _update_app_config(latest_available_version=latest_version)
+        elif "latest_available_version" in config:
+            _update_app_config(latest_available_version=None)
     except Exception:
         pass
 
@@ -116,7 +132,7 @@ def get_game_path(ctx: typer.Context) -> Path:
     if not p:
         typer.secho("错误: 未设置游戏路径。请使用 --path 指定。", fg="red")
         raise typer.Exit(1)
-    if not p.exists() and ctx.invoked_subcommand != "download" and ctx.info_name != "download":
+    if not p.exists() and ctx.info_name != "download":
         typer.secho(f"错误: 路径不存在 {p}", fg="red")
         raise typer.Exit(1)
     return p
@@ -183,8 +199,7 @@ def main(
     final_path = path if path else (Path(default_path) if default_path else None)
 
     if path and str(path.resolve()) != default_path:
-        config["default_path"] = str(path.resolve())
-        save_app_config(config)
+        _update_app_config(default_path=str(path.resolve()))
         logger.info(f"默认路径已更新为: {path.resolve()}")
 
     ctx.ensure_object(dict)

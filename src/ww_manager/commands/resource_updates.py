@@ -123,11 +123,12 @@ class PackIncrementalManager(IncrementalManager):
                         raise ConfigError(f"common 清单越界到档位目录: {dest}")
                     if rel.parts[0].startswith((".", "wwm_", "launcherDownloadConfig")):
                         raise ConfigError(f"common 清单试图覆盖管理记录: {dest}")
-                elif rel.parts[:3] == ("Client", "Saved", "Resources"):
+                elif prefix == ("client", "saved", "resources"):
                     # 3.7.0+ 官方把版本化可选包放 Client/Saved/Resources/<版本>/；档位包仅可写本包目标版本目录。
+                    # 前缀统一小写比较：清单大小写一变不该被报成「清单越界」。
                     if len(rel.parts) < 4 or rel.parts[3] != self.entry["to_version"]:
                         raise ConfigError(f"{self.pack_name} 清单越界: {dest}")
-                elif len(rel.parts) < 4 or rel.parts[:3] != ("Client", "Content", self.pack_name.upper()):
+                elif len(rel.parts) < 4 or prefix != ("client", "content", self.pack_name):
                     raise ConfigError(f"{self.pack_name} 清单越界: {dest}")
                 self.owner._managed_path(rel.as_posix())
                 self.owner._managed_path(rel.as_posix() + ".bak")
@@ -326,11 +327,16 @@ class ResourceUpdater:
         nodes = [n for n in bundle.get("cdnList", []) if n.get("K1") == 1 and n.get("K2") == 1]
         if not nodes:
             raise ConfigError("分包配置中没有可用 CDN")
+        try:
+            cdn = max(nodes, key=lambda n: int(n["P"]))["url"]
+        except (KeyError, TypeError, ValueError) as e:
+            # 和 resource.py 保持同一口径：坏节点报 ConfigError，不让 KeyError 直接冒到 CLI。
+            raise ConfigError(f"分包配置中的 CDN 节点缺少可用字段: {e}") from e
         plan = {
             "schema": 1,
             "server": self.owner.server_type,
             "tier": tier,
-            "cdn": max(nodes, key=lambda n: n["P"])["url"],
+            "cdn": cdn,
             "bundle": bundle,
             "packs": {},
             "ready": False,
@@ -407,7 +413,7 @@ class ResourceUpdater:
             if plan.get("predownload"):
                 logger.info("预下载完成；版本正式开放（维护结束）前请勿 apply，也不要启动游戏")
             return True
-        except (OSError, IncrementalError) as e:
+        except (OSError, WWError) as e:
             raise as_context(e, f"分包增量下载失败: {e}") from e
 
     def _validate_sources(self, plan: Dict) -> None:
@@ -521,7 +527,7 @@ class ResourceUpdater:
             self.owner._managed_path(PLAN).unlink(missing_ok=True)
             report_apply(stats)
             return True
-        except (OSError, ValueError, IncrementalError) as e:
+        except (OSError, ValueError, WWError) as e:
             raise as_context(e, f"分包增量应用失败: {e}；请勿启动游戏，可重跑命令继续") from e
 
     def verify(self, *, force_space: bool = False) -> bool:

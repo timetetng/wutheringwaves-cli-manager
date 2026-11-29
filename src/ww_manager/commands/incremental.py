@@ -1,4 +1,4 @@
-"""ww incremental / ww apply / ww verify：分包增量更新的三个动作。
+"""ww predownload / ww predownload --apply：分包增量更新的下载与应用。
 
 增量更新的编排本体在 :mod:`ww_manager.commands.resource_updates`（新式分包计划）与
 :class:`ww_manager.incremental.IncrementalManager`（老的整包差分）。这里只做

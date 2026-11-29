@@ -1453,6 +1453,10 @@ class IncrementalManager:
             else:
                 logger.error(msg)
 
+        # 自己建的临时源文件目录只有自己清：整组源文件可能是 GB 级，失败或中断路径
+        # 若留着，会在 cache/packs/<pack>/patch_temp/ 下越积越多（以前只靠成功路径上的
+        # _cleanup_cache_dir）。调用方预建的目录仍由调用方负责。
+        owns_olddir = temp_olddir is None
         if temp_olddir is None:
             set_status("准备 hpatchz 源文件")
             # 为当前 group 创建临时源文件目录
@@ -1466,23 +1470,39 @@ class IncrementalManager:
             except OSError as e:
                 emit_error(f"无法准备 hpatchz 源文件目录: {e}")
                 return False
+        olddir = temp_olddir
 
-            # 复制所有源文件到临时目录
-            for index, src_file in enumerate(src_files, 1):
-                set_status(f"复制源文件 {index}/{len(src_files)}")
-                src_rel_path = _resource_rel_path(src_file["dest"])
-                src_full_path = self.game_folder / src_rel_path
-                dst_full_path = temp_olddir / src_rel_path
+        try:
+            if owns_olddir:
+                # 复制所有源文件到临时目录
+                for index, src_file in enumerate(src_files, 1):
+                    set_status(f"复制源文件 {index}/{len(src_files)}")
+                    src_rel_path = _resource_rel_path(src_file["dest"])
+                    src_full_path = self.game_folder / src_rel_path
+                    dst_full_path = olddir / src_rel_path
 
-                if src_full_path.exists():
-                    dst_full_path.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src_full_path, dst_full_path)
+                    if src_full_path.exists():
+                        dst_full_path.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src_full_path, dst_full_path)
+            return self._invoke_hpatchz(olddir, krpdiff_path, output_dir, set_status, emit_error)
+        finally:
+            if owns_olddir:
+                shutil.rmtree(olddir, ignore_errors=True)
 
+    def _invoke_hpatchz(
+        self,
+        olddir: Path,
+        krpdiff_path: Path,
+        output_dir: Path,
+        set_status: Callable[[str], None],
+        emit_error: Callable[[str], None],
+    ) -> bool:
+        """跑 hpatchz 命令并判定结果；源文件目录的准备与清理由调用方负责。"""
         if platform.system() == "Windows":
             cmd = [
                 str(self.run.hpatchz_path),
                 "-f",
-                str(temp_olddir.absolute()) + "/",
+                str(olddir.absolute()) + "/",
                 str(krpdiff_path.absolute()),
                 str(output_dir.absolute()) + "/",
             ]
@@ -1491,7 +1511,7 @@ class IncrementalManager:
                 "wine",
                 str(self.run.hpatchz_path),
                 "-f",
-                str(temp_olddir.absolute()) + "/",
+                str(olddir.absolute()) + "/",
                 str(krpdiff_path.absolute()),
                 str(output_dir.absolute()) + "/",
             ]

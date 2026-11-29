@@ -4,8 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ww_manager.base.errors import ConfigError
+from ww_manager.base.errors import ConfigError, IncrementalError
 from ww_manager.base.fs import Workspace, reflink_or_copy
+from ww_manager.base.paths import resource_rel_path
 
 
 class ReflinkGuardTests(unittest.TestCase):
@@ -94,3 +95,20 @@ class WorkspaceJsonTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResourceRelPathTests(unittest.TestCase):
+    """清单路径规范化：绝对路径必须报错，而不是被悄悄改成相对路径。"""
+
+    def test_absolute_paths_are_rejected(self):
+        for dest in ("/etc/passwd", "//server/share/x", "\\windows\\system32"):
+            with self.assertRaises(IncrementalError, msg=dest):
+                resource_rel_path(dest)
+
+    def test_traversal_and_drive_letters_are_rejected(self):
+        for dest in ("../escape", "Client/../../escape", "C:/Windows/system32", ""):
+            with self.assertRaises(IncrementalError, msg=dest):
+                resource_rel_path(dest)
+
+    def test_normal_manifest_path_is_kept(self):
+        self.assertEqual(resource_rel_path("Client/Content/HD/data.pak").as_posix(), "Client/Content/HD/data.pak")

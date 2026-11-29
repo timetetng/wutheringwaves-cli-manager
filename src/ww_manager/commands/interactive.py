@@ -18,7 +18,7 @@ from ww_manager.base.errors import WWError
 from ww_manager.base.paths import tier_content_dir
 from ww_manager.commands.checkout.policy import CACHE_MODES, DEFAULT_CACHE_MODE
 from ww_manager.game.launcher import detect_server
-from ww_manager.game.tiers import DEFAULT_TIER, TIER_MENU_ORDER, TIER_NAMES
+from ww_manager.game.tiers import DEFAULT_TIER, TIER_INSTALLED, TIER_MENU_ORDER, TIER_NAMES, tier_state_label
 from ww_manager.ui.menu import MenuOption, MenuShortcut, build_selection_menu
 
 if TYPE_CHECKING:  # 仅供类型标注：真实对象由 cli.py 注入，避免这一层 import core。
@@ -143,8 +143,12 @@ def run_resource_menu(manager: "WGameManager", *, force_space: bool = False) -> 
                 blocked = row["error"]
             else:
                 version = row["prepared"]["version"]
-                description = f"✓ 已安装 · v{version}" if row["installed"] else f"× {row['state']} · 目标 v{version}"
-                if row["state"] == "已安装" and not row["installed"]:
+                description = (
+                    f"✓ 已安装 · v{version}"
+                    if row["installed"]
+                    else f"× {tier_state_label(row['state'])} · 目标 v{version}"
+                )
+                if row["state"] == TIER_INSTALLED and not row["installed"]:
                     description = f"× 需更新 · v{row['version']} → v{version}"
                 details = (
                     f"完整包 {row['total_size'] / 1024**3:.2f} GiB · 本次下载 {row['download_size'] / 1024**3:.2f} GiB"

@@ -298,11 +298,14 @@ def _probe_pak_tail(
     footer = _probe_range(url, size - FOOTER_SIZE, size - 1, deadline)
     parsed = _parse_pak_footer(footer)
     index_size = parsed[1] if parsed else 0
-    start = max(0, size - max(MIN_TAIL, index_size + FOOTER_SIZE + MIN_TAIL))
+    cap = min(size, MAX_PAK_PROBE)
+    # index_size 来自清单，首个窗口也要被 cap 约束：否则一个异常值会让这次 Range
+    # 请求把几百 MB 读进内存，而下面的 cap 检查发生在 md5 尝试之后。
+    window = min(max(MIN_TAIL, index_size + FOOTER_SIZE + MIN_TAIL), cap)
+    start = max(0, size - window)
     if not _prefix_matches(url, local, min(PROBE_HEADER, start), deadline):
         return None
     tail = _probe_range(url, start, size - 1, deadline)
-    cap = min(size, MAX_PAK_PROBE)
     while True:
         if len(tail) == size - start and _md5_prefix_plus(local, start, tail) == want_md5:
             return start, _diff_ranges(local, start, tail)
@@ -460,8 +463,12 @@ def checkout_delta(
     *,
     force_space: bool = False,
     cache_mode: str = "auto",
-) -> bool:
-    """尝试用尾部差分完成切换；返回 False 表示应退回原有全量流程。
+) -> None:
+    """用尾部差分完成一次切换；无法差分的文件在内部退回整文件下载。
+
+    这里没有「悄悄放弃、交回调用方重跑」的结局：要么切换完成，要么抛异常
+    （``WWError`` / ``OSError``），由 ``use_case.checkout`` 决定是否退回全量同步。
+    以前的 ``-> bool`` 声明永远返回 True，调用方那个 ``if`` 是死分支。
 
     ``cache_mode`` 只影响本地缓存的形态：
 
@@ -548,6 +555,9 @@ def checkout_delta(
         if cached and cached.get("size") == item["size"]:
             target_md5 = cached["dst_md5"] if cached.get("_forward", True) else cached["src_md5"]
             if target_md5 == item["md5"]:
+                # 带上这一轮已经算好的摘要：否则 _apply_patch 会为缓存命中再整份读一遍
+                # 大文件（几 GiB 到十几 GiB），把「命中缓存」优化成「零网络但全盘重算」。
+                cached["_current_md5"] = local_md5
                 patches[dest] = cached
                 continue
 
@@ -691,4 +701,3 @@ def checkout_delta(
         manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
     except OSError as e:
         logger.warning(f"缓存 manifest 写入失败，不影响已完成的切换: {e}")
-    return True

@@ -7,8 +7,10 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import unquote
 
+from ww_manager.commands.checkout import delta as delta_module
 from ww_manager.commands.checkout.delta import (
     DeltaContext,
     DeltaServices,
@@ -140,24 +142,44 @@ class DeltaSwitchTests(unittest.TestCase):
         dest = "Client/Content/HD/data.pak"
         a = self.asset(dest, b"A" * 4096 + b"B" * 2048, b"A" * 4096 + b"C" * 2048)
         src_ctx, dst_ctx = self.ctx([a["src"]]), self.ctx([a["dst"]])
-        self.assertTrue(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx))
+        self.assertIsNone(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx))
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"A" * 4096 + b"C" * 2048)
         # 反向切换应命中同一份可逆补丁，不再请求服务器。
-        self.assertTrue(checkout_delta(self.deps.services, "global", "bilibili", dst_ctx, src_ctx))
+        self.assertIsNone(checkout_delta(self.deps.services, "global", "bilibili", dst_ctx, src_ctx))
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"A" * 4096 + b"B" * 2048)
+
+    def test_cached_patch_reuses_known_local_md5(self):
+        """命中缓存补丁时不该再整份重读本地大文件算 md5。"""
+        dest = "Client/Content/HD/data.pak"
+        a = self.asset(dest, b"A" * 4096 + b"B" * 2048, b"A" * 4096 + b"C" * 2048)
+        src_ctx, dst_ctx = self.ctx([a["src"]]), self.ctx([a["dst"]])
+        checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx)
+
+        calls = []
+        original = delta_module.safe_file_md5
+
+        def spy(path):
+            calls.append(path)
+            return original(path)
+
+        with patch("ww_manager.commands.checkout.delta.safe_file_md5", side_effect=spy):
+            checkout_delta(self.deps.services, "global", "bilibili", dst_ctx, src_ctx)
+
+        # 只允许对补丁输出校验一次；本地源文件的摘要应沿用探测阶段算好的那份
+        self.assertEqual(len(calls), 1)
 
     def test_full_cache_seeds_both_sides_and_restores_without_server(self):
         dest = "Client/Content/HD/data.pak"
         item = self.asset(dest, b"A" * 4096 + b"B" * 2048, b"A" * 4096 + b"C" * 2048)
         src_ctx, dst_ctx = self.ctx([item["src"]]), self.ctx([item["dst"]])
-        self.assertTrue(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx, cache_mode="full"))
+        self.assertIsNone(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx, cache_mode="full"))
         self.assertTrue((self.deps.diff_cache_dir / "bilibili" / dest).is_file())
         self.assertTrue((self.deps.diff_cache_dir / "global" / dest).is_file())
 
         # 反向切换不应再碰服务器，也不应触发整文件下载。
         self.server.payloads.clear()
         self.deps.downloads = 0
-        self.assertTrue(checkout_delta(self.deps.services, "global", "bilibili", dst_ctx, src_ctx, cache_mode="full"))
+        self.assertIsNone(checkout_delta(self.deps.services, "global", "bilibili", dst_ctx, src_ctx, cache_mode="full"))
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"A" * 4096 + b"B" * 2048)
         self.assertEqual(self.deps.downloads, 0)
 
@@ -188,14 +210,16 @@ class DeltaSwitchTests(unittest.TestCase):
         # 让 manifest 的父路径变成文件，写入必然失败；切换本身仍应成功。
         (self.deps.diff_cache_dir / "delta").mkdir(parents=True)
         (self.deps.diff_cache_dir / "delta" / "manifest.json").mkdir()
-        self.assertTrue(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx))
+        self.assertIsNone(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx))
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"A" * 4096 + b"C" * 2048)
 
     def test_patch_mode_does_not_seed_full_source_cache(self):
         dest = "Client/Content/HD/data.pak"
         item = self.asset(dest, b"A" * 4096 + b"B" * 2048, b"A" * 4096 + b"C" * 2048)
         src_ctx, dst_ctx = self.ctx([item["src"]]), self.ctx([item["dst"]])
-        self.assertTrue(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx, cache_mode="patch"))
+        self.assertIsNone(
+            checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx, cache_mode="patch")
+        )
         self.assertFalse((self.deps.diff_cache_dir / "bilibili" / dest).exists())
         self.assertFalse((self.deps.diff_cache_dir / "global" / dest).exists())
         self.assertTrue((self.deps.diff_cache_dir / "delta" / "bilibili-global" / (dest + ".patch")).exists())
@@ -204,7 +228,9 @@ class DeltaSwitchTests(unittest.TestCase):
         dest = "Client/Content/HD/large.bin"
         a = self.asset(dest, b"A" * (1 << 20), b"B" * (1 << 20))
         src_ctx, dst_ctx = self.ctx([a["src"]]), self.ctx([a["dst"]])
-        self.assertTrue(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx, cache_mode="patch"))
+        self.assertIsNone(
+            checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx, cache_mode="patch")
+        )
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"B" * (1 << 20))
         patch = self.deps.diff_cache_dir / "delta" / "bilibili-global" / (dest + ".patch")
         self.assertFalse(patch.exists())
@@ -212,9 +238,7 @@ class DeltaSwitchTests(unittest.TestCase):
     def test_size_change_falls_back_to_full_download(self):
         dest = "Client/Binaries/Win64/dll.bin"
         a = self.asset(dest, b"old" * 10, b"new" * 20)
-        self.assertTrue(
-            checkout_delta(self.deps.services, "bilibili", "global", self.ctx([a["src"]]), self.ctx([a["dst"]]))
-        )
+        checkout_delta(self.deps.services, "bilibili", "global", self.ctx([a["src"]]), self.ctx([a["dst"]]))
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"new" * 20)
         patch = self.deps.diff_cache_dir / "delta" / "bilibili-global" / (dest + ".patch")
         self.assertFalse(patch.exists())
@@ -233,7 +257,7 @@ class DeltaSwitchTests(unittest.TestCase):
         target = b"A" * index_offset + dst_index + footer(dst_index)
         item = self.asset(dest, source, target)
         src_ctx, dst_ctx = self.ctx([item["src"]]), self.ctx([item["dst"]])
-        self.assertTrue(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx))
+        self.assertIsNone(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx))
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), target)
         patch = self.deps.diff_cache_dir / "delta" / "bilibili-global" / (dest + ".patch")
         self.assertLess(patch.stat().st_size, 4096)
@@ -244,14 +268,14 @@ class DeltaSwitchTests(unittest.TestCase):
         old.write_bytes(b"old")
         src_ctx = self.ctx([keep["src"], {"dest": "Client/old.bin", "size": 3, "md5": md5(b"old")}])
         dst_ctx = self.ctx([keep["dst"]])
-        self.assertTrue(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx, cache_mode="full"))
+        self.assertIsNone(checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx, cache_mode="full"))
         self.assertFalse(old.exists())
         self.assertEqual((self.deps.game_folder / "Client/keep.bin").read_bytes(), b"same")
 
         # 反向切回时，源服独有文件应已进入完整缓存，不再下载。
         self.server.payloads.clear()
         self.deps.downloads = 0
-        self.assertTrue(checkout_delta(self.deps.services, "global", "bilibili", dst_ctx, src_ctx, cache_mode="full"))
+        self.assertIsNone(checkout_delta(self.deps.services, "global", "bilibili", dst_ctx, src_ctx, cache_mode="full"))
         self.assertEqual(old.read_bytes(), b"old")
         self.assertEqual(self.deps.downloads, 0)
 

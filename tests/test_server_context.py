@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ww_manager.core import WGameManager
+from ww_manager.game.servers import pick_cdn_node
 
 CDN = "https://cdn.example/"
 INDEX_PATH = "launcher/game/G152/10003/x/common/indexFile.json"
@@ -73,3 +74,37 @@ class ServerContextTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PickCdnNodeTests(unittest.TestCase):
+    """节点字段缺失时不能抛 KeyError：官方配置随时可能加/少字段。"""
+
+    def test_highest_priority_wins(self):
+        info = {
+            "default": {
+                "cdnList": [
+                    {"K1": 1, "K2": 1, "P": 1, "url": "https://low.example/"},
+                    {"K1": 1, "K2": 1, "P": "7", "url": "https://high.example/"},
+                ]
+            }
+        }
+        self.assertEqual(pick_cdn_node(info), "https://high.example/")
+
+    def test_node_without_priority_is_treated_as_zero(self):
+        info = {"default": {"cdnList": [{"K1": 1, "K2": 1, "url": "https://plain.example/"}]}}
+        self.assertEqual(pick_cdn_node(info), "https://plain.example/")
+
+    def test_node_without_url_is_skipped(self):
+        info = {
+            "default": {
+                "cdnList": [
+                    {"K1": 1, "K2": 1, "P": 9},
+                    {"K1": 1, "K2": 1, "P": 1, "url": "https://ok.example/"},
+                ]
+            }
+        }
+        self.assertEqual(pick_cdn_node(info), "https://ok.example/")
+
+    def test_no_usable_node(self):
+        self.assertIsNone(pick_cdn_node({"default": {"cdnList": [{"K1": 0, "K2": 0, "P": 1}]}}))
+        self.assertIsNone(pick_cdn_node({}))

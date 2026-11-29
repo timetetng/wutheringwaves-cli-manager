@@ -68,8 +68,8 @@ def safe_md5(deps: CheckoutDeps, path: Path) -> Optional[str]:
     return _safe_md5(deps, path)
 
 
-def backup_src_to_cache(deps: CheckoutDeps, src: str, dest: str) -> None:
-    _backup_src_to_cache(deps, src, dest)
+def backup_src_to_cache(deps: CheckoutDeps, src: str, dest: str, item: Optional[Dict[str, Any]] = None) -> None:
+    _backup_src_to_cache(deps, src, dest, item)
 
 
 def isolate_src_only(deps: CheckoutDeps, src: str, dest: str) -> None:

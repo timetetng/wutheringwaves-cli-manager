@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Protocol
 from urllib.parse import quote, urljoin
 
 from ww_manager.base.errors import ConfigError, NetworkError, WWError, as_context
+from ww_manager.base.fs import replace_with_file
 from ww_manager.base.paths import SERVER_DIFF_CACHE_VERSION
 from ww_manager.base.paths import resource_rel_path as _resource_rel_path
 from ww_manager.commands.checkout.cache import server_cache_path
@@ -60,7 +61,7 @@ class CheckoutDeps(Protocol):
     def _save_cache_manifest(self, manifest: Dict[str, Any]) -> None: ...
     def _load_cache_manifest(self) -> Dict[str, Any]: ...
     def _reset_diff_cache(self) -> None: ...
-    def _backup_src_to_cache(self, src: str, dest: str) -> None: ...
+    def _backup_src_to_cache(self, src: str, dest: str, item: Optional[Dict[str, Any]] = None) -> None: ...
     def _isolate_src_only(self, src: str, dest: str) -> None: ...
     def _download_diff_dst(self, dst: str, to_download: Any, dst_ctx: Dict[str, Any], *, force_space: bool) -> int: ...
     def _batch_download(self, tasks: List[dict]) -> int: ...
@@ -164,13 +165,14 @@ def checkout(
 
     if not force_sync and (src == "global" or dst == "global"):
         try:
-            if checkout_delta(
+            checkout_delta(
                 _delta_services(deps), src, dst, src_ctx, dst_ctx, force_space=force_space, cache_mode=cache_mode
-            ):
-                _save_md5_cache(deps)
-                return
+            )
         except (WWError, OSError) as e:
             logger.warning(f"缓存应用未完成，退回原有流程: {e}")
+        else:
+            _save_md5_cache(deps)
+            return
 
     if participate and not force_sync:
         deps._checkout_via_cache(src, dst, src_ctx, dst_ctx, force_space=force_space)
@@ -271,16 +273,15 @@ def _checkout_via_cache(deps: CheckoutDeps, src: str, dst: str, src_ctx, dst_ctx
     # 1) 备份源服当前磁盘版本 + 恢复/收集目标服差异文件
     to_download = []  # (dest, size, md5)
     restored = 0
-    dst_map = {i["dest"]: i for i in dst_ctx["resource"]}
+    src_map = {i["dest"]: i for i in src_ctx["resource"]}
     for d in diff_or_new:
         item = dst_map[d]
-        deps._backup_src_to_cache(src, d)
+        deps._backup_src_to_cache(src, d, src_map.get(d))
         dst_cache = deps._server_cache_path(dst, d)
         if dst_cache.exists() and deps._safe_md5(dst_cache) == item["md5"]:
-            # 缓存命中：本地恢复
+            # 缓存命中：本地恢复。用临时文件 + 原子替换，中断时不会留半截游戏文件。
             dest_path = deps.game_folder / _resource_rel_path(d)
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(dst_cache, dest_path)
+            replace_with_file(dst_cache, dest_path)
             deps.md5_cache.set(dest_path, item["md5"])
             restored += 1
         else:
@@ -350,16 +351,23 @@ def _safe_md5(deps: CheckoutDeps, path: Path) -> Optional[str]:
     return deps.md5_cache.get(path)
 
 
-def _backup_src_to_cache(deps: CheckoutDeps, src: str, dest: str) -> None:
-    """把当前磁盘上的源服版本备份进缓存，供切回源服时快速恢复。"""
+def _backup_src_to_cache(deps: CheckoutDeps, src: str, dest: str, item: Optional[Dict[str, Any]] = None) -> None:
+    """把当前磁盘上的源服版本备份进缓存，供切回源服时快速恢复。
+
+    缓存已存在时按源服清单校验 md5：中断留下的截断文件不能因为「存在」就被当成有效缓存，
+    否则每次切回源服都要重新下载且永不自愈。重建前还要确认游戏目录里那份确实是源服版本，
+    否则会把上次切换遗留的目标服内容存成源服备份。
+    """
     game_path = deps.game_folder / _resource_rel_path(dest)
     if not game_path.is_file():
         return
     cache_path = deps._server_cache_path(src, dest)
-    if cache_path.is_file():
-        return  # 已缓存
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(game_path, cache_path)
+    expected = (item or {}).get("md5")
+    if cache_path.is_file() and deps._safe_md5(cache_path) == expected:
+        return  # 缓存有效
+    if expected and deps._safe_md5(game_path) != expected:
+        return  # 游戏里已是别的版本，没有可备份的源服内容
+    replace_with_file(game_path, cache_path)
     logger.debug(f"已备份源服版本: {dest} -> {cache_path}")
 
 
@@ -370,8 +378,7 @@ def _isolate_src_only(deps: CheckoutDeps, src: str, dest: str) -> None:
         return
     cache_path = deps._server_cache_path(src, dest)
     if not cache_path.is_file():
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(game_path, cache_path)
+        replace_with_file(game_path, cache_path)
     try:
         os.remove(game_path)
     except OSError as e:
@@ -407,7 +414,5 @@ def _download_diff_dst(deps: CheckoutDeps, dst: str, to_download, dst_ctx, *, fo
     # 回填目标服缓存
     for t in tasks:
         d = t["_dest"]
-        cache_path = deps._server_cache_path(dst, d)
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(t["path"], cache_path)
+        replace_with_file(t["path"], deps._server_cache_path(dst, d))
     return len(tasks)

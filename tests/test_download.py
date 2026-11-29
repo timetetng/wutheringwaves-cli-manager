@@ -283,6 +283,14 @@ class DownloadSegmentTests(unittest.TestCase):
         for task in tasks:
             self.assertEqual(task["path"].read_bytes(), PAYLOAD)
 
+    def test_batch_download_tolerates_unknown_size(self):
+        """探测阶段的任务可能只有 size=None，总进度按 0 计，不能让整批抛 TypeError。"""
+        task = {"url": self.url, "path": self.root / "unknown.pak", "size": None}
+        with patch.object(download, "download_single_file", return_value=True) as single:
+            failed, names = download.batch_download([task], progress=None, max_workers=1)
+        self.assertEqual((failed, names), (0, []))
+        single.assert_called_once()
+
     def test_batch_ctrl_c_cancels_session(self):
         """Ctrl-C 必须取消会话并取消未开始的 future，而不是等所有线程跑完。"""
         task = {"url": self.url, "path": self.root / "ctrlc.pak", "size": len(PAYLOAD)}

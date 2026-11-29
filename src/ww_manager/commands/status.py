@@ -12,7 +12,7 @@ from rich.table import Table
 
 from ww_manager.base.versions import parse_version
 from ww_manager.config import APPID_TO_SERVER
-from ww_manager.game.tiers import TIER_NAMES
+from ww_manager.game.tiers import TIER_NAMES, tier_state_label
 
 
 def render_status(
@@ -57,7 +57,7 @@ def render_tier_table(tiers, *, console: Optional[Console] = None) -> None:
         name = state["tier"]
         table.add_row(
             f"{name.upper()} · {TIER_NAMES.get(name, name)}",
-            state["state"],
+            tier_state_label(state["state"]),
             state["version"] or "—",
             "●" if state["active"] else "",
         )

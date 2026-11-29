@@ -7,7 +7,7 @@
 import unittest
 from unittest.mock import MagicMock, patch
 
-from ww_manager.base.errors import ConfigError
+from ww_manager.base.errors import ConfigError, NetworkError
 from ww_manager.commands.checkout import checkout
 
 
@@ -51,7 +51,7 @@ class CheckoutDispatchTests(unittest.TestCase):
         deps.sync_files.assert_called_once_with(force_check_md5=True, force_space=True)
         deps._update_local_config.assert_called_once()
 
-    @patch("ww_manager.commands.checkout.use_case.checkout_delta", return_value=True)
+    @patch("ww_manager.commands.checkout.use_case.checkout_delta")
     def test_global_target_uses_delta_before_full_sync(self, delta):
         deps = make_deps("cn")
         checkout(deps, "global")
@@ -60,7 +60,7 @@ class CheckoutDispatchTests(unittest.TestCase):
         deps.sync_files.assert_not_called()
         deps.md5_cache.save.assert_called_once_with()
 
-    @patch("ww_manager.commands.checkout.use_case.checkout_delta", return_value=True)
+    @patch("ww_manager.commands.checkout.use_case.checkout_delta")
     def test_switching_away_from_global_uses_delta(self, delta):
         deps = make_deps("global")
         checkout(deps, "cn")
@@ -68,7 +68,10 @@ class CheckoutDispatchTests(unittest.TestCase):
         deps._checkout_via_cache.assert_not_called()
         deps.sync_files.assert_not_called()
 
-    @patch("ww_manager.commands.checkout.use_case.checkout_delta", return_value=False)
+    @patch(
+        "ww_manager.commands.checkout.use_case.checkout_delta",
+        side_effect=NetworkError("cache apply aborted"),
+    )
     def test_global_delta_failure_falls_back_to_full_sync(self, delta):
         deps = make_deps("cn")
         checkout(deps, "global")

@@ -49,6 +49,24 @@ def reflink_or_copy(src: Path, dst: Path) -> None:
         shutil.copy2(src, dst)
 
 
+def replace_with_file(src: Path, dst: Path) -> None:
+    """用 ``src`` 的内容原子替换 ``dst``：同目录临时文件 + reflink/复制 + ``os.replace``。
+
+    直接 ``copy2`` 到目标路径，中断时会留下半截文件；对游戏 pak 而言那就是一个
+    能通过存在性检查、却过不了 md5 校验的坏档。``os.replace`` 保证目标要么是旧内容、
+    要么是完整新内容。临时文件与目标同目录，跨文件系统也不会退化成非原子拷贝。
+    """
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.wwtmp.{os.getpid()}")
+    try:
+        reflink_or_copy(src, tmp)
+        os.replace(tmp, dst)
+    except BaseException:
+        with suppress(OSError):
+            tmp.unlink()
+        raise
+
+
 def supports_reflink(directory: Path) -> bool:
     """探测目录所在文件系统是否支持 reflink（不依赖文件系统类型猜测）。"""
     directory.mkdir(parents=True, exist_ok=True)
@@ -144,7 +162,8 @@ class Workspace:
                 logger.warning(f"迁移 {old_rel} 失败，将保留在原位置: {e}")
 
         for old_dir in LEGACY_DIRS:
-            # 非空或不存在：保留。
-            with suppress(OSError):
+            # 非空、不存在，或是指向管理范围外的软链接：保留。迁移是 best-effort，
+            # 不能因为一个遗留软链接就让整个管理器初始化失败。
+            with suppress(OSError, ConfigError):
                 self.path(old_dir).rmdir()
         logger.debug(f"托管文件迁移检查完成（目录 {TOOL_DIR}）")

@@ -25,7 +25,18 @@ from ww_manager.commands.resource_updates import ResourceUpdater
 from ww_manager.config import resource_config_urls
 from ww_manager.core import ConfigError, DiskSpaceError, NetworkError, WGameManager
 from ww_manager.game.hashes import MD5Cache
-from ww_manager.game.tiers import DEFAULT_TIER, RESOURCE_TIERS, TIER_MENU_ORDER, TIER_NAMES
+from ww_manager.game.tiers import (
+    DEFAULT_TIER,
+    RESOURCE_TIERS,
+    TIER_INSTALLED,
+    TIER_MENU_ORDER,
+    TIER_MISSING,
+    TIER_NAMES,
+    TIER_STATE_LABELS,
+    TIER_UNFINISHED,
+    TIER_UNVERIFIED,
+    tier_state_label,
+)
 from ww_manager.ui.menu import MenuOption
 from ww_manager.ui.progress import create_download_progress
 
@@ -88,6 +99,13 @@ class TierTableConsistencyTests(unittest.TestCase):
     def test_default_tier_is_first_in_resource_tiers(self):
         # 没有任何地方「选过档位」时用的就是 RESOURCE_TIERS[0]。
         self.assertEqual(RESOURCE_TIERS[0], DEFAULT_TIER)
+
+    def test_every_state_code_has_a_label(self):
+        # 业务判断只认状态码，文案改动不能影响判断；缺项说明新加了状态却没配文案。
+        for code in (TIER_INSTALLED, TIER_UNFINISHED, TIER_UNVERIFIED, TIER_MISSING):
+            self.assertIn(code, TIER_STATE_LABELS)
+        self.assertEqual(len(TIER_STATE_LABELS), 4)
+        self.assertEqual(tier_state_label("weird-code"), "weird-code", "未知状态要原样露出，不能静默成空")
 
     def test_content_dirs_match_tier_names(self):
         for tier, directory in TIER_CONTENT_DIRS.items():
@@ -335,12 +353,34 @@ class ResourceTierTests(unittest.TestCase):
         self.assertIn("未登记/不完整", result.output)
         self.assertIn("UHD · 极致", result.output)
 
+    def test_hd_pack_version_matching_base_is_installed(self):
+        self.manager._launcher_info = {"default": {"version": "3.8.0"}, "resourcePacks": {"hd": {"version": "3.8.0"}}}
+        self.manager._record_hd_version("3.8.0")
+        state = self.manager._read_resource_state()
+        self.assertEqual(state["versions"]["hd"], "3.8.0")
+        self.assertNotIn("hd", state["incomplete"])
+
+    def test_hd_pack_version_mismatch_is_marked_incomplete(self):
+        """官方若给 HD 单独版本号，不能再按基础版本登记成「已安装」。"""
+        self.manager._launcher_info = {"default": {"version": "3.8.0"}, "resourcePacks": {"hd": {"version": "3.7.1"}}}
+        self.manager._record_hd_version("3.8.0")
+        state = self.manager._read_resource_state()
+        self.assertEqual(state["versions"]["hd"], "3.7.1")
+        self.assertIn("hd", state["incomplete"])
+
+    def test_legacy_schema_without_pack_versions_keeps_base(self):
+        self.manager._launcher_info = {"default": {"version": "3.7.1"}}
+        self.manager._record_hd_version("3.7.1")
+        state = self.manager._read_resource_state()
+        self.assertEqual(state["versions"]["hd"], "3.7.1")
+        self.assertNotIn("hd", state["incomplete"])
+
     def test_status_bad_marker_is_incomplete(self):
         self.put(DEST, GOOD)
         self.put(".ww_manager/tiers/uhd.json", b"[]")
         self.put("launcherDownloadConfig.json", b'{"bundles":{"UHD":{"version":"old"}}}')
         states = self.manager.resource_tier_status()
-        self.assertEqual(states[-1]["state"], "未登记/不完整")
+        self.assertEqual(states[-1]["state"], TIER_UNVERIFIED)
 
     def test_base_update_preserves_bundles(self):
         original = {"version": "old", "custom": 42, "bundles": {"UHD": {"version": "old"}}}
@@ -667,7 +707,7 @@ class ResourceTierTests(unittest.TestCase):
         self.assertEqual(self.manager.resource_pack_version("hd"), "3.8.0")
         self.assertEqual(self.read_json(".ww_manager/tiers/hd.json"), {"packName": "hd", "version": "3.8.0"})
         states = self.manager.resource_tier_status()
-        self.assertEqual(next(s for s in states if s["tier"] == "hd")["state"], "已安装")
+        self.assertEqual(next(s for s in states if s["tier"] == "hd")["state"], TIER_INSTALLED)
         with patch("ww_manager.core.logger.warning") as warning:
             self.manager.remind_resource_tiers()
         warning.assert_not_called()

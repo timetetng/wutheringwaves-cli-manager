@@ -16,13 +16,16 @@ def compute_diff_sets(src_res: List[Dict], dst_res: List[Dict]) -> Tuple[List[st
     - ``same``：两服同名且 md5 相同；
     - ``diff_or_new``：目标服需要的版本（同名 md5 不同，或仅目标服存在）；
     - ``only_src``：仅源服存在，切到目标服后应隔离。
+
+    三个列表都按 ``dest`` 排序：集合遍历顺序随进程而变，日志与排队顺序跟着变，
+    出问题时没法拿两次运行的记录对照。
     """
     src_map = {i["dest"]: i for i in src_res}
     dst_map = {i["dest"]: i for i in dst_res}
     same: List[str] = []
     diff_or_new: List[str] = []
     only_src: List[str] = []
-    for dest in set(src_map) | set(dst_map):
+    for dest in sorted(set(src_map) | set(dst_map)):
         source = src_map.get(dest)
         target = dst_map.get(dest)
         if target is None:

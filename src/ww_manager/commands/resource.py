@@ -27,7 +27,14 @@ from ww_manager.base.paths import (
 )
 from ww_manager.base.verify import check_files
 from ww_manager.game.hashes import MD5Cache
-from ww_manager.game.tiers import RESOURCE_TIERS, TIER_MENU_ORDER
+from ww_manager.game.tiers import (
+    RESOURCE_TIERS,
+    TIER_INSTALLED,
+    TIER_MENU_ORDER,
+    TIER_MISSING,
+    TIER_UNFINISHED,
+    TIER_UNVERIFIED,
+)
 
 logger = logging.getLogger("WW_Manager")
 
@@ -168,7 +175,7 @@ def _resource_download_tasks(
 def _tier_is_current(states: Dict[str, dict], tier: str, version: str) -> bool:
     """按已取到的档位状态表判断（状态表的读取含读 marker 与配置，不要每档位重读一次）。"""
     state = states.get(tier) or {}
-    return state.get("state") == "已安装" and state.get("version") == version
+    return state.get("state") == TIER_INSTALLED and state.get("version") == version
 
 
 def resource_menu_data(deps: ResourceDeps) -> List[dict]:
@@ -367,9 +374,9 @@ def resource_tier_status(deps: ResourceDeps) -> List[dict]:
         version = record.get("version", "") if isinstance(record, dict) else ""
         registered = bool(version and data.get("version") == version and data.get("packName") == tier)
         present = directory.is_dir() and any(directory.iterdir())
-        state = "已安装" if registered and present else ("未登记/不完整" if present or version else "未安装")
+        state = TIER_INSTALLED if registered and present else (TIER_UNVERIFIED if present or version else TIER_MISSING)
         if tier in selection.get("incomplete", []):
-            state = "更新未完成"
+            state = TIER_UNFINISHED
         states.append(
             {
                 "tier": tier,
@@ -412,7 +419,7 @@ def remind_resource_tiers(deps: ResourceDeps) -> None:
     outdated = [
         state["tier"]
         for state in deps.resource_tier_status()
-        if (state["present"] or state["version"]) and (state["version"] != version or state["state"] == "更新未完成")
+        if (state["present"] or state["version"]) and (state["version"] != version or state["state"] == TIER_UNFINISHED)
     ]
     if outdated:
         logger.warning(

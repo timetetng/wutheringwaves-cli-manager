@@ -57,13 +57,25 @@ def fetch_channel_info(urls: List[str], fetch: Callable[[str], Any]) -> Optional
     return normalize_channel_index(result[1]) if result else None
 
 
+def _node_priority(node: Dict[str, Any]) -> float:
+    """节点的 ``P``（优先级）；缺失或非数值按 0 处理，不让单个坏节点拖垮整组。"""
+    try:
+        return float(node.get("P") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def pick_cdn_node(info: Dict[str, Any]) -> Optional[str]:
     """``K1``/``K2`` 都放通、``P`` 最大的节点地址；没有可用节点返回 None。"""
     nodes = (info.get("default") or {}).get("cdnList") or []
-    valid = [n for n in nodes if n.get("K1") == 1 and n.get("K2") == 1]
+    valid = [
+        n
+        for n in nodes
+        if isinstance(n, dict) and n.get("K1") == 1 and n.get("K2") == 1 and isinstance(n.get("url"), str) and n["url"]
+    ]
     if not valid:
         return None
-    return max(valid, key=lambda x: x["P"])["url"]
+    return str(max(valid, key=_node_priority)["url"])
 
 
 def index_file_uri(info: Dict[str, Any]) -> Optional[str]:

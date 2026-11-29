@@ -39,6 +39,32 @@ class PyPiCheckTests(unittest.TestCase):
             cli.check_pypi_version_silent()
         self.save.assert_not_called()
 
+    def _store(self, initial: dict) -> dict:
+        stored = dict(initial)
+
+        def save(config):
+            stored.clear()
+            stored.update(config)
+
+        patcher_load = patch("ww_manager.cli.load_app_config", side_effect=lambda: dict(stored))
+        patcher_save = patch("ww_manager.cli.save_app_config", side_effect=save)
+        patcher_load.start()
+        patcher_save.start()
+        self.addCleanup(patcher_load.stop)
+        self.addCleanup(patcher_save.stop)
+        return stored
+
+    def test_update_merges_instead_of_overwriting(self):
+        """后台线程写版本号、主线程写 default_path，两边都不该把对方覆盖掉。"""
+        stored = self._store({"latest_available_version": "9.9.9"})
+        cli._update_app_config(default_path="/games/ww")
+        self.assertEqual(stored, {"latest_available_version": "9.9.9", "default_path": "/games/ww"})
+
+    def test_update_removes_key_with_none(self):
+        stored = self._store({"latest_available_version": "9.9.9", "default_path": "/games/ww"})
+        cli._update_app_config(latest_available_version=None)
+        self.assertEqual(stored, {"default_path": "/games/ww"})
+
     def test_empty_response_is_ignored(self):
         with patch("ww_manager.cli.request_json", return_value=None):
             cli.check_pypi_version_silent()
