@@ -253,6 +253,15 @@ def _save_patch(services: DeltaServices, src: str, dst: str, dest: str, data: di
     os.replace(tmp, path)
 
 
+def _drop_patches(services: DeltaServices, src: str, dst: str, dest: str) -> None:
+    """删掉两个方向的补丁文件；两版文件不等长时它们无法还原。"""
+    for a, b in ((src, dst), (dst, src)):
+        path = _patch_path(services, a, b, dest)
+        if path.is_file():
+            with suppress(OSError):
+                path.unlink()
+
+
 def _load_patch(services: DeltaServices, src: str, dst: str, dest: str) -> Optional[dict]:
     for a, b in ((src, dst), (dst, src)):
         path = _patch_path(services, a, b, dest)
@@ -283,12 +292,17 @@ def _apply_patch(path: Path, patch: dict, forward: bool, current_md5: Optional[s
         dst_md5 = str(patch["dst_md5"])
         ranges = patch.get("_ranges") or _decode_ranges(patch["ranges"])
         source_md5, target_md5 = (src_md5, dst_md5) if forward else (dst_md5, src_md5)
+        if any(len(old) != len(new) for _offset, old, new in ranges):
+            logger.debug(f"补丁改写了文件长度，放弃补丁 {path}")
+            return False
         current = current_md5 or safe_file_md5(path)
         if current == target_md5:
             return True
         if current != source_md5:
+            logger.debug(f"本地摘要与补丁源不符，放弃补丁 {path}")
             return False
         if not path.is_file() or path.stat().st_size != size:
+            logger.debug(f"本地文件不是补丁写成时的版本，放弃补丁 {path}")
             return False
     except (KeyError, TypeError, ValueError, OSError, ConfigError) as e:
         logger.warning(f"补丁结构损坏，改整文件下载 {path}: {e}")
@@ -306,6 +320,7 @@ def _apply_patch(path: Path, patch: dict, forward: bool, current_md5: Optional[s
                 f.seek(offset)
                 f.write(new)
         if safe_file_md5(tmp) != target_md5:
+            logger.debug(f"补丁写入后摘要不符，放弃补丁 {path}")
             return False
         os.replace(tmp, path)
         return True
@@ -452,7 +467,8 @@ def _patch_after_download(
             if not source or not item or not local.is_file():
                 continue
             size = int(item["size"])
-            ranges = _local_diff_ranges(snap, local, size)
+            # 补丁按固定偏移改写等长字节，两版长度不同时逐块比对照样会截断尾部。
+            ranges = _local_diff_ranges(snap, local, size) if snap.stat().st_size == size else None
             changed = sum(len(d) for _o, _s, d in ranges) if ranges else None
             if ranges and changed is not None and _patch_worth_it(changed, size):
                 payload = {
@@ -682,6 +698,9 @@ def checkout_delta(
         item = dst_map[dest]
         local = _resource_path(services.context.game_folder, dest)
         source = src_map.get(dest)
+        # 补丁只重写等长字节；源服没这份文件或两版长度不同时，存过的补丁还原不了。
+        if source is None or int(source["size"]) != int(item["size"]):
+            _drop_patches(services, src, dst, dest)
         state = status.get(dest)
         # 大小不符或缺失的文件没必要再算整文件 MD5；check_files 已经算过的会命中缓存。
         local_md5 = None if state in ("missing", "size") else _safe_md5(services.context, local)
@@ -781,7 +800,10 @@ def checkout_delta(
             for failed_dest, failed_error in failures[1:]:
                 logger.debug(f"目标服探测失败 {failed_dest}: {failed_error}")
 
-    logger.info(f"处理完成: 已就绪 {already}，缓存命中 {restored + len(patches)}，待下载 {len(download)}")
+    logger.info(
+        f"处理完成: 已就绪 {already}，缓存可用 {restored + len(patches)}"
+        f"（完整 {restored}，补丁 {len(patches)}），待下载 {len(download)}"
+    )
 
     # 先应用差分，再下载无法差分的文件；每个文件都是原子替换。
     # 文件间互不依赖，按小批线程并行。
@@ -810,20 +832,34 @@ def checkout_delta(
             [{"path": _resource_path(services.context.game_folder, next(iter(patches))), "size": peak}],
             force_space,
         )
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            results = list(pool.map(apply_one, patches.items()))
+        # 每个补丁都要整份重算目标文件的摘要，几十 GiB 的包会让这一段安静几十秒。
+        apply_progress = create_apply_progress()
+        apply_progress.disable = not sys.stderr.isatty()
+        apply_task = apply_progress.add_task("应用差分", total=len(patches), kind="overall")
+        apply_progress.start()
+        results = []
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [pool.submit(apply_one, entry) for entry in patches.items()]
+                for future in as_completed(futures):
+                    dest, ok = future.result()
+                    results.append((dest, ok))
+                    apply_progress.update(apply_task, advance=1, description=f"应用差分: {dest}")
+        finally:
+            apply_progress.stop()
     else:
         results = []
-    for dest, ok in results:
-        if not ok:
-            logger.warning(f"缓存应用失败，改整文件下载 {dest}")
-            item = dst_map[dest]
-            source = src_map.get(dest)
-            local = _resource_path(services.context.game_folder, dest)
-            # 补丁没打成时本地还是源服版本，先存一份再用整文件覆盖。
-            if source and local.is_file() and _safe_md5(services.context, local) == source["md5"]:
-                _store_full_cache(services, src, dest, source["md5"], local)
-            download.append((dest, int(item["size"]), item["md5"]))
+    failed = [dest for dest, ok in results if not ok]
+    if failed:
+        logger.warning(f"补丁应用失败 {len(failed)} 个，改整文件下载（首个: {failed[0]}）")
+    for dest in failed:
+        item = dst_map[dest]
+        source = src_map.get(dest)
+        local = _resource_path(services.context.game_folder, dest)
+        # 补丁没打成时本地还是源服版本，先存一份再用整文件覆盖。
+        if source and local.is_file() and _safe_md5(services.context, local) == source["md5"]:
+            _store_full_cache(services, src, dest, source["md5"], local)
+        download.append((dest, int(item["size"]), item["md5"]))
 
     pending = [{"path": _resource_path(services.context.game_folder, d), "size": s} for d, s, _m in download]
     services.transfer.check_download_space(pending, force_space)

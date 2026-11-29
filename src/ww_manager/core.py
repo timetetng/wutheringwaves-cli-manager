@@ -8,7 +8,7 @@ from rich.progress import (
     Progress,
 )
 
-from ww_manager.base.disk_usage import directory_usage
+from ww_manager.base.disk_usage import directory_usage, human_size
 from ww_manager.base.download import (
     DownloadSpaceError,
     available_disk_space,
@@ -153,7 +153,7 @@ class WGameManager:
             return 0
 
         total_size = sum(t["size"] for t in tasks)
-        logger.info(f"准备下载 {len(tasks)} 个文件，总大小: {total_size / 1024 / 1024:.2f} MB")
+        logger.info(f"准备下载 {len(tasks)} 个文件，总大小: {human_size(total_size)}")
 
         cache = cache or self.md5_cache
         progress = create_download_progress()

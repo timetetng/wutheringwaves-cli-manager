@@ -295,6 +295,62 @@ class DeltaSwitchTests(unittest.TestCase):
         self.assertEqual(self.deps.downloads, 0)
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), payload)
 
+    def test_apply_patch_rejects_ranges_that_change_file_length(self):
+        # 补丁只重写等长字节；长度跟着变的补丁存不住，也不能拿来改写。
+        path = self.deps.game_folder / "Client/Content/HD/grow.bin"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"AAAABBBB")
+        patch = {
+            "size": 9,
+            "src_md5": md5(b"AAAABBBB"),
+            "dst_md5": md5(b"AAAACCCCC"),
+            "ranges": _encode_ranges([(4, b"BBBB", b"CCCCC")]),
+        }
+        self.assertFalse(_apply_patch(path, patch, True))
+        self.assertEqual(path.read_bytes(), b"AAAABBBB")
+
+    def test_apply_patch_rejects_source_longer_than_declared(self):
+        # 源版本比 size 声明的目标长时，按目标长度比对的补丁会截断尾部。
+        path = self.deps.game_folder / "Client/Content/HD/truncated.bin"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"AAAABBBBX")
+        patch = {
+            "size": 8,
+            "src_md5": md5(b"AAAABBBBX"),
+            "dst_md5": md5(b"AAAACCCC"),
+            "ranges": _encode_ranges([(4, b"BBBB", b"CCCC")]),
+        }
+        self.assertFalse(_apply_patch(path, patch, True))
+        self.assertEqual(path.read_bytes(), b"AAAABBBBX")
+
+    def test_patch_is_not_stored_when_versions_differ_in_size(self):
+        # 源版本更长时按目标长度逐字节比对会截断尾部，存下的补丁两个方向都还原不了。
+        dest = "Client/Binaries/Win64/GameBabyConfig64.dat"
+        source = b"<DomainUrl>pc.crashsight.wetest.net</DomainUrl>\r\n"
+        target = b"<DomainUrl>pc.crashsight.qq.com</DomainUrl>\r\n"
+        assert len(source) != len(target)
+        item = self.asset(dest, source, target)
+        src_ctx, dst_ctx = self.ctx([item["src"]]), self.ctx([item["dst"]])
+        stale = self.deps.diff_cache_dir / "delta" / "bilibili-global" / (dest + ".patch")
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("{}", encoding="utf-8")
+
+        with patch("ww_manager.commands.checkout.delta._discover", return_value=None):
+            checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx, cache_mode="patch")
+
+        self.assertEqual((self.deps.game_folder / dest).read_bytes(), target)
+        self.assertFalse(stale.exists())
+        cached = self.deps.diff_cache_dir / "bilibili" / dest
+        self.assertEqual(md5(cached.read_bytes()), item["src"]["md5"])
+
+        # 反向切回靠这份整份缓存，不再下载。
+        self.deps.downloads = 0
+        self.assertIsNone(
+            checkout_delta(self.deps.services, "global", "bilibili", dst_ctx, src_ctx, cache_mode="patch")
+        )
+        self.assertEqual(self.deps.downloads, 0)
+        self.assertEqual((self.deps.game_folder / dest).read_bytes(), source)
+
     def test_size_change_falls_back_to_full_download(self):
         dest = "Client/Binaries/Win64/dll.bin"
         a = self.asset(dest, b"old" * 10, b"new" * 20)
