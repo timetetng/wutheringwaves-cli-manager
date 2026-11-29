@@ -72,12 +72,15 @@ class CountingSemaphore:
         self.max_held = 0
         self.acquires = 0
 
-    def acquire(self):
-        self._sem.acquire()
+    def acquire(self, timeout=None):
+        acquired = self._sem.acquire(timeout=timeout) if timeout is not None else self._sem.acquire()
+        if not acquired:
+            return False
         with self._lock:
             self.held += 1
             self.acquires += 1
             self.max_held = max(self.max_held, self.held)
+        return True
 
     def release(self):
         with self._lock:
@@ -199,7 +202,7 @@ class DownloadSegmentTests(unittest.TestCase):
         dest = self.root / "retry.pak"
         attempts = []
 
-        def fake_segmented(url, temp_file, expected_size, report_bytes, session=None):
+        def fake_segmented(url, temp_file, expected_size, report_bytes, session=None, on_stall=None):
             attempts.append(1)
             report_bytes(expected_size)
             temp_file.write_bytes(b"\0" * expected_size if len(attempts) == 1 else PAYLOAD)

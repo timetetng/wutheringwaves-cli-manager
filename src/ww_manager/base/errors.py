@@ -12,6 +12,10 @@ class NetworkError(WWError):
     """HTTP、CDN、连接被拒等网络侧失败；换节点或重试通常有意义。"""
 
 
+class DownloadStalled(NetworkError):
+    """连接未断开但长时间没有有效数据；重开连接通常能恢复，重试无效应考虑对端限速。"""
+
+
 class DiskSpaceError(WWError):
     """目标文件系统剩余空间不足以完成本次写入；重试无意义，需要用户腾空间。"""
 

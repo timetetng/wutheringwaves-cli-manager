@@ -20,7 +20,7 @@ if TYPE_CHECKING:  # 进度条由 ui/ 渲染，这里只借用类型名
     from rich.progress import Progress, TaskID
 
 from ww_manager.base import verify
-from ww_manager.base.errors import DownloadSpaceError, NetworkError
+from ww_manager.base.errors import DownloadSpaceError, DownloadStalled, NetworkError
 from ww_manager.base.http import USER_AGENT
 
 logger = logging.getLogger("WW_Manager")
@@ -32,6 +32,11 @@ DEFAULT_MAX_CONNECTIONS = 16
 DEFAULT_SEGMENT_THRESHOLD = 32 * 1024 * 1024
 SEGMENT_BLOCK_SIZE = 16 * 1024 * 1024
 READ_SIZE = 1024 * 1024
+# 对端不断连接、只把数据拖成细流时，socket 超时（单次 recv 上限）不会触发，整块会一直
+# 等下去并占住连接预算。这里按窗口统计速率：低于 max(下限, 峰值 2%) 即判停滞并重开连接。
+DEFAULT_STALL_SECONDS = 20
+DEFAULT_STALL_RATE = 8 * 1024
+DEFAULT_GLOBAL_STALL_SECONDS = 60
 
 
 def _env_int(name: str, default: int) -> int:
@@ -52,6 +57,9 @@ def _env_int(name: str, default: int) -> int:
 SEGMENTS = _env_int("WW_DL_SEGMENTS", DEFAULT_SEGMENTS)
 MAX_CONNECTIONS = _env_int("WW_DL_MAX_CONNECTIONS", DEFAULT_MAX_CONNECTIONS)
 SEGMENT_THRESHOLD = _env_int("WW_DL_SEGMENT_THRESHOLD", DEFAULT_SEGMENT_THRESHOLD)
+STALL_SECONDS = _env_int("WW_DL_STALL_SECONDS", DEFAULT_STALL_SECONDS)
+STALL_RATE = _env_int("WW_DL_STALL_RATE_KB", DEFAULT_STALL_RATE // 1024) * 1024
+GLOBAL_STALL_SECONDS = _env_int("WW_DL_GLOBAL_STALL_SECONDS", DEFAULT_GLOBAL_STALL_SECONDS)
 
 
 class DownloadSession:
@@ -69,6 +77,9 @@ class DownloadSession:
         segment_threshold: Optional[int] = None,
         block_size: Optional[int] = None,
         read_size: Optional[int] = None,
+        stall_seconds: Optional[float] = None,
+        stall_rate: Optional[int] = None,
+        global_stall_seconds: Optional[float] = None,
     ) -> None:
         # None 表示跟随模块级常量：环境变量在 import 时读取，调用方（包括测试）
         # 仍可以改模块常量来调参，不必重建 session。
@@ -77,10 +88,15 @@ class DownloadSession:
         self._segment_threshold = segment_threshold
         self._block_size = block_size
         self._read_size = read_size
+        self._stall_seconds = stall_seconds
+        self._stall_rate = stall_rate
+        self._global_stall_seconds = global_stall_seconds
         self._slots: Optional[threading.BoundedSemaphore] = None
         self._cancel = threading.Event()
         self._active_lock = threading.Lock()
         self._active = 0
+        self._bytes = 0
+        self._epoch = 0
 
     @property
     def segments(self) -> int:
@@ -101,6 +117,37 @@ class DownloadSession:
     @property
     def read_size(self) -> int:
         return READ_SIZE if self._read_size is None else self._read_size
+
+    @property
+    def stall_seconds(self) -> float:
+        return STALL_SECONDS if self._stall_seconds is None else self._stall_seconds
+
+    @property
+    def stall_rate(self) -> int:
+        return STALL_RATE if self._stall_rate is None else self._stall_rate
+
+    @property
+    def global_stall_seconds(self) -> float:
+        return GLOBAL_STALL_SECONDS if self._global_stall_seconds is None else self._global_stall_seconds
+
+    def note_bytes(self, count: int) -> None:
+        """累计本 session 收到的字节，供全局停滞看门狗判断整批有没有进展。"""
+        if count <= 0:
+            return
+        with self._active_lock:
+            self._bytes += count
+
+    def total_bytes(self) -> int:
+        with self._active_lock:
+            return self._bytes
+
+    def reconnect_epoch(self) -> int:
+        return self._epoch
+
+    def force_reconnect(self) -> None:
+        """作废所有在途块，让它们重开连接（全局看门狗在整批无进展时调用）。"""
+        with self._active_lock:
+            self._epoch += 1
 
     @property
     def slots(self) -> threading.BoundedSemaphore:
@@ -250,6 +297,55 @@ def _prepare_segment_state(temp_file: Path, expected_size: int, block: int) -> s
     return done
 
 
+class _StallGuard:
+    """按窗口统计读取速率，低于阈值即判定对端停滞。
+
+    服务器不断连接、只把数据拖成细流时，单次 recv 不会超时，整块会永远等下去。
+    同时把已读字节记到 session，供全局看门狗判断整批是否有进展。
+    """
+
+    def __init__(
+        self,
+        window: float,
+        min_rate: float,
+        clock: Callable[[], float] = time.monotonic,
+        ratio: float = 0.1,
+        session: Optional[DownloadSession] = None,
+    ) -> None:
+        self.window = max(1.0, window)
+        self.min_rate = max(0.0, float(min_rate))
+        self.clock = clock
+        self.ratio = ratio
+        self.session = session
+        self._epoch = session.reconnect_epoch() if session is not None else 0
+        self._window_started = clock()
+        self._window_bytes = 0
+        self._peak = 0.0
+
+    def add(self, count: int) -> Optional[str]:
+        """累计一次读取；窗口到点且速率过低时返回停滞说明，否则返回 None。
+
+        阀值是「峰值 * ratio 与绝对下限的高者」：先快后掉能立刻认出，一直很慢的链路
+        因为峰值也低而不会误判。
+        """
+        if self.session is not None:
+            self.session.note_bytes(count)
+            if self.session.reconnect_epoch() != self._epoch:
+                return "整批长时间无进展，按看门狗重建连接"
+        self._window_bytes += count
+        elapsed = self.clock() - self._window_started
+        if elapsed < self.window:
+            return None
+        rate = self._window_bytes / elapsed
+        window_bytes = self._window_bytes
+        self._window_bytes = 0
+        self._window_started = self.clock()
+        if rate >= max(self.min_rate, self._peak * self.ratio):
+            self._peak = max(self._peak, rate)
+            return None
+        return f"{elapsed:.0f} 秒内只收到 {window_bytes / 1024:.0f} KiB（{rate / 1024:.1f} KiB/s）"
+
+
 def _download_block(
     url: str,
     temp_file: Path,
@@ -259,11 +355,14 @@ def _download_block(
     timeout: float = 30,
     cancel: Callable[[], bool] = download_cancelled,
     read_size: int = READ_SIZE,
+    guard: Optional[_StallGuard] = None,
 ) -> None:
     """下载 [start, end] 一个块，写入临时文件对应偏移；每线程使用独立句柄。"""
     headers = {"User-Agent": USER_AGENT, "Range": f"bytes={start}-{end}"}
     request = Request(url, headers=headers)
-    with urlopen(request, timeout=timeout) as response:
+    # 读超时短于停滞窗口，卡住的 recv 才能及时回到循环里做速率判定。
+    read_timeout = timeout if guard is None else max(3.0, min(timeout, guard.window / 2))
+    with urlopen(request, timeout=read_timeout) as response:
         if response.status != 206:
             raise NetworkError(f"分段请求未返回 206: HTTP {response.status}")
         content_range = response.headers.get("Content-Range", "")
@@ -275,12 +374,19 @@ def _download_block(
             while remaining > 0:
                 if cancel():
                     raise _DownloadCancelled("下载已中断")
-                chunk = response.read(min(read_size, remaining))
+                try:
+                    chunk = response.read(min(read_size, remaining))
+                except TimeoutError as exc:
+                    raise DownloadStalled(f"连续 {read_timeout:.0f} 秒没有收到数据") from exc
                 if not chunk:
                     raise NetworkError("分段连接提前结束")
                 stream.write(chunk)
                 remaining -= len(chunk)
                 on_bytes(len(chunk))
+                if guard is not None:
+                    stalled = guard.add(len(chunk))
+                    if stalled:
+                        raise DownloadStalled(stalled)
 
 
 def _download_segmented(
@@ -291,8 +397,13 @@ def _download_segmented(
     block: Optional[int] = None,
     timeout: float = 30,
     session: Optional[DownloadSession] = None,
+    on_stall: Optional[Callable[[str], None]] = None,
 ) -> bool:
-    """多连接分段下载同一临时文件；失败时保留状态供下次续传。"""
+    """多连接分段下载同一临时文件；失败时保留状态供下次续传。
+
+    单个块判定停滞时会关掉这连接重试，最多 3 次；``on_stall`` 用来把停滞原因
+    报给调用方（通常上限一次，避免一批文件刷屏）。
+    """
     session = session or default_session
     if expected_size <= 0:
         return False
@@ -329,7 +440,11 @@ def _download_segmented(
                         sent[0] += count
                         report(count)
 
-                    semaphore.acquire()
+                    # 带超时地拿预算：预算全被停滞的连接占住时，其余 worker 也能响应取消。
+                    while not semaphore.acquire(timeout=0.5):
+                        if closed or session.cancelled():
+                            return
+                    guard = _StallGuard(session.stall_seconds, session.stall_rate, session=session)
                     failure = None
                     cancelled = False
                     try:
@@ -342,6 +457,7 @@ def _download_segmented(
                             timeout=timeout,
                             cancel=session.cancelled,
                             read_size=session.read_size,
+                            guard=guard,
                         )
                     except _DownloadCancelled:
                         cancelled = True
@@ -356,6 +472,8 @@ def _download_segmented(
                     if failure is None:
                         break
                     report(-sent[0])
+                    if isinstance(failure, DownloadStalled) and on_stall is not None:
+                        on_stall(str(failure))
                     if attempt == 2:
                         with lock:
                             if len(errors) < 5:
@@ -480,6 +598,13 @@ def download_single_file(
                         granted += step
 
     verified_digest: List[Optional[str]] = [None]
+    stall_reasons: List[str] = []
+
+    def note_stall(reason: str) -> None:
+        """停滞只报第一次：同一文件多块同时停滞时不该刷屏。"""
+        if not stall_reasons:
+            logger.warning(f"{dest.name} 下载停滞：{reason}；正在重建连接重试")
+        stall_reasons.append(reason)
 
     def verified() -> bool:
         if not temp_file.is_file():
@@ -539,9 +664,12 @@ def download_single_file(
                     remote_size = probe_range_support(url)
                     if remote_size == expected_size:
                         update_progress(0)
-                        if not _download_segmented(url, temp_file, expected_size, report_bytes, session=session):
+                        if not _download_segmented(
+                            url, temp_file, expected_size, report_bytes, session=session, on_stall=note_stall
+                        ):
                             logger.debug(f"分段下载未完成，保留临时文件以便续传: {dest.name}")
-                            raise NetworkError(f"分段下载未完成: {dest.name}")
+                            reason = f"（最近一次停滞：{stall_reasons[-1]}）" if stall_reasons else ""
+                            raise NetworkError(f"分段下载未完成: {dest.name}{reason}")
                         if verified():
                             return accept()
                         clear_segment_state(temp_file)
@@ -556,7 +684,7 @@ def download_single_file(
                 update_progress(resume_byte)
 
                 req = Request(url, headers=headers)
-                with urlopen(req, timeout=15) as rsp:
+                with urlopen(req, timeout=max(3.0, min(15.0, session.stall_seconds / 2))) as rsp:
                     if rsp.status not in (200, 206):
                         raise NetworkError(f"HTTP {rsp.status}")
                     if rsp.status == 206:
@@ -569,16 +697,23 @@ def download_single_file(
                         resume_byte = 0
                     update_progress(resume_byte)
                     mode = "ab" if resume_byte else "wb"
+                    guard = _StallGuard(session.stall_seconds, session.stall_rate, session=session)
                     with temp_file.open(mode) as stream:
-                        for chunk in iter(lambda: rsp.read(session.read_size), b""):
+                        while True:
                             if session.cancelled():
                                 raise KeyboardInterrupt
+                            chunk = rsp.read(session.read_size)
+                            if not chunk:
+                                break
                             stream.write(chunk)
                             resume_byte += len(chunk)
                             if expected_size > 0:
                                 update_progress(min(resume_byte, expected_size))
                             else:
                                 update_progress(resume_byte)
+                            stalled = guard.add(len(chunk))
+                            if stalled:
+                                raise DownloadStalled(stalled)
 
                 if verified():
                     return accept()
@@ -588,6 +723,8 @@ def download_single_file(
                     update_progress(0)
                 raise NetworkError(f"文件大小或 MD5 校验失败: {dest.name}")
             except Exception as e:
+                if isinstance(e, DownloadStalled):
+                    note_stall(str(e))
                 if attempt == 2:
                     logger.error(f"下载失败 {dest.name}: {e}")
                     return False
@@ -597,6 +734,46 @@ def download_single_file(
         if progress and task_id is not None:
             progress.remove_task(task_id)
     return False
+
+
+_WATCH_MIN_RATE = 16 * 1024
+
+
+def _watch_stalls(session: DownloadSession, stop: threading.Event, interval: Optional[float] = None) -> None:
+    """全局兜底：整批吞吐跌到历史峰值的零头时重建连接。
+
+    单块停滞由 _StallGuard 判定；这里覆盖所有连接都在慢慢滴流的情形：每个块都「刚好
+    高于阈值」，但整批吞吐已经是峰值的零头。阀值同样随峰值自适应，慢链路不会误判。
+    """
+    window = max(0.2, session.global_stall_seconds)
+    step = interval if interval is not None else max(0.5, min(5.0, window / 4))
+    samples = deque([(time.monotonic(), session.total_bytes())])
+    peak = 0.0
+    reported = False
+    while not stop.wait(step):
+        now = time.monotonic()
+        total = session.total_bytes()
+        samples.append((now, total))
+        while len(samples) > 2 and now - samples[0][0] > window:
+            samples.popleft()
+        started, base = samples[0]
+        span = now - started
+        if span < window * 0.9:
+            continue
+        rate = (total - base) / span
+        if rate >= max(_WATCH_MIN_RATE, peak * 0.05):
+            peak = max(peak, rate)
+            reported = False
+            continue
+        if not reported:
+            logger.warning(
+                f"下载停滞：最近 {span:.0f} 秒只有 {rate / 1024:.1f} KiB/s，正在重建连接；"
+                "本机网络与代理正常时，通常是 CDN 侧限速或线路中断"
+            )
+            reported = True
+        session.force_reconnect()
+        # 重新计时：同一段无进展不要在下一个 tick 就重复判。
+        samples = deque([(now, total)])
 
 
 def batch_download(
@@ -634,6 +811,11 @@ def batch_download(
         executor = ThreadPoolExecutor(max_workers=max_workers)
         futures = {}
         interrupted = False
+        watchdog_stop = threading.Event()
+        watchdog = threading.Thread(
+            target=_watch_stalls, args=(session, watchdog_stop), daemon=True, name="download-watchdog"
+        )
+        watchdog.start()
         try:
             for task in tasks:
                 future = executor.submit(
@@ -665,6 +847,7 @@ def batch_download(
                     future.cancel()
                 raise
         finally:
+            watchdog_stop.set()
             executor.shutdown(wait=not interrupted, cancel_futures=interrupted)
 
     return len(failed), failed
