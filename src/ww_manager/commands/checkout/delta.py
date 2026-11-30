@@ -32,6 +32,7 @@ from ww_manager.base.paths import SERVER_DIFF_CACHE_VERSION, resource_rel_path
 from ww_manager.base.verify import check_files, safe_file_md5
 from ww_manager.commands.checkout.cache import server_cache_path
 from ww_manager.commands.checkout.policy import CACHE_MODES
+from ww_manager.config import SERVER_NAMES
 from ww_manager.game.manifests import compute_diff_sets
 from ww_manager.game.servers import index_sources
 from ww_manager.ui.progress import create_apply_progress, create_download_progress
@@ -583,7 +584,7 @@ def _restore_from_cache(
     """目标服完整缓存命中时恢复本地文件，返回缓存、patch、full 或 None（未命中）。
 
     keep_source 为真时先给源服版本留一份可逆副本：patch 模式不保存目标服整份，
-    直接覆盖会让回程无物可恢复。
+    直接覆盖会让切回源服时无物可恢复。
     """
     cached = _full_cache_path(services, dst, dest)
     if not cached.is_file() or _safe_md5(services.context, cached) != item["md5"]:
@@ -605,7 +606,7 @@ def _patch_available(services: DeltaServices, src: str, dst: str, dest: str) -> 
 
 
 def _reverse_estimate(services: DeltaServices, src: str, dst: str, src_map: dict, diff: List[str]) -> Tuple[int, int]:
-    """回程要重新下载的文件数与字节数：既无源服缓存也无补丁，且本地已不是源服版本。"""
+    """切回源服要重新下载的文件数与字节数：既无本地副本也无补丁，且本地已不是源服版本。"""
     count = 0
     total = 0
     for dest in diff:
@@ -618,7 +619,7 @@ def _reverse_estimate(services: DeltaServices, src: str, dst: str, src_map: dict
             continue
         local = _resource_path(services.context.game_folder, dest)
         if local.is_file() and local.stat().st_size == int(source["size"]):
-            # 本地还是源服版本，回程不用下载。
+            # 本地还是源服版本，切回来不用下载。
             continue
         count += 1
         total += int(source["size"])
@@ -764,7 +765,10 @@ def checkout_delta(
             if not _full_cache_path(services, src, dest).is_file() and not _patch_available(services, src, dst, dest)
         ]
         if pending_reverse:
-            logger.info(f"回程缓存: {len(pending_reverse)} 个文件没有源服副本或补丁，本次会现场生成")
+            logger.info(
+                f"{len(pending_reverse)} 个文件还没有{SERVER_NAMES.get(src, src)}的本地副本，"
+                "本次会存一份，切回来时不用重新下载"
+            )
 
     progress = create_download_progress()
     progress.start()
@@ -1004,10 +1008,10 @@ def checkout_delta(
     logger.info(f"切换完成: 缓存恢复 {cache_hits}，下载 {len(download)}，隔离 {len(only_src)}")
     if not use_full:
         if kept_patch or kept_full:
-            logger.info(f"回程缓存: 补丁 {kept_patch}，源服整份 {kept_full}")
+            logger.info(f"已为{SERVER_NAMES.get(src, src)}保存 {kept_patch} 个差异补丁、{kept_full} 个完整文件")
         count, total = _reverse_estimate(services, src, dst, src_map, diff_or_new)
         if count:
-            logger.info(f"回程提示: {count} 个文件（{total / 2**30:.1f} GiB）需要重新下载")
+            logger.info(f"切回{SERVER_NAMES.get(src, src)}时仍需重新下载 {count} 个文件（约 {total / 2**30:.1f} GiB）")
     # 先落 launcher 配置，再写纯书签型的 manifest；磁盘满时不能让 manifest
     # 把已经完成的切换变成 traceback，更不能让配置与游戏目录状态相反。
     services.config.update_local_config()
