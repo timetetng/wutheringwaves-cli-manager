@@ -704,6 +704,10 @@ def checkout_delta(
         state = status.get(dest)
         # 大小不符或缺失的文件没必要再算整文件 MD5；check_files 已经算过的会命中缓存。
         local_md5 = None if state in ("missing", "size") else _safe_md5(services.context, local)
+        # 大小与目标清单不同时主循环没有摘要；覆盖前补算一次，否则源服版本
+        # 既没有完整缓存也没有补丁，切回来只能重新下载。
+        if use_full and source is not None and local_md5 is None and local.is_file():
+            local_md5 = _safe_md5(services.context, local)
 
         # 已经是目标版本：只补缓存，不必再探测或下载。
         if local_md5 == item["md5"]:

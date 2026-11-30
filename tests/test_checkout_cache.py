@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from ww_manager.base.errors import NetworkError
 from ww_manager.base.fs import replace_with_file
 from ww_manager.commands.checkout import use_case
 
@@ -201,6 +202,30 @@ class DownloadBackfillTests(CheckoutCacheTestCase):
         self.assertEqual(count, 1)
         self.assertEqual(self.game(dest).read_bytes(), payload)
         self.assertEqual(self.cache("global", dest).read_bytes(), payload)
+
+    def test_partial_failure_still_backfills_finished_files(self):
+        """一个文件下载失败时，已经下好的那些仍要进缓存。"""
+        good = "Client/Content/HD/good.pak"
+        bad = "Client/Content/HD/bad.pak"
+        payload = b"target-version"
+        self.deps.payloads[good] = payload
+        ctx = {"cdn": "https://example.invalid/", "res_base": "files", "resource": [], "version": "3.8.0"}
+
+        def batch(tasks):
+            for task in tasks:
+                if task["_dest"] == bad:
+                    continue
+                task["path"].parent.mkdir(parents=True, exist_ok=True)
+                task["path"].write_bytes(self.deps.payloads[task["_dest"]])
+            return 1
+
+        self.deps._batch_download = batch
+        with self.assertRaises(NetworkError):
+            self.deps._download_diff_dst(
+                "global", [(good, len(payload), md5(payload)), (bad, 8, md5(b"whatever"))], ctx
+            )
+        self.assertEqual(self.cache("global", good).read_bytes(), payload)
+        self.assertFalse(self.cache("global", bad).exists())
 
 
 class IsolateTests(CheckoutCacheTestCase):

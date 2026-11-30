@@ -470,11 +470,12 @@ def _download_diff_dst(deps: CheckoutDeps, dst: str, to_download, dst_ctx, *, fo
         )
 
     deps._check_download_space(tasks, force_space)
-    if deps._batch_download(tasks):
-        raise NetworkError("差异资源下载失败，未登记服务器切换；请重试")
-
-    # 回填目标服缓存
+    failed = deps._batch_download(tasks)
+    # 失败也要先把已经下好的回填缓存：切换本身不登记，但这几个文件不用再下第二遍。
     for t in tasks:
         d = t["_dest"]
-        replace_with_file(t["path"], deps._server_cache_path(dst, d))
+        if deps._safe_md5(t["path"]) == t["md5"]:
+            replace_with_file(t["path"], deps._server_cache_path(dst, d))
+    if failed:
+        raise NetworkError("差异资源下载失败，未登记服务器切换；请重试")
     return len(tasks)

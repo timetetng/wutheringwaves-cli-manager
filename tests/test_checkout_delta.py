@@ -351,6 +351,25 @@ class DeltaSwitchTests(unittest.TestCase):
         self.assertEqual(self.deps.downloads, 0)
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), source)
 
+    def test_size_change_keeps_source_cache_before_overwrite(self):
+        """两服文件大小不同时，覆盖前也要先留源服副本，否则切回来只能重下。"""
+        dest = "Client/Binaries/Win64/sized.bin"
+        source = b"old" * 10
+        target = b"new" * 20
+        a = self.asset(dest, source, target)
+        cached = self.deps.diff_cache_dir / "global" / dest
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        cached.write_bytes(target)
+
+        checkout_delta(
+            self.deps.services, "bilibili", "global", self.ctx([a["src"]]), self.ctx([a["dst"]]), cache_mode="full"
+        )
+
+        self.assertEqual((self.deps.game_folder / dest).read_bytes(), target)
+        kept = self.deps.diff_cache_dir / "bilibili" / dest
+        self.assertTrue(kept.is_file(), "源服副本没有留下，切回来只能重新下载")
+        self.assertEqual(kept.read_bytes(), source)
+
     def test_size_change_falls_back_to_full_download(self):
         dest = "Client/Binaries/Win64/dll.bin"
         a = self.asset(dest, b"old" * 10, b"new" * 20)
