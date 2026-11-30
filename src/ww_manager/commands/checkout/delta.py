@@ -531,11 +531,98 @@ def _restore_cached_file(services: DeltaServices, cached: Path, local: Path, exp
         return False
 
 
-def _restore_full_if_cached(services: DeltaServices, server: str, dest: str, expected_md5: str, local: Path) -> bool:
-    cached = _full_cache_path(services, server, dest)
-    if not cached.is_file() or _safe_md5(services.context, cached) != expected_md5:
-        return False
-    return _restore_cached_file(services, cached, local, expected_md5)
+def _keep_source(
+    services: DeltaServices,
+    src: str,
+    dst: str,
+    dest: str,
+    source: Optional[dict],
+    item: dict,
+    local: Path,
+    target: Optional[Path],
+) -> Optional[str]:
+    """覆盖本地文件前留下源服版本，返回 patch、full 或 None（没留成）。
+
+    target 是现成的目标服文件时才能本地差分；差不出就留源服整份。本地不是
+    源服版本（摘要对不上）时没有可留的内容。
+    """
+    if not source or not local.is_file():
+        return None
+    if _safe_md5(services.context, local) != source["md5"]:
+        return None
+    size = int(item["size"])
+    if target is not None and local.stat().st_size == size and target.stat().st_size == size:
+        ranges = _local_diff_ranges(local, target, size)
+        changed = sum(len(d) for _o, _s, d in ranges) if ranges else None
+        if ranges and changed is not None and _patch_worth_it(changed, size):
+            payload = {
+                "schema": PATCH_SCHEMA,
+                "size": size,
+                "md5": item["md5"],
+                "ranges": _encode_ranges(ranges),
+                "src_md5": source["md5"],
+                "dst_md5": item["md5"],
+            }
+            _save_patch(services, src, dst, dest, payload)
+            return "patch"
+    _store_full_cache(services, src, dest, source["md5"], local)
+    return "full" if _full_cache_path(services, src, dest).is_file() else None
+
+
+def _restore_from_cache(
+    services: DeltaServices,
+    src: str,
+    dst: str,
+    dest: str,
+    source: Optional[dict],
+    item: dict,
+    local: Path,
+    *,
+    keep_source: bool,
+) -> Optional[str]:
+    """目标服完整缓存命中时恢复本地文件，返回缓存、patch、full 或 None（未命中）。
+
+    keep_source 为真时先给源服版本留一份可逆副本：patch 模式不保存目标服整份，
+    直接覆盖会让回程无物可恢复。
+    """
+    cached = _full_cache_path(services, dst, dest)
+    if not cached.is_file() or _safe_md5(services.context, cached) != item["md5"]:
+        return None
+    kept = _keep_source(services, src, dst, dest, source, item, local, cached) if keep_source else None
+    if not _restore_cached_file(services, cached, local, item["md5"]):
+        return None
+    if kept == "patch":
+        # 补丁已经能双向恢复，目标服这份整份缓存多余。
+        with suppress(OSError):
+            cached.unlink()
+        return "patch"
+    return kept or "cache"
+
+
+def _patch_available(services: DeltaServices, src: str, dst: str, dest: str) -> bool:
+    """两个方向任一份补丁文件存在（不校内容）。"""
+    return _patch_path(services, src, dst, dest).is_file() or _patch_path(services, dst, src, dest).is_file()
+
+
+def _reverse_estimate(services: DeltaServices, src: str, dst: str, src_map: dict, diff: List[str]) -> Tuple[int, int]:
+    """回程要重新下载的文件数与字节数：既无源服缓存也无补丁，且本地已不是源服版本。"""
+    count = 0
+    total = 0
+    for dest in diff:
+        if _full_cache_path(services, src, dest).is_file():
+            continue
+        if _patch_available(services, src, dst, dest):
+            continue
+        source = src_map.get(dest)
+        if not source:
+            continue
+        local = _resource_path(services.context.game_folder, dest)
+        if local.is_file() and local.stat().st_size == int(source["size"]):
+            # 本地还是源服版本，回程不用下载。
+            continue
+        count += 1
+        total += int(source["size"])
+    return count, total
 
 
 def _store_full_cache(services: DeltaServices, server: str, dest: str, expected_md5: str, path: Path) -> None:
@@ -655,6 +742,8 @@ def checkout_delta(
     probe_jobs: List[Tuple[str, dict, Path, str, dict, Optional[str]]] = []
     restored = 0
     already = 0
+    kept_patch = 0
+    kept_full = 0
 
     # 先判断目标服是否已有缓存：首次切换和热切换的文案必须区分开。
     target_cached = 0
@@ -668,6 +757,14 @@ def checkout_delta(
         logger.info(f"{src} -> {dst}: 应用缓存中...（{target_cached}/{len(diff_or_new)} 个差异文件已有缓存）")
     else:
         logger.info(f"{src} -> {dst}: 首次切换，正在校验本地文件并建立缓存...")
+    if not use_full:
+        pending_reverse = [
+            dest
+            for dest in diff_or_new
+            if not _full_cache_path(services, src, dest).is_file() and not _patch_available(services, src, dst, dest)
+        ]
+        if pending_reverse:
+            logger.info(f"回程缓存: {len(pending_reverse)} 个文件没有源服副本或补丁，本次会现场生成")
 
     progress = create_download_progress()
     progress.start()
@@ -721,8 +818,13 @@ def checkout_delta(
             _store_full_cache(services, src, dest, source["md5"], local)
 
         # 完整缓存命中：直接 reflink，网络为 0。
-        if use_full and _restore_full_if_cached(services, dst, dest, item["md5"], local):
+        outcome = _restore_from_cache(services, src, dst, dest, source, item, local, keep_source=not use_full)
+        if outcome is not None:
             restored += 1
+            if outcome == "patch":
+                kept_patch += 1
+            elif outcome == "full":
+                kept_full += 1
             continue
 
         cached = _load_patch(services, src, dst, dest)
@@ -735,8 +837,13 @@ def checkout_delta(
                 continue
 
         if not local.is_file() or not source or local_md5 != source["md5"]:
-            if _restore_full_if_cached(services, dst, dest, item["md5"], local):
+            outcome = _restore_from_cache(services, src, dst, dest, source, item, local, keep_source=not use_full)
+            if outcome is not None:
                 restored += 1
+                if outcome == "patch":
+                    kept_patch += 1
+                elif outcome == "full":
+                    kept_full += 1
                 continue
             # 各服对同一份包可能只是换了目录；同名同大小的本机文件先拷过来，
             # 命中目标摘要就算完成，否则先当探测/差分基底。
@@ -895,6 +1002,12 @@ def checkout_delta(
 
     cache_hits = restored + sum(1 for _dest, ok in results if ok)
     logger.info(f"切换完成: 缓存恢复 {cache_hits}，下载 {len(download)}，隔离 {len(only_src)}")
+    if not use_full:
+        if kept_patch or kept_full:
+            logger.info(f"回程缓存: 补丁 {kept_patch}，源服整份 {kept_full}")
+        count, total = _reverse_estimate(services, src, dst, src_map, diff_or_new)
+        if count:
+            logger.info(f"回程提示: {count} 个文件（{total / 2**30:.1f} GiB）需要重新下载")
     # 先落 launcher 配置，再写纯书签型的 manifest；磁盘满时不能让 manifest
     # 把已经完成的切换变成 traceback，更不能让配置与游戏目录状态相反。
     services.config.update_local_config()

@@ -183,6 +183,53 @@ class DeltaSwitchTests(unittest.TestCase):
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"A" * 4096 + b"B" * 2048)
         self.assertEqual(self.deps.downloads, 0)
 
+    def test_patch_mode_stores_reverse_patch_before_restore(self):
+        """patch 模式从目标缓存恢复时，先用现有两份文件差出补丁，回程零下载。"""
+        dest = "Client/Content/HD/restored.pak"
+        source = b"A" * 4096 + b"B" * 2048
+        target = b"A" * 4096 + b"C" * 2048
+        item = self.asset(dest, source, target)
+        cached = self.deps.diff_cache_dir / "global" / dest
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        cached.write_bytes(target)
+        src_ctx, dst_ctx = self.ctx([item["src"]]), self.ctx([item["dst"]])
+
+        checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx, cache_mode="patch")
+
+        self.assertEqual((self.deps.game_folder / dest).read_bytes(), target)
+        patch = self.deps.diff_cache_dir / "delta" / "bilibili-global" / (dest + ".patch")
+        self.assertTrue(patch.is_file(), "覆盖前没有生成回程补丁")
+        self.assertFalse(cached.exists(), "补丁已能双向恢复，目标服整份缓存应当删掉")
+
+        self.deps.downloads = 0
+        checkout_delta(self.deps.services, "global", "bilibili", dst_ctx, src_ctx, cache_mode="patch")
+        self.assertEqual(self.deps.downloads, 0, "回程不应该再下载")
+        self.assertEqual((self.deps.game_folder / dest).read_bytes(), source)
+
+    def test_patch_mode_keeps_source_copy_when_size_differs(self):
+        """两版长度不同时差不出补丁，只能留源服整份。"""
+        dest = "Client/Content/HD/sized.pak"
+        source = b"A" * 64
+        target = b"B" * 96
+        item = self.asset(dest, source, target)
+        cached = self.deps.diff_cache_dir / "global" / dest
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        cached.write_bytes(target)
+
+        checkout_delta(
+            self.deps.services,
+            "bilibili",
+            "global",
+            self.ctx([item["src"]]),
+            self.ctx([item["dst"]]),
+            cache_mode="patch",
+        )
+
+        self.assertEqual((self.deps.game_folder / dest).read_bytes(), target)
+        kept = self.deps.diff_cache_dir / "bilibili" / dest
+        self.assertTrue(kept.is_file(), "回程没有可恢复的源服版本")
+        self.assertEqual(kept.read_bytes(), source)
+
     def test_apply_patch_rejects_corrupt_or_mismatched_patch(self):
         path = self.deps.game_folder / "Client/Content/HD/apply.pak"
         path.parent.mkdir(parents=True, exist_ok=True)
