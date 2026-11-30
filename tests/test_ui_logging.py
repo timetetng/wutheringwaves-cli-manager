@@ -2,6 +2,7 @@
 """日志渲染回归测试：级别上色、方括号不被当成标记、与进度条共用 Console。"""
 
 import logging
+import re
 import unittest
 from io import StringIO
 
@@ -18,6 +19,11 @@ def capture() -> tuple[Console, StringIO]:
     return Console(file=buffer, force_terminal=True, color_system="standard", width=120), buffer
 
 
+def visible_index(line: str, needle: str) -> int:
+    """去掉 ANSI 转义后再取列号，避免上色宽度干扰对齐判断。"""
+    return re.sub(r"\x1b\[[0-9;]*m", "", line).index(needle)
+
+
 class RenderLogTests(unittest.TestCase):
     def test_levels_are_visually_distinct(self) -> None:
         rendered = {}
@@ -30,7 +36,7 @@ class RenderLogTests(unittest.TestCase):
         self.assertEqual(len(set(rendered.values())), 3, "三个级别必须渲染成三种样子")
 
     def test_levels_are_plain_colored_letters(self) -> None:
-        for level in ("INFO", "WARNING"):
+        for level in ("INFO", "DEBUG"):
             console, buffer = capture()
             render_log(console, level, "读取资源 index")
             output = buffer.getvalue()
@@ -41,9 +47,9 @@ class RenderLogTests(unittest.TestCase):
     def test_level_column_is_aligned(self) -> None:
         console, buffer = capture()
         render_log(console, "INFO", "第一行")
-        render_log(console, "WARNING", "第二行")
+        render_log(console, "DEBUG", "第二行")
         lines = buffer.getvalue().splitlines()
-        self.assertEqual(lines[0].index("第一行"), lines[1].index("第二行"))
+        self.assertEqual(visible_index(lines[0], "第一行"), visible_index(lines[1], "第二行"))
 
     def test_error_uses_rounded_panel(self) -> None:
         console, buffer = capture()
@@ -53,6 +59,16 @@ class RenderLogTests(unittest.TestCase):
         self.assertIn("╰", output)
         self.assertIn("ERROR", output)
         self.assertNotIn("◖", output)
+
+    def test_warning_uses_yellow_panel(self) -> None:
+        console, buffer = capture()
+        render_log(console, "WARNING", "下载停滞")
+        output = buffer.getvalue()
+        self.assertIn("╭", output)
+        self.assertIn("╰", output)
+        self.assertIn("WARNING", output)
+        self.assertIn("33m", output, "WARNING 面板边框与标题用黄色")
+        self.assertNotIn("31m", output, "WARNING 不用 ERROR 的红色")
 
     def test_message_brackets_stay_literal(self) -> None:
         console, buffer = capture()
@@ -80,6 +96,7 @@ class HandlerTests(unittest.TestCase):
         logger = self.make_logger(handler)
         logger.warning("磁盘空间不足")
         logger.debug("这句不该出现")
+        handler.flush_pending()
         output = buffer.getvalue()
         self.assertIn("磁盘空间不足", output)
         self.assertIn("WARNING", output)
@@ -91,11 +108,35 @@ class HandlerTests(unittest.TestCase):
         logger = self.make_logger(handler)
         for index in range(3):
             logger.error(f"分块校验失败 {index}")
-        handler.flush_errors()
+        handler.flush_pending()
         output = buffer.getvalue()
         self.assertEqual(output.count("╭"), 1, "连续错误必须合并成一块面板")
         for index in range(3):
             self.assertIn(f"分块校验失败 {index}", output)
+
+    def test_warning_burst_merges_into_one_panel(self) -> None:
+        console, buffer = capture()
+        handler = ConsoleLogHandler(console, burst_delay=0)
+        logger = self.make_logger(handler)
+        for index in range(3):
+            logger.warning(f"下载停滞 {index}")
+        handler.flush_pending()
+        output = buffer.getvalue()
+        self.assertEqual(output.count("╭"), 1, "连续警告必须合并成一块面板")
+        self.assertIn("WARNING", output)
+        for index in range(3):
+            self.assertIn(f"下载停滞 {index}", output)
+
+    def test_warning_and_error_use_separate_panels(self) -> None:
+        console, buffer = capture()
+        handler = ConsoleLogHandler(console, burst_delay=0)
+        logger = self.make_logger(handler)
+        logger.warning("下载停滞")
+        logger.error("下载失败")
+        handler.flush_pending()
+        output = buffer.getvalue()
+        self.assertEqual(output.count("╭"), 2, "警告与错误各占一块面板")
+        self.assertLess(output.index("下载停滞"), output.index("下载失败"))
 
     def test_repeated_error_counts_instead_of_repeating(self) -> None:
         console, buffer = capture()
@@ -103,7 +144,7 @@ class HandlerTests(unittest.TestCase):
         logger = self.make_logger(handler)
         for _ in range(3):
             logger.error("目标服探测超时")
-        handler.flush_errors()
+        handler.flush_pending()
         output = buffer.getvalue()
         self.assertEqual(output.count("目标服探测超时"), 1)
         self.assertIn("×3", output)
@@ -114,21 +155,23 @@ class HandlerTests(unittest.TestCase):
         logger = self.make_logger(handler)
         for index in range(4):
             logger.error(f"错误 {index}")
-        handler.flush_errors()
+        handler.flush_pending()
         output = buffer.getvalue()
         self.assertIn("错误 0", output)
         self.assertIn("错误 1", output)
         self.assertNotIn("错误 2", output)
         self.assertIn("还有 2 条", output)
 
-    def test_normal_log_flushes_pending_errors_first(self) -> None:
+    def test_normal_log_flushes_pending_first(self) -> None:
         console, buffer = capture()
         handler = ConsoleLogHandler(console, burst_delay=0)
         logger = self.make_logger(handler)
         logger.error("先报错")
         logger.warning("后告警")
+        logger.info("普通日志")
         output = buffer.getvalue()
         self.assertLess(output.index("先报错"), output.index("后告警"))
+        self.assertLess(output.index("后告警"), output.index("普通日志"))
 
 
 class SetupLoggingTests(unittest.TestCase):
