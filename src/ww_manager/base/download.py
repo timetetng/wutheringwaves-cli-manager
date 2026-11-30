@@ -632,40 +632,45 @@ def download_single_file(
         task_id = progress.add_task(description=dest.name, total=expected_size if expected_size > 0 else None)
 
     temp_file = dest.with_suffix(dest.suffix + ".temp")
-    # 总进度条只进不退：granted 记已经累加进去的字节数，是单调递增的高水位。
+    # 总进度条按每个文件当前的字节数累加：reported 是本文件已经计入总条的量，
+    # 可以是负数增量的基准。重试会先把该文件已计入的量退回去，否则同一份文件
+    # 每重试一次就再累加一遍，总条会提前到 100% 并卡在「?」速度。
     # 分成两个量是因为这里有两种上报方式：绝对量（update_progress，复位时会把
-    # completed 调小）与增量（report_bytes，分段下载）。共用一个变量时，CDN 忽略
-    # Range 触发的复位（resume_byte = 0）会让 delta 变成负数，总进度条当场倒退。
-    granted = 0
+    # completed 调小）与增量（report_bytes，分段下载）。
+    reported = 0
     progress_lock = threading.Lock()
 
+    def _advance_overall(delta: int) -> None:
+        nonlocal reported
+        if progress is None or overall_task_id is None or delta == 0:
+            return
+        progress.update(overall_task_id, advance=delta)
+        reported += delta
+
     def update_progress(completed: int) -> None:
-        nonlocal granted
-        if progress:
-            with progress_lock:
-                if task_id is not None:
-                    progress.update(task_id, completed=completed)
-                if overall_task_id is not None and completed > granted:
-                    progress.update(overall_task_id, advance=completed - granted)
-                    granted = completed
+        if not progress:
+            return
+        with progress_lock:
+            if expected_size > 0:
+                completed = max(0, min(completed, expected_size))
+            if task_id is not None:
+                progress.update(task_id, completed=completed)
+            _advance_overall(completed - reported)
 
     def report_bytes(delta: int) -> None:
         """分段下载的增量上报：本任务的条按 delta 走，总条按「还剩多少」封顶。
 
-        不封顶的话，一次「下载完整 → MD5 不符 → 丢弃重下」会让总条多走一整份文件
-        （每次尝试都从 0 开始累加），进度能到 200%。expected_size <= 0 表示大小未知，
-        此时无从封顶，按原样累加。
+        不封顶的话，一次「下载完整 → MD5 不符 → 丢弃重下」会让总条多走一整份文件。
+        expected_size <= 0 表示大小未知，此时无从封顶，按原样累加。
         """
-        nonlocal granted
-        if progress:
-            with progress_lock:
-                if task_id is not None:
-                    progress.update(task_id, advance=delta)
-                if overall_task_id is not None:
-                    step = delta if expected_size <= 0 else max(min(delta, expected_size - granted), 0)
-                    if step:
-                        progress.update(overall_task_id, advance=step)
-                        granted += step
+        if not progress:
+            return
+        with progress_lock:
+            if task_id is not None:
+                progress.update(task_id, advance=delta)
+            if expected_size > 0:
+                delta = min(delta, expected_size - reported)
+            _advance_overall(delta)
 
     verified_digest: List[Optional[str]] = [None]
     stall_reasons: List[str] = []

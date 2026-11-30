@@ -158,11 +158,11 @@ class DownloadSegmentTests(unittest.TestCase):
         self.assertTrue(download_single_file(self.url, dest, len(PAYLOAD), expected_md5=md5(PAYLOAD)))
         self.assertEqual(dest.read_bytes(), PAYLOAD)
 
-    def test_progress_never_rewinds_when_cdn_ignores_range(self):
-        """CDN 忽略 Range 时要从头覆盖：本任务的条可以归零，总进度条只能前进。
+    def test_progress_tracks_current_bytes_when_cdn_ignores_range(self):
+        """CDN 忽略 Range 时要从头覆盖：总进度条按当前字节计，允许退回已丢弃的部分。
 
-        以前 reported 同时当「绝对 completed」和「增量累加」用，复位那一下
-        delta 变成负数，总进度条当场倒退。
+        两种上报方式共用同一个基准，复位那一下 delta 变成负数，总条跟着退回；
+        只有这样才能保证「已下载字节之和」不超过文件大小。
         """
 
         recorded = RecordingProgress()
@@ -186,10 +186,19 @@ class DownloadSegmentTests(unittest.TestCase):
         overall = [kwargs for task, kwargs in recorded.updates if task == 1]
         advances = [kwargs["advance"] for kwargs in overall if "advance" in kwargs]
         self.assertTrue(advances, "总进度条应当收到过增量")
-        self.assertTrue(all(a >= 0 for a in advances), f"总进度条出现倒退: {advances}")
         self.assertEqual(sum(advances), len(PAYLOAD), "总进度条最终应正好等于文件大小")
+        self.assertLessEqual(max(self._cumulative(advances)), len(PAYLOAD), "总进度条走过了头")
         own = [kwargs["completed"] for task, kwargs in recorded.updates if task == 0 and "completed" in kwargs]
         self.assertEqual(own[-1], len(PAYLOAD))
+
+    @staticmethod
+    def _cumulative(advances):
+        running = 0
+        seen = []
+        for value in advances:
+            running += value
+            seen.append(running)
+        return seen
 
     def test_retry_after_failed_segment_does_not_overrun_total(self):
         """「分段下载完整 → MD5 不符 → 丢弃重下」时总进度条不能超过 100%。
@@ -223,7 +232,30 @@ class DownloadSegmentTests(unittest.TestCase):
         self.assertEqual(dest.read_bytes(), PAYLOAD)
         advances = [kwargs["advance"] for task, kwargs in recorded.updates if task == 1 and "advance" in kwargs]
         self.assertEqual(sum(advances), len(PAYLOAD), "总进度条被重复累加")
-        self.assertTrue(all(a >= 0 for a in advances), f"总进度条出现倒退: {advances}")
+        self.assertLessEqual(max(self._cumulative(advances)), len(PAYLOAD), "总进度条走过了头")
+
+    def test_progress_does_not_reach_full_when_verification_keeps_failing(self):
+        """每次尝试都校验失败时，总进度条不能停在 100%。
+
+        只记录高水位时，三次尝试各累加一遍，总条封顶在 100% 却一个文件也没落地。
+        """
+
+        recorded = RecordingProgress()
+        dest = self.root / "always-bad.pak"
+        self.assertFalse(
+            download_single_file(
+                self.url,
+                dest,
+                len(PAYLOAD),
+                progress=recorded,  # type: ignore[arg-type]
+                overall_task_id=1,
+                expected_md5="0" * 32,
+            )
+        )
+        advances = [kwargs["advance"] for task, kwargs in recorded.updates if task == 1 and "advance" in kwargs]
+        self.assertTrue(advances, "总进度条应当收到过增量")
+        self.assertLessEqual(max(self._cumulative(advances)), len(PAYLOAD), "总进度条走过了头")
+        self.assertEqual(sum(advances), 0, "失败重试必须把已计入的字节退回去")
 
     def test_wrong_md5_keeps_no_dest(self):
         dest = self.root / "bad.pak"
