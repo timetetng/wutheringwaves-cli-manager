@@ -222,6 +222,37 @@ class CleanTargetTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             clean.remove_target(self.root, targets[0])
 
+    def test_tier_target_covers_saved_packs_and_server_copies(self):
+        self.put("Client/Content/HD/a.pak", b"12345")
+        self.put("Client/Saved/Resources/3.8.0/Option_Pack_MZ_HD/b.pak", b"123")
+        self.put(".ww_manager/diff_cache/global/Client/Content/HD/a.pak", b"12345")
+        self.put(".ww_manager/diff_cache/bilibili/Client/Content/HD/a.pak", b"12345")
+
+        target = clean.tier_target(self.root, "hd")
+        relatives = [path.relative_to(self.root).as_posix() for path in target.paths]
+        usage = clean.target_usage(target)
+
+        self.assertIn("Client/Saved/Resources/3.8.0/Option_Pack_MZ_HD", relatives)
+        self.assertIn(".ww_manager/diff_cache/global/Client/Content/HD", relatives)
+        self.assertIn(".ww_manager/tiers/hd.json", relatives)
+        self.assertEqual(usage.files, 4)
+        self.assertEqual(usage.logical, 18)
+        self.assertEqual(clean.describe_target(target, usage), "4 个文件 · 共 18 B（含各服缓存副本）")
+        self.assertEqual(clean.target_style(target, usage), "green")
+
+    def test_tier_confirmation_names_cache_copies(self):
+        self.put("Client/Content/HD/a.pak", b"12345")
+        self.put(".ww_manager/diff_cache/global/Client/Content/HD/a.pak", b"12345")
+        target = clean.tier_target(self.root, "hd")
+
+        with patch("typer.confirm", return_value=False) as confirm:
+            self.assertFalse(interactive.confirm_clean(target, clean.target_usage(target)))
+
+        message = confirm.call_args.args[0]
+        self.assertIn("含各服缓存中的同档位副本", message)
+        self.assertIn("diff_cache/global/Client/Content/HD", message)
+        self.assertNotIn("共用同一份数据块", message)
+
     def test_measure_counts_repeated_path_once(self):
         self.put(".ww_manager/diff_cache/global/a.pak", b"12345")
 

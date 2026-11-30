@@ -6,14 +6,19 @@ resource_tier_status / resource_menu_data 只读，不联网也不改记录。�
 
 import json
 import logging
+import re
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Protocol
+from typing import Any, Dict, List, Optional, Protocol, Tuple
 from urllib.parse import quote, urljoin
 
+from ww_manager.base.disk_usage import free_bytes, human_size, subtree_sizes, sync_filesystem
 from ww_manager.base.errors import ConfigError, NetworkError, WWError, as_context
 from ww_manager.base.paths import (
     LAUNCHER_CONFIG,
+    SAVED_RESOURCES_DIR,
+    SERVER_DIFF_CACHE_DIR,
+    SERVER_DIFF_CACHE_RESERVED,
     STATE,
     md5_cache_for_tier,
     tier_content_dir,
@@ -383,8 +388,82 @@ def resource_tier_status(deps: ResourceDeps) -> List[dict]:
     return states
 
 
+def tier_owned_paths(game_dir: Path, tier: str) -> List[str]:
+    """档位在磁盘上占用的全部相对路径：内容目录、版本化可选包、各服缓存副本。
+
+    只列实际存在的条目。安装登记与摘要文件由调用方另行处理。
+    """
+    root = Path(game_dir)
+    suffix = f"_{tier.upper()}"
+    content = tier_content_dir(tier)
+    paths: List[str] = []
+    scopes = [""]
+    diff_cache = root / SERVER_DIFF_CACHE_DIR
+    if diff_cache.is_dir():
+        scopes.extend(
+            f"{SERVER_DIFF_CACHE_DIR}/{child.name}"
+            for child in sorted(diff_cache.iterdir())
+            if child.is_dir() and child.name not in SERVER_DIFF_CACHE_RESERVED
+        )
+    for scope in scopes:
+        base = root / scope
+        if (base / content).is_symlink() or (base / content).exists():
+            paths.append(f"{scope}/{content}" if scope else content)
+        saved = base / SAVED_RESOURCES_DIR
+        if not saved.is_dir():
+            continue
+        for version_dir in sorted(saved.iterdir()):
+            if not version_dir.is_dir():
+                continue
+            paths.extend(
+                entry.relative_to(root).as_posix()
+                for entry in sorted(version_dir.iterdir())
+                if entry.name.upper().endswith(suffix)
+            )
+    return paths
+
+
+def _tier_cache_key_pattern(tier: str) -> re.Pattern[str]:
+    """摘要键的档位归属规则：内容目录或 Saved 下的 _<TIER> 条目，任何缓存作用域下都算。
+
+    按规则匹配而不是按目录是否存在，已删目录遗留的摘要键也能清掉。
+    """
+    content = re.escape(tier_content_dir(tier))
+    saved = re.escape(SAVED_RESOURCES_DIR)
+    suffix = re.escape(f"_{tier.upper()}")
+    return re.compile(
+        rf"^(?:{re.escape(SERVER_DIFF_CACHE_DIR)}/[^/]+/)?"
+        rf"(?:{content}(?:/|$)|{saved}/[^/]+/[^/]*{suffix}(?:/|$))"
+    )
+
+
+def _tier_footprint(paths: List[Path]) -> Tuple[int, int]:
+    """档位路径的文件数与逻辑字节数；删除前拿来报告规模。"""
+    files = 0
+    logical = 0
+    for path in paths:
+        count, size = subtree_sizes(path)
+        files += count
+        logical += size
+    return files, logical
+
+
+def _freed_bytes(game_dir: Path, before: Optional[int]) -> Optional[int]:
+    """删除后实际回到可用空间里的字节数；无法可靠读取时返回 None。
+
+    btrfs 的释放要等事务提交，所以先同步文件系统再读可用空间。
+    """
+    if before is None:
+        return None
+    sync_filesystem(game_dir)
+    after = free_bytes(game_dir)
+    if after is None:
+        return None
+    return max(after - before, 0)
+
+
 def remove_resource_tier(deps: ResourceDeps, tier: str) -> None:
-    """删除用户明确选择的整个档位目录、摘要登记及两处安装记录。"""
+    """删除该档位的全部落盘内容、各服缓存副本、摘要与安装记录。"""
     tier = deps._validate_tier(tier)
     selection = deps._read_resource_state()
     selection["versions"].pop(tier, None)
@@ -393,21 +472,33 @@ def remove_resource_tier(deps: ResourceDeps, tier: str) -> None:
         selection["active_tier"] = None
     deps._write_local_json(STATE, selection)
     cfg = deps._read_local_config()
-    directory = deps._managed_path(tier_content_dir(tier))
+    relatives = tier_owned_paths(deps.game_folder, tier)
+    paths = [deps._managed_path(relative) for relative in relatives]
     legacy_cache = deps._managed_path(md5_cache_for_tier(tier))
-    prefix = f"{tier_content_dir(tier)}/"
+    files, logical = _tier_footprint(paths)
+    free_before = free_bytes(deps.game_folder)
     # 先撤销完整安装标记，即使删除中途失败也不谎报完整。
     deps._unregister_installed_tier(tier, cfg)
     try:
-        if directory.exists():
-            shutil.rmtree(directory)
+        for path in paths:
+            if path.is_symlink() or not path.is_dir():
+                path.unlink(missing_ok=True)
+            else:
+                shutil.rmtree(path)
         legacy_cache.unlink(missing_ok=True)
     except OSError as e:
         raise as_context(e, f"删除 {tier.upper()} 档位失败: {e}") from e
-    for relative in [rel for rel in deps.md5_cache.cache if rel.startswith(prefix)]:
-        deps.md5_cache.cache.pop(relative, None)
+    pattern = _tier_cache_key_pattern(tier)
+    deps.md5_cache.drop_where(lambda key: pattern.match(key) is not None)
     deps.md5_cache.save()
-    logger.info(f"已移除 {tier.upper()} 档位；其它档位与基础资源未修改")
+    freed = _freed_bytes(deps.game_folder, free_before)
+    if files:
+        detail = f"共 {human_size(logical)}（{files} 个文件，含各服缓存副本）"
+        if freed:
+            detail += f"，实际释放 {human_size(freed)}"
+        logger.info(f"已移除 {tier.upper()} 档位，{detail}；其它档位与基础资源未修改")
+    else:
+        logger.info(f"已移除 {tier.upper()} 档位；其它档位与基础资源未修改")
 
 
 def remind_resource_tiers(deps: ResourceDeps) -> None:

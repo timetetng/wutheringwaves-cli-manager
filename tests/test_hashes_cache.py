@@ -72,6 +72,28 @@ class MD5CacheTests(unittest.TestCase):
         cache = self.make_cache()
         cache.clear(self.root.parent / "elsewhere.pak")
 
+    def test_drop_subtree_removes_prefix_entries_only(self):
+        cache = self.make_cache()
+        cache.cache["Client/Content/HD/a.pak"] = {"md5": "x"}
+        cache.cache["Client/Content/HD/sub/b.pak"] = {"md5": "x"}
+        cache.cache["Client/Content/HDR/c.pak"] = {"md5": "x"}
+
+        dropped = cache.drop_where(lambda key: key == "Client/Content/HD" or key.startswith("Client/Content/HD/"))
+
+        self.assertEqual(dropped, 2)
+        self.assertNotIn("Client/Content/HD/a.pak", cache.cache)
+        self.assertIn("Client/Content/HDR/c.pak", cache.cache)
+        cache.save()
+        self.assertIn("HDR", self.cache_file.read_text(encoding="utf-8"))
+
+    def test_drop_where_without_match_keeps_cache_unchanged(self):
+        cache = self.make_cache()
+        cache.cache["Client/Content/HD/a.pak"] = {"md5": "x"}
+
+        self.assertEqual(cache.drop_where(lambda key: key.startswith("nope")), 0)
+
+        self.assertIn("Client/Content/HD/a.pak", cache.cache)
+
     def test_save_writes_only_when_updated(self):
         cache = self.make_cache()
         cache.save()

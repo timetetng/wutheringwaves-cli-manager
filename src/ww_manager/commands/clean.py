@@ -13,21 +13,24 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from ww_manager.base.disk_usage import human_size, subtree_usage
+from ww_manager.base.disk_usage import human_size, subtree_sizes, subtree_usage
 from ww_manager.base.errors import ConfigError, as_context
 from ww_manager.base.fs import Workspace
 from ww_manager.base.paths import (
     CACHE_DIR,
     INCREMENTAL_DIR,
     PACKS_SUBDIR,
+    SERVER_DIFF_CACHE_DELTA,
     SERVER_DIFF_CACHE_DIR,
+    SERVER_DIFF_CACHE_MANIFEST,
+    SERVER_DIFF_CACHE_STAGING,
     STATE,
     TIER_CONTENT_DIRS,
     TOOL_DIR,
     md5_cache_for_tier,
-    tier_content_dir,
     tier_marker,
 )
+from ww_manager.commands import resource as resource_cmd
 from ww_manager.config import SERVER_NAMES
 from ww_manager.game.tiers import TIER_MENU_ORDER, TIER_NAMES
 
@@ -56,9 +59,6 @@ CLEANUP_DIGEST = "digest"  # 同步让 state 里的校验指纹失效
 CLEANUP_TIER = "tier"  # 档位由 remove_resource_tier 删除，这里只负责统计
 CLEANUP_UNINSTALL = "uninstall"  # 只有一个服时，删它等于卸载游戏本体
 
-_DELTA_DIR = "delta"
-_STAGING_DIR = "staging"
-_DELTA_MANIFEST = "manifest.json"
 _DELTA_MANIFEST_VERSION = "version"
 _DIGEST_PREFIX = "md5_cache"
 _DIGEST_SUFFIX = ".json"
@@ -109,22 +109,65 @@ class CleanTarget:
     active: bool = False
 
 
-def measure(paths: Iterable[Path]) -> Usage:
-    """累计一组路径的规模，文件与目录用同一个口径。
-
-    重复路径只算一次：同一个补丁目录会同时出现在源服与目标服两个分组里。
-    """
-    total = Usage()
+def _unique_paths(paths: Iterable[Path]) -> Iterable[Path]:
+    """去重并跳过软链接：同一个补丁目录会同时出现在源服与目标服两个分组里。"""
     seen = set()
     for path in paths:
+        if path.is_symlink():
+            continue
         key = path.resolve()
         if key in seen:
             continue
         seen.add(key)
-        if path.is_symlink():
-            continue
+        yield path
+
+
+def measure(paths: Iterable[Path]) -> Usage:
+    """累计一组路径的规模，文件与目录用同一个口径。
+
+    独占是这组路径自己能腾出的部分；同时被组外引用的块算共用。
+    """
+    total = Usage()
+    for path in _unique_paths(paths):
         total += Usage(*subtree_usage(path))
     return total
+
+
+def measure_sizes(paths: Iterable[Path]) -> Usage:
+    """只统计文件数与逻辑字节数，不查物理块占比。
+
+    档位包含各服缓存里的同档位副本，多份副本互为 reflink，逐项统计逻辑大小会
+    把同一批块算好几遍，逐项统计独占又会把能释放的块算成 0。所以只报规模，
+    释放量等删除后用可用空间差给出。
+    """
+    total = Usage()
+    for path in _unique_paths(paths):
+        files, logical = subtree_sizes(path)
+        total += Usage(files, logical)
+    return total
+
+
+def target_usage(target: "CleanTarget") -> Usage:
+    """目标的规模口径：档位只算规模，其它类别按独占/共用分开。"""
+    if target.cleanup == CLEANUP_TIER:
+        return measure_sizes(target.paths)
+    return measure(target.paths)
+
+
+def describe_target(target: "CleanTarget", usage: Usage) -> str:
+    """菜单里的一行说明：档位报规模，其它类别报独占/共用。"""
+    if target.cleanup != CLEANUP_TIER:
+        return describe_usage(usage)
+    if usage.empty:
+        return "无可删除内容"
+    return f"{usage.files} 个文件 · 共 {human_size(usage.logical)}（含各服缓存副本）"
+
+
+def target_style(target: "CleanTarget", usage: Usage) -> str:
+    """菜单里的高亮：有内容可删就用绿色，只有共用块的服务器缓存用黄色提醒。"""
+    if target.cleanup == CLEANUP_TIER:
+        return "" if usage.empty else "green"
+    return usage_style(usage)
 
 
 def describe_usage(usage: Usage) -> str:
@@ -154,13 +197,13 @@ def cached_servers(diff_cache_dir: Path) -> List[str]:
     return sorted(
         child.name
         for child in diff_cache_dir.iterdir()
-        if child.is_dir() and child.name not in (_DELTA_DIR, _STAGING_DIR)
+        if child.is_dir() and child.name not in (SERVER_DIFF_CACHE_DELTA, SERVER_DIFF_CACHE_STAGING)
     )
 
 
 def delta_pairs(diff_cache_dir: Path) -> List[str]:
     """已有的补丁目录名，形如 bilibili-global。"""
-    delta_dir = diff_cache_dir / _DELTA_DIR
+    delta_dir = diff_cache_dir / SERVER_DIFF_CACHE_DELTA
     if not delta_dir.is_dir():
         return []
     return sorted(child.name for child in delta_dir.iterdir() if child.is_dir())
@@ -204,7 +247,7 @@ def server_targets(game_dir: Path, active_server: Optional[str] = None) -> List[
             )
         )
     for server in servers:
-        related = tuple(diff_cache / _DELTA_DIR / pair for pair in pairs if server in _pair_sides(pair))
+        related = tuple(diff_cache / SERVER_DIFF_CACHE_DELTA / pair for pair in pairs if server in _pair_sides(pair))
         if server == active_server and not others:
             continue
         targets.append(
@@ -218,7 +261,9 @@ def server_targets(game_dir: Path, active_server: Optional[str] = None) -> List[
             )
         )
     orphans = tuple(
-        diff_cache / _DELTA_DIR / pair for pair in pairs if not any(side in servers for side in _pair_sides(pair))
+        diff_cache / SERVER_DIFF_CACHE_DELTA / pair
+        for pair in pairs
+        if not any(side in servers for side in _pair_sides(pair))
     )
     if orphans:
         targets.append(
@@ -235,23 +280,24 @@ def download_targets(game_dir: Path) -> List[CleanTarget]:
     ]
 
 
+def tier_target(game_dir: Path, tier: str) -> CleanTarget:
+    """一个档位的删除目标：本体、版本化可选包、各服缓存副本与安装登记。
+
+    路径清单由 resource.tier_owned_paths 提供，ww resource 删除时用同一份。
+    """
+    owned = tuple(game_dir / relative for relative in resource_cmd.tier_owned_paths(game_dir, tier))
+    return CleanTarget(
+        key=f"tier:{tier}",
+        label=f"{tier.upper()} · {TIER_NAMES[tier]}",
+        paths=(*owned, game_dir / tier_marker(tier), game_dir / md5_cache_for_tier(tier)),
+        cleanup=CLEANUP_TIER,
+        tier=tier,
+    )
+
+
 def tier_targets(game_dir: Path, present: Sequence[str]) -> List[CleanTarget]:
     """已安装档位各一组；删除动作交给 remove_resource_tier。"""
-    return [
-        CleanTarget(
-            key=f"tier:{tier}",
-            label=f"{tier.upper()} · {TIER_NAMES[tier]}",
-            paths=(
-                game_dir / tier_content_dir(tier),
-                game_dir / tier_marker(tier),
-                game_dir / md5_cache_for_tier(tier),
-            ),
-            cleanup=CLEANUP_TIER,
-            tier=tier,
-        )
-        for tier in TIER_MENU_ORDER
-        if tier in set(present)
-    ]
+    return [tier_target(game_dir, tier) for tier in TIER_MENU_ORDER if tier in set(present)]
 
 
 def digest_targets(game_dir: Path) -> List[CleanTarget]:
@@ -264,7 +310,7 @@ def digest_targets(game_dir: Path) -> List[CleanTarget]:
 
 def temp_targets(game_dir: Path) -> List[CleanTarget]:
     """中断遗留的暂存目录；残留的下载中间文件由下载器启动时清理。"""
-    staging = game_dir / SERVER_DIFF_CACHE_DIR / _STAGING_DIR
+    staging = game_dir / SERVER_DIFF_CACHE_DIR / SERVER_DIFF_CACHE_STAGING
     if not staging.exists():
         return []
     return [CleanTarget("temp:staging", "切换暂存目录", (staging,))]
@@ -364,7 +410,7 @@ def reset_install_state(game_dir: Path) -> None:
 def drop_delta_entries(game_dir: Path) -> None:
     """删掉补丁 manifest 里目录已不存在的条目，其余字段原样保留。"""
     workspace = Workspace(game_dir)
-    relative = f"{SERVER_DIFF_CACHE_DIR}/{_DELTA_DIR}/{_DELTA_MANIFEST}"
+    relative = f"{SERVER_DIFF_CACHE_DIR}/{SERVER_DIFF_CACHE_DELTA}/{SERVER_DIFF_CACHE_MANIFEST}"
     try:
         data = workspace.read_json(relative)
     except ConfigError:
@@ -415,7 +461,7 @@ def render_summary(
             lines.append(f"{label}: 无可删除内容")
             continue
         for target in targets:
-            detail = describe_usage(measure(target.paths))
+            detail = describe_target(target, target_usage(target))
             if target.active:
                 detail += "（当前服务器，需先 ww checkout 才能删除）"
             lines.append(f"{label} · {target.label}: {detail}")

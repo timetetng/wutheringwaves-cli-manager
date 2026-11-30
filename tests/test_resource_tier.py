@@ -21,6 +21,7 @@ from typer.testing import CliRunner
 from ww_manager.base.download import download_single_file
 from ww_manager.base.paths import TIER_CONTENT_DIRS, tier_content_dir
 from ww_manager.cli import app
+from ww_manager.commands import resource as resource_cmd
 from ww_manager.commands.resource_updates import ResourceUpdater
 from ww_manager.config import resource_config_urls
 from ww_manager.core import ConfigError, DiskSpaceError, NetworkError, WGameManager
@@ -327,6 +328,64 @@ class ResourceTierTests(unittest.TestCase):
                     with self.assertRaises(ConfigError):
                         self.manager.download_resource_tier("uhd")
                 self.assertFalse((self.root / DEST).exists())
+
+    def test_tier_owned_paths_lists_content_saved_packs_and_server_copies(self):
+        for relative in (
+            "Client/Content/HD/a.pak",
+            "Client/Saved/Resources/3.8.0/Option_Pack_MZ_HD/a.pak",
+            "Client/Saved/Resources/3.8.0/Resource_HD/a.pak",
+            "Client/Saved/Resources/3.8.0/Option_Pack_MZ_SD/a.pak",
+            ".ww_manager/diff_cache/global/Client/Content/HD/a.pak",
+            ".ww_manager/diff_cache/global/Client/Content/UHD/a.pak",
+            ".ww_manager/diff_cache/delta/global-cn/Client/Content/HD/patch.bin",
+            ".ww_manager/diff_cache/staging/tmp.bin",
+        ):
+            self.put(relative, b"x")
+
+        paths = resource_cmd.tier_owned_paths(self.root, "hd")
+
+        self.assertEqual(
+            sorted(paths),
+            sorted(
+                [
+                    "Client/Content/HD",
+                    "Client/Saved/Resources/3.8.0/Option_Pack_MZ_HD",
+                    "Client/Saved/Resources/3.8.0/Resource_HD",
+                    ".ww_manager/diff_cache/global/Client/Content/HD",
+                ]
+            ),
+        )
+
+    def test_remove_clears_saved_packs_and_server_cache_copies(self):
+        self.manager.download_resource_tier("uhd")
+        saved = "Client/Saved/Resources/3.8.0"
+        kept = [
+            self.put(f"{saved}/Option_Pack_MZ_SD/a.pak", b"sd"),
+            self.put(f"{saved}/Option_Pack_MZ/a.pak", b"common"),
+            self.put(".ww_manager/diff_cache/global/Client/Content/SD/a.pak", b"sd-cache"),
+        ]
+        removed = [
+            self.put(f"{saved}/Option_Pack_MZ_UHD/a.pak", b"uhd"),
+            self.put(f"{saved}/Resource_UHD/a.pak", b"uhd-manifest"),
+        ]
+        for server in ("cn", "bilibili", "global"):
+            removed.append(self.put(f".ww_manager/diff_cache/{server}/Client/Content/UHD/a.pak", b"uhd-cache"))
+            removed.append(self.put(f".ww_manager/diff_cache/{server}/{saved}/Option_Pack_MZ_UHD/a.pak", b"x"))
+        for path in [*removed, *kept]:
+            self.manager.md5_cache.set(path, "0" * 32)
+        self.manager.md5_cache.save()
+
+        with self.assertLogs("WW_Manager", level="INFO") as logs:
+            self.manager.remove_resource_tier("uhd")
+
+        self.assertTrue(any("已移除 UHD 档位" in line for line in logs.output))
+        for path in removed:
+            self.assertFalse(path.exists(), str(path))
+        for path in kept:
+            self.assertTrue(path.exists(), str(path))
+        entries = self.read_json(".ww_manager/md5_cache.json")
+        self.assertFalse([p for p in entries if "UHD" in p])
+        self.assertIn(f"{saved}/Option_Pack_MZ_SD/a.pak", entries)
 
     def test_remove_confirmation_and_idempotence(self):
         self.manager.download_resource_tier("uhd")

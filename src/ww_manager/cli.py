@@ -310,7 +310,9 @@ def resource(
         typer.Option("--config-url", help="覆盖自动获取的官方画质配置地址（通常无需指定）"),
     ] = None,
     force_md5: Annotated[bool, typer.Option("--force-md5", help="忽略 MD5 缓存，重新计算所有文件哈希")] = False,
-    remove: Annotated[bool, typer.Option("--remove", help="确认后删除该档位目录、缓存和安装登记")] = False,
+    remove: Annotated[
+        bool, typer.Option("--remove", help="确认后删除该档位的本体、版本化可选包、各服缓存副本和安装登记")
+    ] = False,
     force: Annotated[bool, typer.Option("--force", help="仅绕过磁盘空间不足检查，不跳过文件校验")] = False,
 ):
     """下载画质资源包
@@ -318,7 +320,8 @@ def resource(
     不带档位时进入菜单；非交互终端仅展示本地安装记录。
     菜单中已安装且版本匹配的档位直接选定，不重复校验；按 d 可删除高亮档位。
     指定档位后校验并修复，游戏需以 -krqlv=<tier> 启动。
-    --remove 或菜单删除均需确认，会删除档位目录内全部文件、缓存与安装记录。
+    --remove 或菜单删除均需确认，会删除档位目录、Client/Saved/Resources 下该档位的
+    可选包，以及各服差异缓存中的同档位副本。
     """
     path = get_game_path(ctx)
     server = detect_server(path)

@@ -46,6 +46,10 @@ TIER_CONTENT_DIRS = {
     "uhd": "Client/Content/UHD",
 }
 
+# 3.8.0+ 官方把版本化可选包放在 Client/Saved/Resources/<版本>/，档位专属条目
+# 以 _<TIER> 结尾（Option_Pack_*_HD、Resource_HD）。
+SAVED_RESOURCES_DIR = "Client/Saved/Resources"
+
 
 def tier_content_dir(tier: str) -> str:
     """档位的内容目录（POSIX 相对路径，无结尾斜杠）。"""
@@ -59,6 +63,10 @@ VERSION_INFO = "version_info.json"
 # 国际服文件 md5 全异但数据区多数相同，走 diff_cache/delta 的字节区间补丁。
 SERVER_DIFF_CACHE_DIR = f"{TOOL_DIR}/diff_cache"
 SERVER_DIFF_CACHE_MANIFEST = "manifest.json"
+# diff_cache 下不放服务器缓存的目录：补丁与切换暂存。
+SERVER_DIFF_CACHE_DELTA = "delta"
+SERVER_DIFF_CACHE_STAGING = "staging"
+SERVER_DIFF_CACHE_RESERVED = (SERVER_DIFF_CACHE_DELTA, SERVER_DIFF_CACHE_STAGING)
 SERVER_DIFF_CACHE_VERSION = 1  # 缓存格式版本，结构变更时递增以触发重建
 
 

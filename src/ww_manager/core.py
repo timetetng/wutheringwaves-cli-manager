@@ -389,7 +389,7 @@ class WGameManager:
         return resource_cmd.resource_tier_status(self)
 
     def remove_resource_tier(self, tier: str) -> None:
-        """删除用户明确选择的整个档位目录、独立缓存及两处安装记录。"""
+        """删除该档位的本体、各服缓存副本、独立缓存及两处安装记录。"""
         resource_cmd.remove_resource_tier(self, tier)
 
     def remind_resource_tiers(self) -> None:

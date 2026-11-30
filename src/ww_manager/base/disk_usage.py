@@ -85,6 +85,20 @@ def subtree_usage(path: Path) -> Tuple[int, int, int, int]:
     return files, logical, exclusive, shared
 
 
+def subtree_sizes(path: Path) -> Tuple[int, int]:
+    """目录树的 (文件数, 逻辑字节数)，不查物理占用；软链接跳过。"""
+    if path.is_symlink() or not path.exists():
+        return 0, 0
+    if not path.is_dir():
+        try:
+            stat = path.stat()
+        except OSError:
+            return 0, 0
+        return 1, stat.st_size
+    files, logical, _allocated = _walk_sizes(path)
+    return files, logical
+
+
 def directory_usage(directory: Path) -> Tuple[int, int, int]:
     """返回 (文件数, 逻辑字节数, 独占空间字节数)。"""
     files, logical, exclusive, _shared = subtree_usage(directory)
@@ -97,3 +111,24 @@ def human_size(size: int) -> str:
         if size >= scale:
             return f"{size / scale:.2f} {unit}"
     return f"{size} B"
+
+
+def free_bytes(path: Path) -> Optional[int]:
+    """文件系统可用字节数；路径不可读时返回 None。"""
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return None
+
+
+def sync_filesystem(path: Path) -> None:
+    """让 btrfs 立即提交事务：删除后的空间要等提交才回到可用量。
+
+    其他文件系统与缺少 btrfs 命令时直接返回，可用空间本来就是即时更新的。
+    """
+    if shutil.which("btrfs") is None:
+        return
+    try:
+        subprocess.run(["btrfs", "filesystem", "sync", str(path)], capture_output=True, timeout=120, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return

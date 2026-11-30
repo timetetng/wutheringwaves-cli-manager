@@ -140,6 +140,16 @@ class MD5Cache:
             }
             self._updated = True
 
+    def drop_where(self, predicate: Callable[[str], bool]) -> int:
+        """删掉所有满足条件的摘要键，返回删除条数。"""
+        with self._lock:
+            keys = [key for key in self.cache if predicate(key)]
+            for key in keys:
+                del self.cache[key]
+            if keys:
+                self._updated = True
+        return len(keys)
+
     def clear(self, file_path: Path) -> None:
         try:
             rel_path = str(file_path.relative_to(self.game_root)).replace("\\", "/")

@@ -10,7 +10,6 @@ from prompt_toolkit.application import Application
 
 from ww_manager.base.disk_usage import human_size
 from ww_manager.base.errors import WWError
-from ww_manager.base.paths import tier_content_dir
 from ww_manager.commands import clean
 from ww_manager.commands.checkout.policy import CACHE_MODES, DEFAULT_CACHE_MODE
 from ww_manager.config import SERVER_NAMES
@@ -101,17 +100,9 @@ def select_tier(title: str, *, current: str = DEFAULT_TIER) -> Optional[str]:
 
 
 def confirm_resource_removal(manager: "WGameManager", tier: str) -> bool:
-    """删档位前的确认；把「删哪些东西」写清楚，默认是「不删」。"""
-    directory = manager.game_folder / tier_content_dir(tier)
-    try:
-        return typer.confirm(
-            f"确定删除 {tier.upper()} · {TIER_NAMES[tier]} 档位吗？\n目录：{directory}\n"
-            "将删除该目录内所有文件（包括自行放置的文件）、该档位缓存及安装登记。\n"
-            "若为当前默认档位，也将清除默认选择；其它档位与公共资源保留。",
-            default=False,
-        )
-    except (typer.Abort, EOFError, KeyboardInterrupt):
-        return False
+    """删档位前的确认：与 ww clean 的画质档位共用同一份文案与路径清单。"""
+    target = clean.tier_target(manager.game_folder, tier)
+    return confirm_clean(target, clean.target_usage(target))
 
 
 def run_resource_menu(manager: "WGameManager", *, force_space: bool = False) -> None:
@@ -201,15 +192,21 @@ def relative_to_game(game_folder: Path, path: Path) -> str:
 
 
 def confirm_clean(target: "clean.CleanTarget", usage: "clean.Usage") -> bool:
-    """把要删的路径与占用逐条列出，默认不删；卸载游戏本体要求键入服务器名。"""
-    lines = [
-        f"确定删除「{target.label}」吗？",
-        f"可释放: {human_size(usage.exclusive)}（{usage.files} 个文件，逻辑 {human_size(usage.logical)}）",
-    ]
-    if usage.shared:
-        lines.append(f"另有 {human_size(usage.shared)} 与其它资源共用同一份数据块，只删这一项不会腾出这部分空间")
+    """把要删的路径与规模逐条列出，默认不删；卸载游戏本体要求键入服务器名。"""
+    lines = [f"确定删除「{target.label}」吗？"]
+    if target.cleanup == clean.CLEANUP_TIER:
+        lines.append(f"将删除 {usage.files} 个文件，共 {human_size(usage.logical)}（含各服缓存中的同档位副本）")
+        lines.append("副本之间共享数据块，实际释放量在删除完成后报告")
+        lines.append("档位目录内自行放置的文件也会一并删除；若为当前默认档位，将清除默认选择")
+    else:
+        lines.append(f"可释放: {human_size(usage.exclusive)}（{usage.files} 个文件，逻辑 {human_size(usage.logical)}）")
+        if usage.shared:
+            lines.append(f"另有 {human_size(usage.shared)} 与其它资源共用同一份数据块，只删这一项不会腾出这部分空间")
     lines.append("将删除:")
-    lines.extend(f"  {path}" for path in target.paths if path.exists())
+    existing = [path for path in target.paths if path.exists()]
+    lines.extend(f"  {path}" for path in existing)
+    if not existing:
+        lines.append("  （无）")
     if target.cleanup == clean.CLEANUP_UNINSTALL:
         lines.append(f"删除游戏本体后需要重新下载。输入服务器名 {target.server} 确认:")
         try:
@@ -265,14 +262,14 @@ def run_clean_category(manager: "WGameManager", category: str, *, assume_yes: bo
         if not targets:
             logger.info("没有可清理的内容")
             return True
-        usages = {target.key: clean.measure(target.paths) for target in targets}
+        usages = {target.key: clean.target_usage(target) for target in targets}
         options = [
             MenuOption(
                 target.key,
                 target.label,
-                description=clean.describe_usage(usages[target.key]),
+                description=clean.describe_target(target, usages[target.key]),
                 blocked_reason=_clean_block_reason(target, usages[target.key]),
-                description_style=clean.usage_style(usages[target.key]),
+                description_style=clean.target_style(target, usages[target.key]),
             )
             for target in targets
         ]
