@@ -5,7 +5,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/images/hero.webp" alt="ww-manager 命令示例" width="820">
+  <img src="docs/images/hero.webp" alt="ww-manager 命令示例" width="720">
 </p>
 
 鸣潮命令行管理工具，用于下载客户端、更新和修复文件、管理画质资源包及切换服务器。
@@ -126,6 +126,7 @@ Linux 启动方式和常见问题见 [Linux 启动指南](docs/linux.md)。
 | `ww predownload --apply` | 应用已下载的增量更新 |
 | `ww sync` | 校验并修复公共文件与当前画质档位 |
 | `ww clean` | 清理服务器缓存、下载缓存、画质档位与摘要缓存，单服时可卸载游戏本体 |
+| `ww config` | 查看和修改用户级设置，如界面语言 |
 | `ww log` | 获取抽卡记录链接 |
 | `ww update` | 更新工具 |
 
@@ -145,6 +146,18 @@ ww checkout cn
 ww --help
 ww resource --help
 ```
+
+## 配置与语言
+
+`ww config` 不带参数时列出全部配置项、生效取值和来源；给出键名与取值即可写入：
+
+```bash
+ww config lang en            # 切换英文界面，取值 zh 或 en
+ww config download.workers 12
+ww config --unset lang
+```
+
+环境变量优先于 `~/.config/ww_manager/config.json`，配置文件优先于默认值。标准输出不是终端时退为制表符分隔的纯文本，加 `--json` 输出结构化数据。
 
 ## 增量更新与校验
 

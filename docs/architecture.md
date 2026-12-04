@@ -12,7 +12,7 @@ ww 是命令行工具：读取官方启动器 index，下载与校验游戏资�
 ## 分层
 
 base
-    外设：路径、文件、下载、校验、HTTP、异常。不认识档位与补丁包。
+    外设：路径、文件、下载、校验、HTTP、异常、用户级设置与界面文案。不认识档位与补丁包。
 
 game
     游戏规则：启动器 index 归一化、渠道判定、档位语义、清单比较、本地摘要缓存。
@@ -22,7 +22,7 @@ incremental
     增量补丁子系统：索引协议、补丁器获取、整包差分引擎、调度、运行状态。
 
 ui
-    终端表现：进度条、单选菜单、统计文案。不做业务判断。
+    终端表现：进度条、单选菜单、统计文案、配置表格。不做业务判断。
 
 commands
     用例层，一个模块对应用户的一个动作。首参是依赖协议，不 import core。
@@ -50,7 +50,15 @@ commands 下只有 checkout 是子包，其余用例各占一个模块。
             errors.py
             fs.py
             http.py
+            i18n/
+                __init__.py
+                en_checkout.py
+                en_cli.py
+                en_commands.py
+                en_engine.py
+                en_ui.py
             paths.py
+            settings.py
             verify.py
             versions.py
         game/
@@ -68,6 +76,7 @@ commands 下只有 checkout 是子包，其余用例各占一个模块。
             run.py
             scheduler.py
         ui/
+            config.py
             console.py
             logging.py
             menu.py

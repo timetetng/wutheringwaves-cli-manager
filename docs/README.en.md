@@ -5,7 +5,7 @@
 </div>
 
 <p align="center">
-  <img src="images/hero.webp" alt="ww-manager command examples" width="820">
+  <img src="images/hero.en.webp" alt="ww-manager command examples" width="720">
 </p>
 
 A command-line tool for downloading the Wuthering Waves client, updating and repairing files, managing quality packs, and switching servers.
@@ -126,6 +126,7 @@ For Linux launch instructions and troubleshooting, see the [Linux guide](linux.m
 | `ww predownload --apply` | Apply a downloaded incremental update |
 | `ww sync` | Verify and repair the common pack and the current quality tier |
 | `ww clean` | Clean server caches, download caches, quality tiers and digests; uninstall the game body when a single server is present |
+| `ww config` | Show and change user-level settings such as the UI language |
 | `ww log` | Get the gacha history link |
 | `ww update` | Update the tool |
 
@@ -145,6 +146,18 @@ Server arguments: `cn` for the official Chinese server, `bilibili` for the Bilib
 ww --help
 ww resource --help
 ```
+
+## Configuration and language
+
+`ww config` without arguments lists every setting, its effective value, and where it comes from; pass a key and a value to write it:
+
+```bash
+ww config lang en            # switch the UI to English; values are zh and en
+ww config download.workers 12
+ww config --unset lang
+```
+
+Environment variables take precedence over `~/.config/ww_manager/config.json`, and the file takes precedence over defaults. Output falls back to tab-separated plain text when stdout is not a terminal; add `--json` for structured output.
 
 ## Incremental updates and verification
 

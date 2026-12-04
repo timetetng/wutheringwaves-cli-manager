@@ -16,6 +16,7 @@
 - uv sync 装依赖（uv 项目，不用 pip）
 - uv run ww status 不带 -p 时从游戏目录推断根路径
 - uv run ww checkout bilibili 服务器切换
+- uv run ww config 查看或写入用户级设置；取值按 WWM_* 环境变量、配置文件、默认值三层解析
 - uv run ww download bilibili HD、ww resource hd、ww predownload [--apply] 全量下载、单档位安装、增量更新
   （download 第一个位置参数是服务器，档位默认 hd）
 - make lint 与 CI 同一套门禁
@@ -40,7 +41,9 @@ tests/test_layers.py 用 ast 检查 import，越界即失败。config.py 是纯�
 - base/verify.py — 文件与分块 md5 校验
 - base/chunk_repair.py — 按分块 md5 重取坏块
 - base/disk_usage.py — 缓存目录逻辑大小与 btrfs 独占空间
-- base/appconfig.py — 用户级设置
+- base/appconfig.py — 用户级配置文件的路径与原子读写
+- base/settings.py — 配置项声明表、三层取值解析与写入校验
+- base/i18n/ — 界面语言切换与 t() 查表；en_*.py 是五张英文文案表
 - base/versions.py — 版本号比较
 - game/official.py — 启动器 index 归一化、清单生成与校验
 - game/servers.py — 渠道入口、CDN 节点选择、清单地址
@@ -68,6 +71,7 @@ tests/test_layers.py 用 ast 检查 import，越界即失败。config.py 是纯�
 - commands/status.py — 只读现状汇报，不发请求、不改文件
 - commands/log.py — 客户端日志取抽卡记录链接
 - commands/update.py — 按安装方式选升级路线：源码仓库 → AUR → uv tool
+- ui/config.py — ww config 的表格、纯文本与 JSON 输出
 - ui/progress.py — 进度条：一个总任务加每包一行子任务
 - ui/menu.py — 通用单选菜单，业务逻辑由调用方负责
 - ui/report.py — 一次 apply 结束后的统计文案
@@ -101,6 +105,7 @@ tests/test_layers.py 用 ast 检查 import，越界即失败。config.py 是纯�
 - 三服各有独立的 common 与档位清单，cn 与 bilibili 的 common 同名文件也有 md5 不一致的。
 - checkout 只刷新本次真正覆盖的档位版本，其它档位沿用源服记录；没切换过的档位不能报成已安装。
 - 摘要缓存按 mtime/ctime/size 加首尾各 4 KiB 指纹判新鲜，指纹对不上就重算。
+- 界面文案用 t() 包裹，中文原文兼 msgid；新增文案要补英文表，tests/test_i18n.py 校验缺译与占位符一致。
 - docs/ 不参与 ruff。
 
 ## 换服缓存

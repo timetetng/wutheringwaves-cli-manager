@@ -1,32 +1,64 @@
-"""生成 README 门面图 docs/images/hero.webp。
+"""生成 README 门面图。
 
 页面里的标题、副标题、卡片命令都是固定文案，改设计时改下面的常量即可。
+中英文各一套文案，分别输出 docs/images/hero.webp 与 docs/images/hero.en.webp。
 需要 chromium、magick，以及 Noto Sans、Noto Sans CJK SC、Maple Mono NF CN 三款字体；
 缺 chromium 或 magick 时报错退出，不写任何文件。
 
 用法：
-  uv run python scripts/render_hero.py
+  uv run python scripts/render_hero.py       # 生成中英文两张
+  uv run python scripts/render_hero.py zh    # 只生成中文
+  uv run python scripts/render_hero.py en    # 只生成英文
 """
 
 import shutil
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence, Tuple
+from typing import Dict, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
-OUTPUT = ROOT / "docs" / "images" / "hero.webp"
+IMAGES = ROOT / "docs" / "images"
 
 WIDTH = 1600
 HEIGHT = 860
 
-COPY = {
+COPY_ZH: Dict[str, str] = {
     "eyebrow": "WUTHERING WAVES · CLI MANAGER",
     "title": "ww-manager",
     "chinese": "鸣潮命令行管理器",
     "feature": "Linux 原生 · 无 GUI · 无启动器依赖",
 }
+
+COPY_EN: Dict[str, str] = {
+    "eyebrow": "WUTHERING WAVES · CLI MANAGER",
+    "title": "ww-manager",
+    "chinese": "Command-line manager for Wuthering Waves",
+    "feature": "Linux native · No GUI · No launcher dependency",
+}
+
+# 英文字幕用 Noto Sans，中文保持 CJK 字体并保留原有字距。
+CSS_EN = """
+  .chinese { font-family: "Noto Sans", sans-serif; font-weight: 700; letter-spacing: .01em; }
+"""
+
+
+@dataclass(frozen=True)
+class Layout:
+    """一套文案及其输出文件名。"""
+
+    language: str
+    output: str
+    copy: Dict[str, str]
+    extra_css: str = ""
+
+
+LAYOUTS: Tuple[Layout, ...] = (
+    Layout("zh", "hero.webp", COPY_ZH),
+    Layout("en", "hero.en.webp", COPY_EN, CSS_EN),
+)
 
 # 卡片里的命令行：子命令、参数。子命令用主题色，其余用白色。
 COMMANDS: Tuple[Tuple[str, str], ...] = (
@@ -119,20 +151,22 @@ def command_lines() -> str:
     return "\n".join(lines)
 
 
-def build_page() -> str:
+def build_page(layout: Layout) -> str:
     """拼出整页 HTML。"""
+    copy = layout.copy
+    style = CSS.replace("$grain", GRAIN) + layout.extra_css
     return f"""<!doctype html>
-<html lang="zh"><head><meta charset="utf-8"><style>{CSS.replace("$grain", GRAIN)}</style></head><body>
+<html lang="{layout.language}"><head><meta charset="utf-8"><style>{style}</style></head><body>
 <div class="bg" style="background:{BACKGROUND}"></div>
 {smoke_layers()}
 <div class="grain"></div>
 <div class="stage">
   <div class="copy">
-    <div class="eyebrow">{COPY["eyebrow"]}</div>
-    <div class="title" style="margin-top:20px">{COPY["title"]}</div>
+    <div class="eyebrow">{copy["eyebrow"]}</div>
+    <div class="title" style="margin-top:20px">{copy["title"]}</div>
     <div style="margin-top:34px">
-      <div class="chinese">{COPY["chinese"]}</div>
-      <div class="feature">{COPY["feature"]}</div>
+      <div class="chinese">{copy["chinese"]}</div>
+      <div class="feature">{copy["feature"]}</div>
     </div>
   </div>
   <div class="card">
@@ -143,7 +177,7 @@ def build_page() -> str:
         <span class="dot" style="background:#febc2e"></span>
         <span class="dot" style="background:#28c840"></span>
       </div>
-      <div class="bar-title">{COPY["title"]}</div>
+      <div class="bar-title">{copy["title"]}</div>
     </div>
     <div class="screen">{command_lines()}</div>
   </div>
@@ -151,16 +185,17 @@ def build_page() -> str:
 """
 
 
-def render() -> Path:
-    """渲染并写出 webp，返回输出路径。"""
+def render(layout: Layout) -> Path:
+    """渲染指定文案并写出 webp，返回输出路径。"""
     if not (shutil.which("chromium") and shutil.which("magick")):
         raise SystemExit("[render-hero] 需要 chromium 与 magick")
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    output = IMAGES / layout.output
+    output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         html_path = workdir / "hero.html"
         png_path = workdir / "hero.png"
-        html_path.write_text(build_page(), encoding="utf-8")
+        html_path.write_text(build_page(layout), encoding="utf-8")
         subprocess.run(
             [
                 "chromium",
@@ -175,13 +210,18 @@ def render() -> Path:
             check=True,
             capture_output=True,
         )
-        subprocess.run(["magick", str(png_path), "-quality", "94", str(OUTPUT)], check=True)
-    return OUTPUT
+        subprocess.run(["magick", str(png_path), "-quality", "94", str(output)], check=True)
+    return output
 
 
 def main(argv: Sequence[str]) -> int:
-    path = render()
-    print(f"[render-hero] {path.relative_to(ROOT)}")
+    wanted = set(argv) or {layout.language for layout in LAYOUTS}
+    unknown = wanted - {layout.language for layout in LAYOUTS}
+    if unknown:
+        raise SystemExit(f"[render-hero] 未知语言: {', '.join(sorted(unknown))}，可选 zh、en")
+    for layout in LAYOUTS:
+        if layout.language in wanted:
+            print(f"[render-hero] {render(layout).relative_to(ROOT)}")
     return 0
 
 
