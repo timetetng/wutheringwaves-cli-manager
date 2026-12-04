@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import struct
 import sys
 import time
@@ -47,13 +48,16 @@ MAX_PAK_PROBE = 64 * 1024 * 1024
 MAX_OTHER_PROBE = 8 * 1024 * 1024
 CHUNK = 1024 * 1024
 MAX_PATCH_BYTES = 64 * 1024 * 1024
+MAX_PATCH_RANGES = 100_000
+MAX_PATCH_ENCODED = 64 * 1024 * 1024
 PATCH_RATIO_MIN_SIZE = 1024 * 1024
 # 尾部探测是可选优化：预算别太长，但也不能短到让大 pak 必然超时——那样每次切服都整包重下。
 PROBE_TIMEOUT = 25.0
 PROBE_DEADLINE = 30.0
 PROBE_BUDGET = 180.0
 PROBE_RETRIES = 1
-PROBE_WORKERS = 12
+# 每个 worker 最多持有 MAX_PAK_PROBE 的尾部缓冲，并发数决定探测阶段的峰值内存。
+PROBE_WORKERS = 6
 PROBE_HEADER = 64 * 1024
 # 下载后本地比对的块大小；只读差异块，相同的块直接跳过。
 LOCAL_DIFF_BLOCK = 4 * 1024 * 1024
@@ -151,25 +155,52 @@ def _parse_pak_footer(data: bytes) -> Optional[Tuple[int, int]]:
     return index_offset, index_size
 
 
-def _runs(offset: int, src: bytes, dst: bytes) -> List[Tuple[int, bytes, bytes]]:
-    """在一段字节里找连续差异，返回 (绝对偏移, 源字节, 目标字节)。"""
-    ranges: List[Tuple[int, bytes, bytes]] = []
+class RangeBudget:
+    """收集差异区间，同时守住字节数、区间条数与编码后大小。
+
+    逐字节交替的数据会产出成千上万条单字节区间，等全部算完再判断已经晚了：
+    区间对象和 base64 编码本身就是内存峰值。
+    """
+
+    def __init__(self) -> None:
+        self.ranges: List[Tuple[int, bytes, bytes]] = []
+        self.changed = 0
+        self.encoded = 0
+
+    def add(self, offset: int, source: bytes, target: bytes) -> bool:
+        """收一条区间；任一项超限返回 False。"""
+        self.changed += len(source)
+        self.encoded += (len(source) + len(target)) * 4 // 3 + 40
+        if self.changed > MAX_PATCH_BYTES or len(self.ranges) >= MAX_PATCH_RANGES:
+            return False
+        if self.encoded > MAX_PATCH_ENCODED:
+            return False
+        self.ranges.append((offset, source, target))
+        return True
+
+
+def _runs(offset: int, src: bytes, dst: bytes, budget: RangeBudget) -> bool:
+    """把一段字节里的连续差异收进预算，返回 False 表示已超限。"""
     start = None
     for i, (a, b) in enumerate(zip(src, dst, strict=False)):
         if a == b:
             if start is not None:
-                ranges.append((offset + start, src[start:i], dst[start:i]))
+                if not budget.add(offset + start, src[start:i], dst[start:i]):
+                    return False
                 start = None
         elif start is None:
             start = i
     if start is not None:
-        ranges.append((offset + start, src[start:], dst[start:]))
-    return ranges
+        return budget.add(offset + start, src[start:], dst[start:])
+    return True
 
 
-def _diff_ranges(local: Path, offset: int, target_tail: bytes) -> List[Tuple[int, bytes, bytes]]:
-    """比较本地 [offset:] 与目标尾部，返回 (绝对偏移, 源字节, 目标字节)。"""
-    ranges: List[Tuple[int, bytes, bytes]] = []
+def _diff_ranges(local: Path, offset: int, target_tail: bytes) -> Optional[List[Tuple[int, bytes, bytes]]]:
+    """比较本地 [offset:] 与目标尾部，返回 (绝对偏移, 源字节, 目标字节)。
+
+    区间条数或编码后大小超过补丁上限时返回 None，调用方改走整文件下载。
+    """
+    budget = RangeBudget()
     with open(local, "rb") as f:
         f.seek(offset)
         local_tail = f.read(len(target_tail))
@@ -181,14 +212,14 @@ def _diff_ranges(local: Path, offset: int, target_tail: bytes) -> List[Tuple[int
         if src_chunk == dst_chunk:
             continue
         # 块内再逐字节找连续差异；典型 pak 只有索引/哈希区不同，块命中率很高。
-        ranges.extend(_runs(offset + base, src_chunk, dst_chunk))
-    return ranges
+        if not _runs(offset + base, src_chunk, dst_chunk, budget):
+            return None
+    return budget.ranges
 
 
 def _local_diff_ranges(source: Path, target: Path, size: int) -> Optional[List[Tuple[int, bytes, bytes]]]:
     """本地逐块比对两个整文件；差异超过补丁上限时返回 None。"""
-    ranges: List[Tuple[int, bytes, bytes]] = []
-    changed = 0
+    budget = RangeBudget()
     with open(source, "rb") as a, open(target, "rb") as b:
         offset = 0
         while offset < size:
@@ -203,17 +234,24 @@ def _local_diff_ranges(source: Path, target: Path, size: int) -> Optional[List[T
                     d = dst_chunk[base : base + CHUNK]
                     if s == d:
                         continue
-                    changed += sum(1 for x, y in zip(s, d, strict=False) if x != y)
-                    if changed > MAX_PATCH_BYTES:
+                    if not _runs(offset + base, s, d, budget):
                         return None
-                    ranges.extend(_runs(offset + base, s, d))
             offset += n
-    return ranges
+    return budget.ranges
 
 
-def _patch_worth_it(changed: int, size: int) -> bool:
-    """区间补丁值得存吗：太大或占比过高就整份更划算。"""
-    return changed <= MAX_PATCH_BYTES and not (size >= PATCH_RATIO_MIN_SIZE and changed * 5 > size)
+def _encoded_size(ranges: List[Tuple[int, bytes, bytes]]) -> int:
+    """补丁里区间编码后的大致字节数：base64 放大三分之一，每条还有 o/s/d 字段。"""
+    return sum((len(s) + len(d)) * 4 // 3 + 40 for _o, s, d in ranges)
+
+
+def _patch_worth_it(ranges: List[Tuple[int, bytes, bytes]], changed: int, size: int) -> bool:
+    """区间补丁值得存吗：字节、区间数、编码后大小超限都放弃。"""
+    if changed > MAX_PATCH_BYTES or len(ranges) > MAX_PATCH_RANGES:
+        return False
+    if _encoded_size(ranges) > MAX_PATCH_ENCODED:
+        return False
+    return not (size >= PATCH_RATIO_MIN_SIZE and changed * 5 > size)
 
 
 def _encode_ranges(ranges: List[Tuple[int, bytes, bytes]]) -> List[dict]:
@@ -363,7 +401,8 @@ def _probe_pak_tail(
     tail = _probe_range(url, start, size - 1, deadline)
     while True:
         if len(tail) == size - start and _md5_prefix_plus(local, start, tail) == want_md5:
-            return start, _diff_ranges(local, start, tail)
+            ranges = _diff_ranges(local, start, tail)
+            return None if ranges is None else (start, ranges)
         if start == 0 or size - start >= cap:
             return None
         new_start = max(0, size - min(size, (size - start) * 2))
@@ -381,7 +420,8 @@ def _probe_plain_tail(
     tail = _probe_range(url, start, size - 1, deadline)
     while True:
         if _md5_prefix_plus(local, start, tail) == want_md5:
-            return start, _diff_ranges(local, start, tail)
+            ranges = _diff_ranges(local, start, tail)
+            return None if ranges is None else (start, ranges)
         if start == 0 or size - start >= MAX_OTHER_PROBE:
             return None
         new_start = max(0, size - min(size, (size - start) * 2))
@@ -407,7 +447,7 @@ def _discover(
     changed = sum(len(t) for _o, _s, t in ranges)
     # 逐字节交替差异会生成几十万条区间，JSON/base64 反而放大几十倍；
     # 大段不同也不值得存补丁，直接整文件下载更省内存和空间。
-    if not _patch_worth_it(changed, size):
+    if not _patch_worth_it(ranges, changed, size):
         logger.debug(f"差异过大，放弃补丁: {dest} 差异 {changed / 2**20:.1f} MiB / 文件 {size / 2**20:.1f} MiB")
         return None
     payload = {
@@ -444,10 +484,24 @@ def _snapshot_before_download(
             reflink_or_copy(local, snap)
         except OSError as e:
             logger.debug(f"快照失败，无法本地差分 {dest}: {e}")
+            with suppress(OSError):
+                snap.unlink()
             _store_full_cache(services, src, dest, source["md5"], local)
             continue
         snapshots[dest] = snap
     return snapshots
+
+
+def _drop_snapshots(services: DeltaServices, snapshots: Dict[str, Path]) -> None:
+    """删掉本次创建的 staging 快照；下载失败时也不留占地文件。"""
+    if not snapshots:
+        return
+    for snap in snapshots.values():
+        with suppress(OSError):
+            snap.unlink()
+    # staging 只放本工具的临时快照，整目录删掉可以顺手清掉上一轮遗留。
+    with suppress(OSError):
+        shutil.rmtree(_snapshot_dir(services))
 
 
 def _patch_after_download(
@@ -471,7 +525,7 @@ def _patch_after_download(
             # 补丁按固定偏移改写等长字节，两版长度不同时逐块比对照样会截断尾部。
             ranges = _local_diff_ranges(snap, local, size) if snap.stat().st_size == size else None
             changed = sum(len(d) for _o, _s, d in ranges) if ranges else None
-            if ranges and changed is not None and _patch_worth_it(changed, size):
+            if ranges and changed is not None and _patch_worth_it(ranges, changed, size):
                 payload = {
                     "schema": PATCH_SCHEMA,
                     "size": size,
@@ -555,7 +609,7 @@ def _keep_source(
     if target is not None and local.stat().st_size == size and target.stat().st_size == size:
         ranges = _local_diff_ranges(local, target, size)
         changed = sum(len(d) for _o, _s, d in ranges) if ranges else None
-        if ranges and changed is not None and _patch_worth_it(changed, size):
+        if ranges and changed is not None and _patch_worth_it(ranges, changed, size):
             payload = {
                 "schema": PATCH_SCHEMA,
                 "size": size,
@@ -981,12 +1035,22 @@ def checkout_delta(
     snapshots: Dict[str, Path] = {}
     if download:
         if not use_full:
+            # 快照与下载文件同时存在，空间检查要按两者相加估算峰值；
+            # 摘要对不上的文件不会真的建快照，这里取的是上限。
+            staged = sum(int(src_map[d]["size"]) for d, _s, _m in download if d in src_map)
+            if staged:
+                services.transfer.check_download_space(
+                    [*pending, {"path": _snapshot_dir(services), "size": staged}], force_space
+                )
             snapshots = _snapshot_before_download(services, src, download, src_map)
-        services.transfer.download_diff(dst, download, dst_ctx, force_space=force_space)
-        if snapshots:
-            stored = _patch_after_download(services, src, dst, snapshots, src_map, dst_map)
-            if stored:
-                logger.info(f"下载后本地差分: {stored} 个文件改存补丁")
+        try:
+            services.transfer.download_diff(dst, download, dst_ctx, force_space=force_space)
+            if snapshots:
+                stored = _patch_after_download(services, src, dst, snapshots, src_map, dst_map)
+                if stored:
+                    logger.info(f"下载后本地差分: {stored} 个文件改存补丁")
+        finally:
+            _drop_snapshots(services, snapshots)
     if use_full:
         for dest, _size, md5 in download:
             cache = _full_cache_path(services, dst, dest)

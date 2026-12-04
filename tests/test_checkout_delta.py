@@ -12,10 +12,14 @@ from urllib.parse import unquote
 
 from ww_manager.commands.checkout import delta as delta_module
 from ww_manager.commands.checkout.delta import (
+    MAX_PATCH_ENCODED,
+    MAX_PATCH_RANGES,
     DeltaContext,
     DeltaServices,
     _apply_patch,
+    _diff_ranges,
     _encode_ranges,
+    _patch_worth_it,
     checkout_delta,
 )
 
@@ -104,6 +108,54 @@ class FakeDeps:
         )
 
 
+class PatchBudgetTests(unittest.TestCase):
+    """补丁要守住区间条数与编码后大小，否则稀疏差异会把内存和磁盘撑爆。"""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="ww-delta-budget-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def test_diff_ranges_gives_up_on_alternating_bytes(self):
+        size = MAX_PATCH_RANGES * 2 + 4
+        source = bytes(size)
+        target = bytearray(source)
+        for offset in range(0, size, 2):
+            target[offset] = 1
+        path = self.root / "alt.bin"
+        path.write_bytes(source)
+
+        self.assertIsNone(_diff_ranges(path, 0, bytes(target)))
+
+    def test_diff_ranges_keeps_small_change(self):
+        source = b"A" * 4096
+        target = b"A" * 2048 + b"B" * 4 + b"A" * 2044
+        path = self.root / "small.bin"
+        path.write_bytes(source)
+
+        ranges = _diff_ranges(path, 0, target)
+
+        self.assertIsNotNone(ranges)
+        assert ranges is not None
+        self.assertEqual(ranges, [(2048, b"AAAA", b"BBBB")])
+
+    def test_patch_worth_it_caps_range_count(self):
+        ranges = [(index, b"a", b"b") for index in range(MAX_PATCH_RANGES + 1)]
+
+        self.assertFalse(_patch_worth_it(ranges, len(ranges), 1 << 30))
+
+    def test_patch_worth_it_caps_encoded_size(self):
+        half = MAX_PATCH_ENCODED // 2
+        ranges = [(0, b"a" * half, b"b" * half)]
+
+        self.assertFalse(_patch_worth_it(ranges, half, 1 << 30))
+
+    def test_patch_worth_it_accepts_partial_pak_rewrite(self):
+        ranges = [(index * 4096, b"a" * 64, b"b" * 64) for index in range(8)]
+
+        self.assertTrue(_patch_worth_it(ranges, 512, 1 << 30))
+
+
 class DeltaSwitchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -182,6 +234,51 @@ class DeltaSwitchTests(unittest.TestCase):
         self.assertIsNone(checkout_delta(self.deps.services, "global", "bilibili", dst_ctx, src_ctx, cache_mode="full"))
         self.assertEqual((self.deps.game_folder / dest).read_bytes(), b"A" * 4096 + b"B" * 2048)
         self.assertEqual(self.deps.downloads, 0)
+
+    def test_snapshot_bytes_are_included_in_space_check(self):
+        """patch 模式覆盖前要留快照，空间检查必须把快照和下载一起算。"""
+        dest = "Client/Content/HD/mixed.pak"
+        # 两版长度不同，探测阶段必然放弃补丁，只能整文件下载。
+        item = self.asset(dest, b"A" * 4096, b"Z" * 8192)
+        checks = []
+        original = self.deps.check_download_space
+        self.deps.check_download_space = lambda tasks, force_space=False: checks.append(
+            sum(int(task["size"]) for task in tasks)
+        )
+        self.addCleanup(setattr, self.deps, "check_download_space", original)
+
+        checkout_delta(
+            self.deps.services,
+            "bilibili",
+            "global",
+            self.ctx([item["src"]]),
+            self.ctx([item["dst"]]),
+            cache_mode="patch",
+        )
+
+        self.assertEqual(checks[-1], 8192 + 4096, "快照与下载文件的峰值没有一起检查")
+        self.assertFalse((self.deps.diff_cache_dir / "staging").exists(), "快照用完必须清掉")
+
+    def test_failed_download_leaves_no_staging_snapshot(self):
+        dest = "Client/Content/HD/broken.pak"
+        item = self.asset(dest, b"A" * 4096, b"Z" * 8192)
+
+        def boom(*_args, **_kwargs):
+            raise OSError("磁盘满了")
+
+        self.deps.download_diff = boom
+
+        with self.assertRaises(OSError):
+            checkout_delta(
+                self.deps.services,
+                "bilibili",
+                "global",
+                self.ctx([item["src"]]),
+                self.ctx([item["dst"]]),
+                cache_mode="patch",
+            )
+
+        self.assertFalse((self.deps.diff_cache_dir / "staging").exists())
 
     def test_patch_mode_stores_reverse_patch_before_restore(self):
         """patch 模式从目标缓存恢复时，先用现有两份文件差出补丁，回程零下载。"""
