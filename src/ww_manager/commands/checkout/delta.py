@@ -79,7 +79,7 @@ class DeltaSource(Protocol):
 
 
 class DeltaConfig(Protocol):
-    def update_local_config(self) -> None: ...
+    def update_local_config(self, *, tier_switched: bool = True) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -1014,7 +1014,7 @@ def checkout_delta(
             logger.info(f"切回{SERVER_NAMES.get(src, src)}时仍需重新下载 {count} 个文件（约 {total / 2**30:.1f} GiB）")
     # 先落 launcher 配置，再写纯书签型的 manifest；磁盘满时不能让 manifest
     # 把已经完成的切换变成 traceback，更不能让配置与游戏目录状态相反。
-    services.config.update_local_config()
+    services.config.update_local_config(tier_switched=dst_ctx.get("tier_ok", True))
 
     manifest_path = services.context.diff_cache_dir / "delta" / "manifest.json"
     try:

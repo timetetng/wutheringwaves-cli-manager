@@ -91,7 +91,7 @@ class FakeDeps:
     def isolate_source_only(self, src, dest):
         (self.game_folder / dest).unlink(missing_ok=True)
 
-    def update_local_config(self):
+    def update_local_config(self, *, tier_switched: bool = True):
         return None
 
     @property

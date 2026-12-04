@@ -64,7 +64,7 @@ class CheckoutDeps(Protocol):
     def _download_diff_dst(self, dst: str, to_download: Any, dst_ctx: Dict[str, Any], *, force_space: bool) -> int: ...
     def _batch_download(self, tasks: List[dict]) -> int: ...
     def _check_download_space(self, tasks: List[dict], force_space: bool = False) -> None: ...
-    def _update_local_config(self, tier: Optional[str] = None) -> None: ...
+    def _update_local_config(self, tier: Optional[str] = None, *, tier_switched: bool = True) -> None: ...
     def _managed_path(self, relative: str) -> Path: ...
     def _read_resource_state(self) -> Dict[str, Any]: ...
     def _record_resource_pack(self, pack: str, version: str, incomplete: bool = False) -> None: ...
@@ -97,8 +97,8 @@ class _DeltaConfigAdapter:
     def __init__(self, deps: CheckoutDeps):
         self._deps = deps
 
-    def update_local_config(self) -> None:
-        self._deps._update_local_config()
+    def update_local_config(self, *, tier_switched: bool = True) -> None:
+        self._deps._update_local_config(tier_switched=tier_switched)
 
 
 def _delta_services(deps: CheckoutDeps) -> DeltaServices:
@@ -364,7 +364,7 @@ def _checkout_via_cache(deps: CheckoutDeps, src: str, dst: str, src_ctx, dst_ctx
 
     logger.info(f"切换完成: 本地恢复 {restored}，下载 {downloaded}，隔离 {len(only_src)}，共享 {len(same)}")
 
-    deps._update_local_config()
+    deps._update_local_config(tier_switched=dst_ctx.get("tier_ok", True))
 
 
 def _load_cache_manifest(deps: CheckoutDeps) -> Dict[str, Any]:

@@ -89,8 +89,9 @@ class FakeDeps:
     def _reset_diff_cache(self) -> None:
         self.reset_calls += 1
 
-    def _update_local_config(self) -> None:
+    def _update_local_config(self, tier: str | None = None, *, tier_switched: bool = True) -> None:
         self.config_updates += 1
+        self.tier_switched = tier_switched
 
 
 class CheckoutCacheTestCase(unittest.TestCase):

@@ -415,7 +415,7 @@ class ResourceTierTests(unittest.TestCase):
 
     def test_hd_pack_version_matching_base_is_installed(self):
         self.manager._launcher_info = {"default": {"version": "3.8.0"}, "resourcePacks": {"hd": {"version": "3.8.0"}}}
-        self.manager._record_hd_version("3.8.0")
+        self.manager._record_tier_version("hd", "3.8.0")
         state = self.manager._read_resource_state()
         self.assertEqual(state["versions"]["hd"], "3.8.0")
         self.assertNotIn("hd", state["incomplete"])
@@ -423,14 +423,14 @@ class ResourceTierTests(unittest.TestCase):
     def test_hd_pack_version_mismatch_is_marked_incomplete(self):
         """HD 版本与基础版本不一致时，登记该版本并标为未完成。"""
         self.manager._launcher_info = {"default": {"version": "3.8.0"}, "resourcePacks": {"hd": {"version": "3.7.1"}}}
-        self.manager._record_hd_version("3.8.0")
+        self.manager._record_tier_version("hd", "3.8.0")
         state = self.manager._read_resource_state()
         self.assertEqual(state["versions"]["hd"], "3.7.1")
         self.assertIn("hd", state["incomplete"])
 
     def test_legacy_schema_without_pack_versions_keeps_base(self):
         self.manager._launcher_info = {"default": {"version": "3.7.1"}}
-        self.manager._record_hd_version("3.7.1")
+        self.manager._record_tier_version("hd", "3.7.1")
         state = self.manager._read_resource_state()
         self.assertEqual(state["versions"]["hd"], "3.7.1")
         self.assertNotIn("hd", state["incomplete"])
@@ -441,6 +441,58 @@ class ResourceTierTests(unittest.TestCase):
         self.put("launcherDownloadConfig.json", b'{"bundles":{"UHD":{"version":"old"}}}')
         states = self.manager.resource_tier_status()
         self.assertEqual(states[-1]["state"], TIER_UNVERIFIED)
+
+    def test_active_tier_version_follows_base_version(self):
+        """切服只覆盖当前档位的文件，其它档位的版本记录必须留在源服。"""
+        for tier in ("sd", "uhd"):
+            self.put(f".ww_manager/tiers/{tier}.json", json.dumps({"packName": tier, "version": "3.7.0"}).encode())
+        self.put(
+            "launcherDownloadConfig.json",
+            json.dumps(
+                {"version": "3.7.0", "bundles": {"SD": {"version": "3.7.0"}, "UHD": {"version": "3.7.0"}}}
+            ).encode(),
+        )
+        self.manager._write_local_json(
+            ".ww_manager/state.json",
+            {
+                "active_tier": "sd",
+                "versions": {"common": "3.7.0", "sd": "3.7.0", "uhd": "3.7.0"},
+                "incomplete": [],
+            },
+        )
+        self.manager._launcher_info = {
+            "default": {"version": "3.8.0"},
+            "resourcePacks": {"sd": {"version": "3.8.0"}, "uhd": {"version": "3.8.0"}},
+            "bundles": {"SD": {"resourcePacks": ["common", "sd"]}},
+        }
+
+        self.manager._update_local_config()
+
+        state = self.manager._read_resource_state()
+        self.assertEqual(state["versions"]["common"], "3.8.0")
+        self.assertEqual(state["versions"]["sd"], "3.8.0")
+        self.assertEqual(state["versions"]["uhd"], "3.7.0")
+        self.assertEqual(self.read_json(".ww_manager/tiers/sd.json")["version"], "3.8.0")
+        cfg = self.read_json("launcherDownloadConfig.json")
+        self.assertEqual(cfg["bundles"]["SD"], {"version": "3.8.0", "state": "", "resourcePacks": ["common", "sd"]})
+        self.assertEqual(cfg["bundles"]["UHD"], {"version": "3.7.0"})
+
+    def test_unswitched_tier_is_not_reregistered(self):
+        self.put(".ww_manager/tiers/sd.json", json.dumps({"packName": "sd", "version": "3.7.0"}).encode())
+        self.manager._write_local_json(
+            ".ww_manager/state.json", {"active_tier": "sd", "versions": {"sd": "3.7.0"}, "incomplete": []}
+        )
+        self.manager._launcher_info = {
+            "default": {"version": "3.8.0"},
+            "resourcePacks": {"sd": {"version": "3.8.0"}},
+        }
+
+        self.manager._update_local_config(tier_switched=False)
+
+        state = self.manager._read_resource_state()
+        self.assertEqual(state["versions"]["sd"], "3.7.0")
+        self.assertEqual(state["versions"]["common"], "3.8.0")
+        self.assertEqual(self.read_json(".ww_manager/tiers/sd.json")["version"], "3.7.0")
 
     def test_base_update_preserves_bundles(self):
         original = {"version": "old", "custom": 42, "bundles": {"UHD": {"version": "old"}}}

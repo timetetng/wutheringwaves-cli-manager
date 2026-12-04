@@ -34,6 +34,7 @@ from ww_manager.base.paths import (
     SERVER_DIFF_CACHE_MANIFEST,
     STATE,
     md5_cache_for_tier,
+    tier_marker,
 )
 from ww_manager.commands import incremental as incremental_cmd
 from ww_manager.commands import resource as resource_cmd
@@ -467,7 +468,12 @@ class WGameManager:
     def _download_diff_dst(self, dst: str, to_download, dst_ctx, *, force_space: bool = False) -> int:
         return checkout_api.download_diff_dst(self, dst, to_download, dst_ctx, force_space=force_space)
 
-    def _update_local_config(self, tier: Optional[str] = None):
+    def _update_local_config(self, tier: Optional[str] = None, *, tier_switched: bool = True) -> None:
+        """把目标服的版本与安装记录写入本地配置。
+
+        tier_switched 表示本次确实覆盖了当前档位的文件；为 False 时只更新基础版本，
+        档位记录交给调用方标记未完成，不能把没切换过的档位报成已安装。
+        """
         # 优先使用 launcher_info 中的版本，如果获取不到则保持原状或报错
         if self._launcher_info:
             v = self.launcher_info["default"]["version"]
@@ -476,24 +482,33 @@ class WGameManager:
             cfg.update({"version": v, "appId": self.config["appId"], "group": "default"})
             self._write_local_json(LAUNCHER_CONFIG, cfg)
             self._record_resource_pack("common", v)
-            if (tier or self._read_resource_state()["active_tier"]) == "hd":
-                self._record_hd_version(v)
+            target = tier or self._read_resource_state()["active_tier"]
+            if target and tier_switched:
+                self._record_tier_version(target, v)
             logger.info(f"本地配置已更新: {self.server_type} ({v})")
 
-    def _record_hd_version(self, base_version: str) -> None:
-        """按 resourcePacks["hd"].version 登记 HD 包版本。
+    def _record_tier_version(self, tier: str, base_version: str) -> None:
+        """按 resourcePacks 登记本次已覆盖档位的版本。
 
-        与基础版本一致时记为已安装；不一致时记该版本并标未完成；启动器配置没有分包表时
-        按基础版本登记。
+        与基础版本一致时记为已安装；不一致时记该版本并标未完成，游戏要求两者一致
+        才能组合安装。渠道没有该档位分包时保持原记录不动。只有原本就登记过安装的
+        档位才刷新它的启动器记录，不凭空声称某个档位已安装。
         """
         packs = self.launcher_info.get("resourcePacks") or {}
-        entry = packs.get("hd")
-        hd_version = entry.get("version") if isinstance(entry, dict) else None
-        if not hd_version or hd_version == base_version:
-            self._record_resource_pack("hd", base_version)
+        entry = packs.get(tier)
+        tier_version = entry.get("version") if isinstance(entry, dict) else None
+        if not tier_version:
+            if tier != "hd":
+                return
+            # 旧结构把 HD 并进渠道全量清单，档位版本就是基础版本。
+            tier_version = base_version
+        if tier_version != base_version:
+            logger.warning(f"{tier.upper()} 包版本 {tier_version} 与基础版本 {base_version} 不一致，{tier} 记为未完成")
+            self._record_resource_pack(tier, tier_version, incomplete=True)
             return
-        logger.warning(f"HD 包版本 {hd_version} 与基础版本 {base_version} 不一致，HD 记为未完成")
-        self._record_resource_pack("hd", hd_version, incomplete=True)
+        if self._managed_path(tier_marker(tier)).is_file():
+            self._register_installed_tier(tier, tier_version, self.launcher_info)
+        self._record_resource_pack(tier, tier_version)
 
     def download_incremental(self, config_url: Optional[str] = None, force_space: bool = False) -> bool:
         """统一下载 common + 当前档位；渠道未开放的分包不会降级到 HD。"""

@@ -442,7 +442,7 @@ class ResourceUpdateTests(unittest.TestCase):
         """HD 包版本与基础版本不一致时登记该版本并标为未完成。"""
         self.bundle["resourcePacks"]["hd"] = {"version": "3.6.9", "baseUrl": "files", "indexFile": "full/hd.json"}
         self.owner._launcher_info = self.bundle
-        self.owner._record_hd_version(SOURCE)
+        self.owner._record_tier_version("hd", SOURCE)
         state = self.owner._read_resource_state()
         self.assertEqual(state["versions"]["hd"], "3.6.9")
         self.assertIn("hd", state["incomplete"])
