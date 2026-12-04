@@ -1,11 +1,17 @@
 """摘要缓存的命中条件、写入路径与失效行为（临时目录，不访问网络）。"""
 
+import hashlib
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ww_manager.game.hashes import MD5Cache
+from ww_manager.game.hashes import MD5Cache, content_probe
+
+
+def md5(data: bytes) -> str:
+    return hashlib.md5(data, usedforsecurity=False).hexdigest()
 
 
 class MD5CacheTests(unittest.TestCase):
@@ -94,6 +100,40 @@ class MD5CacheTests(unittest.TestCase):
 
         self.assertIn("Client/Content/HD/a.pak", cache.cache)
 
+    def test_entry_without_probe_is_recomputed(self):
+        """旧缓存只有时间戳，粗粒度时钟下可能误命中，按未命中处理。"""
+        cache = self.make_cache()
+        first = cache.get(self.file)
+        stat = self.file.stat()
+        cache.cache["Client/Content/a.pak"] = {
+            "mtime": stat.st_mtime,
+            "mtime_ns": stat.st_mtime_ns,
+            "ctime_ns": stat.st_ctime_ns,
+            "size": stat.st_size,
+            "md5": "0" * 32,
+        }
+
+        self.assertEqual(cache.get(self.file), first)
+        self.assertEqual(cache.cache["Client/Content/a.pak"]["md5"], first)
+
+    def test_same_size_rewrite_with_same_timestamps_is_detected(self):
+        cache = self.make_cache()
+        cache.get(self.file)
+        stat = self.file.stat()
+        self.file.write_bytes(b"LOADPAY")  # 与 payload 等长、首字节不同
+        os.utime(self.file, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        entry = cache.cache["Client/Content/a.pak"]
+        entry["ctime_ns"] = self.file.stat().st_ctime_ns  # 模拟 ctime 落在同一个时钟 tick
+
+        self.assertEqual(cache.get(self.file), md5(b"LOADPAY"))
+
+    def test_probe_covers_whole_small_file(self):
+        self.assertEqual(content_probe(self.file, len(b"payload")), content_probe(self.file, len(b"payload")))
+        other = self.root / "b.pak"
+        other.write_bytes(b"payloaX")
+
+        self.assertNotEqual(content_probe(self.file, 7), content_probe(other, 7))
+
     def test_save_writes_only_when_updated(self):
         cache = self.make_cache()
         cache.save()
@@ -105,8 +145,12 @@ class MD5CacheTests(unittest.TestCase):
     def test_save_failure_is_logged(self):
         cache = self.make_cache()
         cache.get(self.file)
-        with patch("builtins.open", side_effect=OSError("只读")), self.assertLogs("WW_Manager", level="ERROR"):
+        with (
+            patch("ww_manager.game.hashes.os.replace", side_effect=OSError("只读")),
+            self.assertLogs("WW_Manager", level="ERROR"),
+        ):
             cache.save()
+        self.assertEqual(list(self.cache_file.parent.glob("tmp*")), [], "失败后不能留下临时文件")
 
     def test_corrupt_cache_file_starts_empty(self):
         self.cache_file.parent.mkdir(parents=True)
