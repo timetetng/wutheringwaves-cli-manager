@@ -18,9 +18,18 @@ from unittest.mock import patch
 
 import typer
 
+from ww_manager.base import settings
+from ww_manager.base.download import format_bytes, space_shortage
 from ww_manager.cli import app
 from ww_manager.core import WWError
-from ww_manager.download import format_bytes, space_shortage
+
+_REAL_SETTINGS_GET = settings.get
+
+
+def _real_settings_get(key: str):
+    """未被替换的 settings.get，供演示脚本放行未模拟的设置项。"""
+    return _REAL_SETTINGS_GET(key)
+
 
 GIB = 1024**3
 SIZES = {"sd": 12 * GIB, "hd": 24 * GIB, "uhd": 48 * GIB}
@@ -93,7 +102,19 @@ class DemoManager:
             f"公共文件与档位合计 {format_bytes(required)}。"
         )
 
-    def checkout(self, server, *, force_sync=False, force_space=False):
+    def checkout_cache_mode(self):
+        return None
+
+    def save_checkout_cache_mode(self, mode):
+        typer.echo(f"[模拟] 缓存策略已设为 {mode}。")
+
+    def current_server(self):
+        return "bilibili"
+
+    def report_checkout_cache_usage(self):
+        typer.echo("[模拟] 切换完成；缓存占用以真实运行时的日志为准。")
+
+    def checkout(self, server, *, force_sync=False, force_space=False, cache_mode="auto"):
         if server == "bilibili":
             typer.echo("[模拟] 当前已是 bilibili 服，无需切换。")
             return
@@ -109,7 +130,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--command", choices=("resource", "download", "checkout"), default="resource")
     parser.add_argument("--low-space", action="store_true", help="模拟仅剩 5 GiB（默认 80 GiB）")
     parser.add_argument("--force", action="store_true", help="演示绕过空间检查；仍然不会真实下载")
-    parser.add_argument("--allow-untested", action="store_true", help="演示允许国际服未验证档位；仍然不会真实下载")
     args = parser.parse_args(argv)
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print("请在交互终端直接运行，不要通过管道或重定向运行。", file=sys.stderr)
@@ -126,7 +146,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "_auto_install_completion",
             "setup_logging",
             "check_pypi_version_silent",
-            "save_app_config",
+            "update_app_config",
         ):
             stack.enter_context(patch(f"ww_manager.cli.{name}"))
         stack.enter_context(
@@ -140,7 +160,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         stack.enter_context(
             patch(
-                "ww_manager.cli._local_server",
+                "ww_manager.base.settings.get",
+                side_effect=lambda key: str(root) if key == "default_path" else _real_settings_get(key),
+            )
+        )
+        stack.enter_context(
+            patch(
+                "ww_manager.commands.interactive.local_server",
                 return_value=None if args.command == "download" else "bilibili",
             )
         )
@@ -155,8 +181,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             )
         )
         command = [args.command] + (["--force"] if args.force else [])
-        if args.allow_untested:
-            command.append("--allow-untested")
         try:
             result = app(args=command, prog_name="ww", standalone_mode=False)
             return result if isinstance(result, int) else 0

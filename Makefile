@@ -13,7 +13,7 @@ help:
 	@echo "可用命令列表:"
 	@echo "  make setup      - 初始化开发环境 (安装 pre-commit 等工具)"
 	@echo "  make format     - 自动格式化代码并修复可自动修复的 Lint 错误"
-	@echo "  make lint       - 运行严格的代码与格式检查"
+	@echo "  make lint       - 跑 CI 的同一套门禁 (ruff + mypy + 测试)"
 	@echo "  make build      - 构建 Wheel 和 sdist 发行包"
 	@echo "  make aur-local  - 在本地生成 PKGBUILD 并构建 Arch Linux 安装包"
 	@echo "  make clean      - 清理所有构建产物、缓存和虚拟环境"
@@ -36,10 +36,20 @@ format:
 	ruff check --fix .
 	ruff format .
 
+# 与 .github/workflows/ci.yml 同一套门禁：本地 `make lint` 过 = CI 过。
+# 覆盖率只报告不设阈值（阈值会变成「先补测试才能提交」的摩擦）。
+# 一律走 uv run：直接写 ruff/mypy 在「没激活 .venv」的 shell 里会 找不到命令
+# （CI 是先 pip install 再跑，本地不许依赖当前 shell 的 PATH）。
+PY := uv run --offline
+
 lint:
-	@echo "=> 执行严格审查 (Lint & Format Check)..."
-	ruff check .
-	ruff format --check .
+	@echo "=> 执行严格审查 (ruff + mypy)..."
+	$(PY) ruff check .
+	$(PY) ruff format --check .
+	$(PY) mypy
+	@echo "=> 跑离线回归测试并生成覆盖率..."
+	$(PY) coverage run -m unittest discover -s tests -q
+	$(PY) coverage report
 
 # ==============================================================================
 # 构建与分发

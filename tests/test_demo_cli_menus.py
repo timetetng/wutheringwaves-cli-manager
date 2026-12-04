@@ -7,9 +7,11 @@ from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
+
 from scripts.demo_cli_menus import GIB, DemoManager, main
 from ww_manager.core import WGameManager, WWError
-from ww_manager.menu import MenuOption
+from ww_manager.ui.menu import MenuOption
 
 
 class TerminalBuffer(io.StringIO):
@@ -38,7 +40,7 @@ class DemoMenuTests(unittest.TestCase):
         with ExitStack() as stack:
             stack.enter_context(redirect_stdout(output))
             stack.enter_context(patch("sys.stdin.isatty", return_value=True))
-            menu = stack.enter_context(patch("ww_manager.cli.build_selection_menu"))
+            menu = stack.enter_context(patch("ww_manager.commands.interactive.build_selection_menu"))
             menu.return_value.run.side_effect = choices
             stack.enter_context(patch("ww_manager.cli.typer.confirm", return_value=confirm))
             # 任何误接入真实业务方法都会使测试失败。

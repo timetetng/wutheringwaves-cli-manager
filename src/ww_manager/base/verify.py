@@ -1,17 +1,8 @@
 # verify.py
-"""统一校验模块：MD5 计算、按文件并行核对、按分块比对。
+"""MD5 计算与校验。块大小与线程上限只在这里定义，其余模块调用本模块。
 
-下载侧早已集中在 :mod:`ww_manager.download`，校验侧却散落在 core、incremental、
-resource_updates、chunk_repair 与 download 各自维护一份块大小和线程数。这里只留
-一份实现：块大小、线程上限、摘要构造方式都在本文件定义，其余模块一律调用它，
-所以换块大小或调并行度只改这一处。
-
-MD5 无法切分并行（后一块的输入依赖前一块的状态），能并行的是**多个文件**和
-**同一文件的多个分块**。因此本模块提供三种粒度：
-
-* :func:`file_md5` —— 单文件顺序摘要；
-* :func:`chunk_digests` —— 同一文件的各分块并行摘要；
-* :func:`parallel_map` —— 把「一个文件一项」的核对逻辑丢进同一个线程池。
+MD5 本身不能分块并行，并行的是多个文件（parallel_map）与同一文件的多个分块
+（chunk_digests）；file_md5 是单文件顺序摘要。
 """
 
 from __future__ import annotations
@@ -22,34 +13,46 @@ import threading
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
 
-# 顺序读块的默认大小；实测 1 MiB~16 MiB 之间差异在 5% 内，4 MiB 对缓存更友好。
+from ww_manager.base import settings
+from ww_manager.base.i18n import t
+
+# 顺序读块大小。
 BLOCK_SIZE = 4 * 1024 * 1024
-# 默认并行度：纯 CPU 场景 8 线程的 md5 能跑到约 4.9 GiB/s（单线程 0.83 GiB/s）。
-# 真实游戏目录往往先撞磁盘或压缩文件系统的顶（本机 btrfs+zstd 约 1.6 GiB/s），
-# 那时线程越多越互相抢，可试 WWM_VERIFY_WORKERS=4；具体取值以实测为准。
+# 默认并行度与上限见 settings.OPTIONS 的 verify.workers。
 DEFAULT_WORKERS = 8
 MAX_WORKERS = 32
-WORKERS_ENV = "WWM_VERIFY_WORKERS"
 # 块级进度至少挣够这么多字节才动一次进度条：rich 的刷新率是 10 次/秒，更密只是白抢锁。
 _PROGRESS_FLUSH = 32 * 1024 * 1024
 
 
+class ProgressLike(Protocol):
+    """rich Progress 里本模块真正用到的那几个方法。
+
+    只需要这五个，就不必为了标注把 rich import 进外设层。
+    """
+
+    def add_task(self, description: str, *, total: Optional[float] = None) -> Any: ...
+    def advance(self, task_id: Any, advance: float = 1) -> None: ...
+    def update(self, task_id: Any, **fields: Any) -> None: ...
+
+
+class DigestCacheLike(Protocol):
+    """MD5 摘要缓存（ww_manager.game.hashes.MD5Cache）的最小接口。"""
+
+    def get(self, file_path: Path, *, on_bytes: Optional[Callable[[int], None]] = None) -> Optional[str]: ...
+
+
 def worker_count(workers: Optional[int] = None, pending: Optional[int] = None) -> int:
-    """解析并行度：显式参数 > 环境变量 > 默认值，且不超过上限与待办数。"""
-    if workers is None:
-        raw = os.environ.get(WORKERS_ENV, "").strip()
-        try:
-            workers = int(raw) if raw else DEFAULT_WORKERS
-        except ValueError:
-            workers = DEFAULT_WORKERS
-    if workers <= 0:
-        workers = DEFAULT_WORKERS
-    workers = min(MAX_WORKERS, int(workers))
+    """解析并行度：显式参数 > 设置项 > 默认值，且不超过上限与待办数。"""
+    count = int(settings.get("verify.workers")) if workers is None else int(workers)
+    if count <= 0:
+        count = DEFAULT_WORKERS
+    count = min(MAX_WORKERS, count)
     if pending is not None:
-        workers = min(workers, max(1, int(pending)))
-    return max(1, workers)
+        count = min(count, max(1, int(pending)))
+    return max(1, count)
 
 
 def new_digest():
@@ -81,7 +84,7 @@ def file_md5(path: Path, block: int = BLOCK_SIZE, *, on_bytes: Optional[Callable
 def safe_file_md5(
     path: Path, block: int = BLOCK_SIZE, *, on_bytes: Optional[Callable[[int], None]] = None
 ) -> Optional[str]:
-    """与 :func:`file_md5` 相同，但读失败返回 None 供「算不出来就别当通过」的调用点使用。"""
+    """与 file_md5 相同，但读失败返回 None 供「算不出来就别当通过」的调用点使用。"""
     try:
         return file_md5(path, block, on_bytes=on_bytes)
     except (OSError, ValueError):
@@ -114,7 +117,7 @@ def range_md5(path: Path, start: int, end: int, block: int = BLOCK_SIZE) -> str:
         while remaining > 0:
             piece = os.pread(fd, min(block, remaining), offset)
             if not piece:
-                raise OSError(f"文件短于分块区间: {path} [{start}, {end}]")
+                raise OSError(t("文件短于分块区间: {path} [{start}, {end}]", path=path, start=start, end=end))
             digest.update(piece)
             offset += len(piece)
             remaining -= len(piece)
@@ -202,32 +205,33 @@ def scan(path: Path, chunks: Sequence[Tuple[int, int, str]], workers: Optional[i
 def check_files(
     entries: Iterable[Tuple[object, Path, Optional[int], Optional[str]]],
     *,
-    cache: Optional[object] = None,
-    progress: Optional[object] = None,
-    description: str = "校验文件",
+    cache: Optional[DigestCacheLike] = None,
+    progress: Optional[ProgressLike] = None,
+    description: Optional[str] = None,
     workers: Optional[int] = None,
 ) -> Dict[object, str]:
-    """并发核对一批文件，返回 ``{标识: 状态}``，状态取 ``ok`` / ``missing`` / ``size`` / ``md5``。
+    """并发核对一批文件，返回 {标识: 状态}，状态取 ok / missing / size / md5。
 
-    entries 每项为 ``(标识, Path, 期望大小, 期望 MD5)``；大小或 MD5 为 None 时只按能比的部分判定：
+    entries 每项为 (标识, Path, 期望大小, 期望 MD5)；大小或 MD5 为 None 时只按能比的部分判定：
     不是普通文件 → missing，大小不符 → size，MD5 不符 → md5，其余 ok。
 
-    之所以把判定放在这里：core、incremental、resource_updates 原本各写一份同样的「先比大小、
-    再算 MD5」循环，且只有 core 是多线程的，其余都是单线程逐个算。「算 MD5」这一件事在全程序
-    只应该有这一份实现，线程数、块大小和状态语义才不会再走偏。
+    「先比大小、再算 MD5」的判定只在这里实现，线程数与块大小也由本模块决定。
 
     cache 给出时 MD5 走摘要缓存（未命中才现算并回填），不给则每项现算。
     progress 为 rich Progress 时按字节推进，总字节在内部统计，调用方不用再算。
     """
+    label = description if description is not None else t("校验文件")
     jobs = [(key, Path(path), size, md5) for key, path, size, md5 in entries]
     if not jobs:
         return {}
     status: Dict[object, str] = {}
     weights = [int(size or 0) for _, _, size, _ in jobs]
     byte_mode = bool(sum(weights))
+    # 收窄成局部名：闭包里再判断 progress 是否为 None，类型检查器不会跟着走。
+    bar = progress
     task_id = None
-    if progress is not None:
-        task_id = progress.add_task(f"[cyan]{description}...", total=sum(weights) or len(jobs))
+    if bar is not None:
+        task_id = bar.add_task(f"[cyan]{label}...", total=sum(weights) or len(jobs))
     counters = [{"inline": 0, "pending": 0} for _ in jobs]
 
     def ticker(index):
@@ -243,13 +247,14 @@ def check_files(
                 return
             counter["pending"] += count
             if counter["pending"] >= _PROGRESS_FLUSH:
-                progress.advance(task_id, counter["pending"])
+                assert bar is not None
+                bar.advance(task_id, counter["pending"])
                 counter["inline"] += counter["pending"]
                 counter["pending"] = 0
 
         return tick
 
-    def one(index):
+    def one(index: int) -> Tuple[object, str, int]:
         key, path, size, md5 = jobs[index]
         on_bytes = ticker(index) if task_id is not None and byte_mode else None
         try:
@@ -263,20 +268,16 @@ def check_files(
         if md5 is None:
             return key, "ok", int(size or 0)
         expected = md5.lower()
-        if cache is not None:
-            digest = cache.get(path, on_bytes=on_bytes)
-        else:
-            digest = safe_file_md5(path, on_bytes=on_bytes)
+        digest = cache.get(path, on_bytes=on_bytes) if cache is not None else safe_file_md5(path, on_bytes=on_bytes)
         return key, ("ok" if digest == expected else "md5"), int(size or 0)
 
-    def note(index, result):
+    def note(index: int, result: Tuple[object, str, int]) -> None:
         """一项收尾：先补齐「没被读到」的字节（缓存命中、大小不符、文件缺失），再刷新当前文件名。
 
         不承这笔差额的话，命中缓存的部分永远不会被推进，进度条最终停在半途。
         """
-        key, verdict, expected = result
-        status[key] = verdict
-        if task_id is None:
+        key, _verdict, expected = result
+        if bar is None or task_id is None:
             return
         if byte_mode:
             counter = counters[index]
@@ -284,30 +285,34 @@ def check_files(
             delta = counter["pending"] + bypassed
             counter["pending"] = 0
             if delta:
-                progress.advance(task_id, delta)
+                bar.advance(task_id, delta)
         else:
-            progress.advance(task_id)
-        progress.update(task_id, description=f"[cyan]{description}: {getattr(key, 'name', key)}[/cyan]")
+            bar.advance(task_id)
+        bar.update(task_id, description=f"[cyan]{label}: {getattr(key, 'name', key)}[/cyan]")
 
     # 重活（大文件）先提交：线程池做完一项立刻取下一项，小文件正好填进大文件留下的空档，
     # 比按清单顺序提交少一次「大文件排在最后、其余线程先空转」的等待。
     order = sorted(range(len(jobs)), key=lambda index: -weights[index])
-    results = [None] * len(jobs)
+    results: List[Optional[Tuple[object, str, int]]] = [None] * len(jobs)
     if len(jobs) == 1 or worker_count(workers, len(jobs)) == 1:
         for index in range(len(jobs)):
-            results[index] = one(index)
-            note(index, results[index])
+            done_result = one(index)
+            results[index] = done_result
+            note(index, done_result)
     else:
         with ThreadPoolExecutor(max_workers=worker_count(workers, len(jobs))) as pool:
             futures = {pool.submit(one, index): index for index in order}
             # 边完成边推进：等 as_completed 全部收完再统一推进，进度条会整段时间停在 0%。
             for future in as_completed(futures):
-                index = futures[future]
-                results[index] = future.result()
-                note(index, results[index])
+                done_index = futures[future]
+                done_result = future.result()
+                results[done_index] = done_result
+                note(done_index, done_result)
 
-    for key, state, _done in results:
-        status[key] = state
+    for result in results:
+        if result is not None:
+            key, state, _done = result
+            status[key] = state
     return status
 
 

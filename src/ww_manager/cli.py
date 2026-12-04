@@ -1,9 +1,7 @@
-import json
+"""ww 命令入口：typer 装配、参数转换、构造 WGameManager、结果转输出与退出码。"""
+
 import logging
 import os
-import re
-import shutil
-import subprocess
 import sys
 import threading
 import webbrowser
@@ -11,49 +9,49 @@ from enum import Enum
 from importlib import metadata
 from pathlib import Path
 from typing import Optional
-from urllib.request import Request, urlopen
 
 import typer
-from prompt_toolkit.application import Application
-from rich.console import Console
-from rich.table import Table
 from typing_extensions import Annotated
 
-from ww_manager.config import APPID_TO_SERVER, load_app_config, save_app_config
-from ww_manager.core import WGameManager, WWError, decrypt_client_log, is_log_encrypted
-from ww_manager.menu import MenuOption, MenuShortcut, build_selection_menu
+from ww_manager.base import settings
+from ww_manager.base.appconfig import load_app_config, update_app_config
+from ww_manager.base.http import request_json
+from ww_manager.base.i18n import set_language, t
+from ww_manager.base.versions import parse_version
+from ww_manager.commands import clean as clean_commands
+from ww_manager.commands import interactive
+from ww_manager.commands import log as log_commands
+from ww_manager.commands import status as status_commands
+from ww_manager.commands import update as update_commands
+from ww_manager.commands.checkout import resolve_checkout_cache_mode
+from ww_manager.commands.checkout.policy import CACHE_MODES
+from ww_manager.config import APPID_TO_SERVER
+from ww_manager.core import WGameManager, WWError
+from ww_manager.game.launcher import detect_server, parse_launcher_config
+from ww_manager.ui import config as config_ui
+from ww_manager.ui.logging import setup_logging
 
 __version__ = metadata.version("ww-manager")
 
-TIER_NAMES = {"sd": "流畅", "hd": "高清", "uhd": "极致"}
-UNTESTED_HELP = "已废弃：国际服已改用官方画质清单，此参数不再生效"
-
-
-def parse_version(version_str: str) -> tuple:
-    """版本号"""
-    return tuple(map(int, re.findall(r"\d+", str(version_str))))
+set_language(settings.get("lang"))
 
 
 def check_pypi_version_silent():
     """后台线程执行：检测 PyPI 版本并保存到配置"""
     try:
-        url = "https://pypi.org/pypi/ww-manager/json"
-        req = Request(url, headers={"User-Agent": "WW-Manager-Update-Checker"})
-        with urlopen(req, timeout=3) as response:
-            data = json.loads(response.read().decode())
-            latest_version = data["info"]["version"]
+        data = request_json("https://pypi.org/pypi/ww-manager/json", timeout=3, retries=1, log_errors=False)
+        if not data:
+            return
+        latest_version = data["info"]["version"]
 
-            latest_v = parse_version(latest_version)
-            current_v = parse_version(__version__)
+        latest_v = parse_version(latest_version)
+        current_v = parse_version(__version__)
 
-            config = load_app_config()
-            if latest_v > current_v:
-                config["latest_available_version"] = latest_version
-                save_app_config(config)
-            else:
-                if "latest_available_version" in config:
-                    del config["latest_available_version"]
-                    save_app_config(config)
+        config = load_app_config()
+        if latest_v > current_v:
+            update_app_config(latest_available_version=latest_version)
+        elif "latest_available_version" in config:
+            update_app_config(latest_available_version=None)
     except Exception:
         pass
 
@@ -66,7 +64,7 @@ def get_help_text_with_version():
     if latest:
         try:
             if parse_version(latest) > parse_version(__version__):
-                help_text += f" [bold yellow](最新版本 {latest} 可用！)[/bold yellow]"
+                help_text += t(" [bold yellow](最新版本 {version} 可用！)[/bold yellow]", version=latest)
         except Exception:
             pass
     return help_text
@@ -96,29 +94,15 @@ def version_callback(value: bool):
         raise typer.Exit()
 
 
-def setup_logging(verbose: bool):
-    level = logging.DEBUG if verbose else logging.INFO
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s [%(levelname)s] %(message)s",
-        datefmt="%H:%M:%S",
-        handlers=[logging.StreamHandler()],
-    )
-
-
 def get_game_path(ctx: typer.Context) -> Path:
     p = ctx.obj.get("game_path")
     if not p:
-        typer.secho("错误: 未设置游戏路径。请使用 --path 指定。", fg="red")
+        typer.secho(t("错误: 未设置游戏路径。请使用 --path 指定。"), fg="red")
         raise typer.Exit(1)
-    if not p.exists():
-        if ctx.invoked_subcommand != "download" and ctx.info_name != "download":
-            typer.secho(f"错误: 路径不存在 {p}", fg="red")
-            raise typer.Exit(1)
+    if not p.exists() and ctx.info_name != "download":
+        typer.secho(t("错误: 路径不存在 {path}", path=p), fg="red")
+        raise typer.Exit(1)
     return p
-
-
-# --- Commands ---
 
 
 def _auto_install_completion() -> None:
@@ -141,23 +125,21 @@ def _auto_install_completion() -> None:
         os.environ["_TYPER_COMPLETE_TEST_DISABLE_SHELL_DETECTION"] = "1"
         install(shell=shell, prog_name="ww", complete_var="_WW_COMPLETE")
         if sys.stdin.isatty():
-            typer.echo(f"[ww] 已自动安装 {shell} 补全脚本, 重启终端生效")
+            typer.echo(t("[ww] 已自动安装 {shell} 补全脚本, 重启终端生效", shell=shell))
     except Exception:
         pass
 
 
-@app.callback()
+@app.callback(help=t("鸣潮 (Wuthering Waves) CLI 管理器"))
 def main(
     ctx: typer.Context,
-    path: Annotated[Optional[Path], typer.Option("--path", "-p", help="游戏安装目录")] = None,
-    verbose: Annotated[bool, typer.Option("--verbose", "-v", help="显示详细调试日志")] = False,
+    path: Annotated[Optional[Path], typer.Option("--path", "-p", help=t("游戏安装目录"))] = None,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v", help=t("显示详细调试日志"))] = False,
     version: Annotated[
-        Optional[bool], typer.Option("--version", callback=version_callback, is_eager=True, help="显示工具版本号")
+        Optional[bool],
+        typer.Option("--version", callback=version_callback, is_eager=True, help=t("显示工具版本号")),
     ] = None,
 ):
-    """
-    鸣潮 (Wuthering Waves) CLI 管理器
-    """
     _auto_install_completion()
     setup_logging(verbose)
     config = load_app_config()
@@ -172,363 +154,229 @@ def main(
     if should_check:
         threading.Thread(target=check_pypi_version_silent, daemon=True).start()
 
-    default_path = config.get("default_path")
+    default_path = settings.get("default_path")
     final_path = path if path else (Path(default_path) if default_path else None)
 
     if path and str(path.resolve()) != default_path:
-        config["default_path"] = str(path.resolve())
-        save_app_config(config)
-        logger.info(f"默认路径已更新为: {path.resolve()}")
+        try:
+            settings.set_value("default_path", str(path.resolve()))
+        except WWError as e:
+            logger.warning(t("默认路径未保存: {err}", err=e))
+        logger.info(t("默认路径已更新为: {path}", path=path.resolve()))
 
     ctx.ensure_object(dict)
     ctx.obj["game_path"] = final_path
 
 
-def _is_ww_manager_repo(path: Path) -> bool:
-    """检查目录是否为 ww-manager 源码仓库，避免在其它 git 仓库误拉代码"""
+# --- Commands ---
+
+
+@app.command(
+    help=t(
+        """查看和修改用户级设置
+
+不带参数列出全部配置项、生效取值与来源；只给键名时显示单项；
+给出取值即写入配置文件，--unset 删除该项。
+取值按环境变量、配置文件、默认值的顺序确定，环境变量以 WWM_ 开头。
+输出为表格；标准输出不是终端时退为制表符分隔的纯文本，--json 输出结构化数据。
+示例：ww config lang en、ww config download.workers 12、ww config --unset lang。"""
+    )
+)
+def config(
+    key: Annotated[Optional[str], typer.Argument(help=t("配置项名；省略时列出全部"))] = None,
+    value: Annotated[Optional[str], typer.Argument(help=t("要写入的取值；省略时只显示取值"))] = None,
+    unset: Annotated[bool, typer.Option("--unset", "-u", help=t("删除该项，回到默认值或环境变量"))] = False,
+    as_json: Annotated[bool, typer.Option("--json", help=t("用 JSON 输出列表或单项，便于脚本解析"))] = False,
+):
+    output = "json" if as_json else ("table" if sys.stdout.isatty() else "plain")
     try:
-        result = subprocess.run(
-            ["git", "-C", str(path), "remote", "get-url", "origin"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        return "wutheringwaves-cli-manager" in result.stdout
-    except Exception:
-        return False
+        if key is None:
+            if value is not None or unset:
+                raise typer.BadParameter(t("写入或删除时要带上配置项名"))
+            config_ui.render_rows(settings.rows(), output=output)
+            return
+        option = settings.option(key)
+        if unset:
+            settings.unset_value(key)
+            typer.secho(
+                t(
+                    "已删除 {key}，当前取值 {value}",
+                    key=option.key,
+                    value=config_ui.format_value(option, settings.get(key)),
+                ),
+                fg="green",
+            )
+            return
+        if value is None:
+            config_ui.render_rows([(option, settings.get(key), settings.source(key))], output=output)
+            return
+        resolved = settings.set_value(key, value)
+        typer.secho(t("{key} = {value}", key=option.key, value=config_ui.format_value(option, resolved)), fg="green")
+        if settings.source(key) == "env":
+            typer.secho(t("环境变量 {env} 会覆盖该值", env=option.env), fg="yellow")
+    except WWError as e:
+        typer.secho(t("操作失败: {err}", err=e), fg="red")
+        raise typer.Exit(1) from None
 
 
-@app.command()
+@app.command(help=t("更新工具"))
 def update():
-    """更新工具"""
-    typer.echo("开始检测更新环境...")
-    current_dir = Path.cwd()
-    script_phys_dir = Path(__file__).resolve().parent.parent
+    typer.echo(t("开始检测更新环境..."))
+    repo = update_commands.find_source_repo()
+    if repo is not None:
+        typer.secho(t("检测到源码仓库: {repo}", repo=repo), fg="cyan")
+        typer.echo(t("正在拉取最新代码并重新安装..."))
+        ok = update_commands.update_source(repo)
+        typer.secho(t("源码更新成功！") if ok else t("源码更新失败，详见日志"), fg="green" if ok else "red")
+        return
 
-    repo_path = None
-    if (current_dir / ".git").exists() and _is_ww_manager_repo(current_dir):
-        repo_path = current_dir
-    elif (script_phys_dir / ".git").exists() and _is_ww_manager_repo(script_phys_dir):
-        repo_path = script_phys_dir
+    if update_commands.installed_by_aur():
+        typer.secho(t("检测到通过 AUR 安装，尝试刷新索引并更新..."), fg="cyan")
+        aur_result: Optional[bool] = update_commands.update_aur()
+        if aur_result is None:
+            typer.secho(t("未找到 yay，请手动执行 {cmd} 更新。", cmd="yay -Syu ww-manager"), fg="yellow")
+        else:
+            message = t("AUR 更新指令执行完成。") if aur_result else t("yay 更新失败，详见日志")
+            typer.secho(message, fg="green" if aur_result else "red")
+        return
 
-    # 1. 源码
-    if repo_path:
-        typer.secho(f"检测到源码仓库: {repo_path}", fg="cyan")
-        try:
-            typer.echo("正在拉取最新代码...")
-            subprocess.run(["git", "-C", str(repo_path), "pull"], check=True)
-            typer.echo("正在通过 uv 重新安装...")
-            subprocess.run(["uv", "tool", "install", str(repo_path), "--force"], check=True)
-            typer.secho("源码更新成功！", fg="green")
-            return
-        except subprocess.CalledProcessError as e:
-            typer.secho(f"源码更新失败: {e}", fg="red")
-            return
-
-    # 2. AUR
-    if shutil.which("pacman"):
-        check_aur = subprocess.run(["pacman", "-Qq", "ww-manager"], capture_output=True, text=True)
-        if check_aur.returncode == 0:
-            typer.secho("检测到通过 AUR 安装，尝试刷新索引并更新...", fg="cyan")
-            if shutil.which("yay"):
-                try:
-                    # 使用 -Sy 强制刷新索引
-                    subprocess.run(["yay", "-Sy", "ww-manager", "--noconfirm", "--needed"], check=True)
-                    typer.secho("AUR 更新指令执行完成。", fg="green")
-                    return
-                except subprocess.CalledProcessError as e:
-                    typer.secho(f"yay 更新失败: {e}", fg="red")
-                    return
-            else:
-                typer.secho("未找到 yay，请手动执行 'yay -Syu ww-manager' 更新。", fg="yellow")
-                return
-
-    # 3. PyPI
-    if shutil.which("uv"):
-        typer.echo("正在通过 uv 检查更新...")
-        try:
-            subprocess.run(["uv", "tool", "upgrade", "ww-manager"], check=True)
-            typer.secho("uv 更新指令已执行。", fg="green")
-        except subprocess.CalledProcessError as e:
-            typer.secho(f"uv 更新失败: {e}。\n请手动执行 'uv tool upgrade ww-manager'", fg="red")
+    typer.echo(t("正在通过 uv 检查更新..."))
+    uv_result: Optional[bool] = update_commands.update_uv_tool()
+    if uv_result is None:
+        typer.secho(t("无法识别安装环境，请手动执行更新。"), fg="yellow")
+    elif uv_result:
+        typer.secho(t("uv 更新指令已执行。"), fg="green")
     else:
-        typer.secho("无法识别安装环境，请手动执行更新。", fg="yellow")
+        typer.secho(t("uv 更新失败。\n请手动执行 {cmd}", cmd="uv tool upgrade ww-manager"), fg="red")
 
 
-@app.command()
+@app.command(help=t("查看状态"))
 def status(ctx: typer.Context):
-    """查看状态"""
     path = get_game_path(ctx)
     try:
-        cfg_file = path / "launcherDownloadConfig.json"
-        data = json.loads(cfg_file.read_text(encoding="utf-8")) if cfg_file.exists() else {}
-        if not isinstance(data, dict):
-            raise ValueError("本地配置不是 JSON 对象")
-        app_id = str(data.get("appId", ""))
-        server = APPID_TO_SERVER.get(app_id, "cn")
-        tier = WGameManager(path, server)._read_resource_state()["active_tier"]
-        table = Table.grid(padding=(0, 2))
-        table.add_column(style="cyan", no_wrap=True)
-        table.add_column(overflow="fold")
-        table.add_row("目录", str(path))
-        table.add_row("服务器", APPID_TO_SERVER.get(app_id, "未知"))
-        table.add_row("游戏版本", str(data.get("version", "未知")))
-        table.add_row("当前默认档位", f"{tier.upper()} · {TIER_NAMES[tier]}" if tier else "未选择")
-        tool_version = __version__
-        latest = load_app_config().get("latest_available_version")
-        if isinstance(latest, str) and parse_version(latest) > parse_version(__version__):
-            tool_version += f" → {latest}（可更新：ww update）"
-        table.add_row("工具版本", tool_version)
-        Console().print(table, markup=False)
+        data = parse_launcher_config(path)
+        # data 已在手，别为了 appId 再读文件；detect_server 是给「只有路径」的调用方用的。
+        server = APPID_TO_SERVER.get(str(data.get("appId", "")), "cn")
+        manager = WGameManager(path, server)
+        state = manager._read_resource_state()
+        status_commands.render_status(
+            path,
+            launcher_data=data,
+            active_tier=state["active_tier"],
+            incomplete=state.get("incomplete", []),
+            tool_version=__version__,
+            latest=load_app_config().get("latest_available_version"),
+        )
     except (WWError, OSError, ValueError) as e:
-        typer.secho(f"读取状态失败: {e}", fg="red")
-        raise typer.Exit(1)
+        typer.secho(t("读取状态失败: {err}", err=e), fg="red")
+        raise typer.Exit(1) from None
 
 
-@app.command()
+@app.command(
+    help=t(
+        """校验并修复文件
+
+按当前默认档位校验公共资源与画质包，修复缺失或损坏的文件。
+清单与文件大小自上次校验后未变化时跳过哈希复核，--recheck 强制全量。"""
+    )
+)
 def sync(
     ctx: typer.Context,
-    force: Annotated[bool, typer.Option("--force", help="仅绕过下载空间检查，不跳过文件校验")] = False,
-    check_new: Annotated[bool, typer.Option("--new", help="校验并修复新版本文件状态（用于增量更新应用后）")] = False,
-    allow_untested: Annotated[bool, typer.Option("--allow-untested", help=UNTESTED_HELP)] = False,
+    force: Annotated[bool, typer.Option("--force", help=t("仅绕过下载空间检查"))] = False,
+    check_new: Annotated[bool, typer.Option("--new", help=t("校验并修复新版本文件状态（用于增量更新应用后）"))] = False,
+    recheck: Annotated[bool, typer.Option("--recheck", help=t("忽略清单指纹，重新哈希校验全部文件"))] = False,
 ):
-    """校验并修复文件
-
-    按当前默认档位校验公共资源与画质包，修复缺失或损坏的文件。
-    """
     path = get_game_path(ctx)
-    cfg_file = path / "launcherDownloadConfig.json"
-    server = "cn"
-    if cfg_file.exists():
-        try:
-            d = json.loads(cfg_file.read_text(encoding="utf-8"))
-            server = APPID_TO_SERVER.get(d.get("appId"), "cn")
-        except Exception:
-            pass
+    server = detect_server(path)
     try:
         mgr = WGameManager(path, server)
-        _configure_untested(allow_untested)
         if check_new:
             success = mgr.verify_new_version(force_space=force)
             if not success:
-                typer.secho("校验发现问题，请根据提示处理", fg="yellow")
+                typer.secho(t("校验发现问题，请根据提示处理"), fg="yellow")
                 raise typer.Exit(1)
         else:
-            mgr.sync_files(force_check_md5=True, force_space=force)
+            mgr.sync_files(force_check_md5=recheck, force_space=force)
         mgr.remind_resource_tiers()
     except WWError as e:
-        typer.secho(f"执行失败: {e}", fg="red")
-        raise typer.Exit(1)
+        typer.secho(t("执行失败: {err}", err=e), fg="red")
+        raise typer.Exit(1) from None
 
 
-def _configure_untested(allowed: bool) -> None:
-    """兼容旧脚本：--allow-untested 已废弃，国际服不再复用国服画质清单。"""
-    if allowed:
-        logger.warning("--allow-untested 已废弃：国际服使用官方画质清单，该参数不再有任何作用")
+@app.command(
+    help=t(
+        """下载客户端
 
-
-def _run_menu(application: Application[Optional[MenuOption]]) -> Optional[MenuOption]:
-    try:
-        return application.run()
-    except (EOFError, KeyboardInterrupt):
-        return None
-
-
-def _local_server(path: Path) -> Optional[str]:
-    try:
-        data = json.loads((path / "launcherDownloadConfig.json").read_text(encoding="utf-8"))
-        return APPID_TO_SERVER.get(str(data.get("appId", ""))) if isinstance(data, dict) else None
-    except (OSError, ValueError):
-        return None
-
-
-def _select_server(path: Path, *, title: str) -> Optional[ServerType]:
-    names = {"cn": "官服", "bilibili": "哔哩哔哩服", "global": "国际服"}
-    selected = _run_menu(
-        build_selection_menu(
-            [MenuOption(key, f"{key} · {name}") for key, name in names.items()],
-            _local_server(path),
-            title=title,
-            current_label="当前服务器",
-        )
+不带参数时，依次选择服务器与画质档位；也可直接指定，如 ww download bilibili HD。
+成功后记住默认档位。"""
     )
-    return ServerType(selected.key) if selected is not None else None
-
-
-def _confirm_resource_removal(manager: WGameManager, tier: str) -> bool:
-    directory = manager.game_folder / "Client" / "Content" / tier.upper()
-    try:
-        return typer.confirm(
-            f"确定删除 {tier.upper()} · {TIER_NAMES[tier]} 档位吗？\n目录：{directory}\n"
-            "将删除该目录内所有文件（包括自行放置的文件）、该档位缓存及安装登记。\n"
-            "若为当前默认档位，也将清除默认选择；其它档位与公共资源保留。",
-            default=False,
-        )
-    except (typer.Abort, EOFError, KeyboardInterrupt):
-        return False
-
-
-@app.command()
+)
 def download(
     ctx: typer.Context,
-    server: Annotated[Optional[ServerType], typer.Argument(help="目标服务器；省略进入服务器与档位菜单")] = None,
-    tier: Annotated[str, typer.Argument(help="画质档位: hd / sd / uhd，默认 HD")] = "hd",
-    allow_untested: Annotated[bool, typer.Option("--allow-untested", help=UNTESTED_HELP)] = False,
-    force: Annotated[bool, typer.Option("--force", help="仅绕过磁盘空间不足检查，不跳过文件校验")] = False,
+    server: Annotated[Optional[ServerType], typer.Argument(help=t("目标服务器；省略进入服务器与档位菜单"))] = None,
+    tier: Annotated[str, typer.Argument(help=t("画质档位: hd / sd / uhd，默认 HD"))] = "hd",
+    force: Annotated[bool, typer.Option("--force", help=t("仅绕过磁盘空间不足检查，不跳过文件校验"))] = False,
 ):
-    """下载客户端
-
-    不带参数时，依次选择服务器与画质档位；也可直接指定，如 ww download bilibili HD。
-    成功后记住默认档位。游戏启动参数需自行设置。
-    """
     path = get_game_path(ctx)
     try:
         if server is None:
-            if not _interactive_terminal():
-                raise WWError("非交互环境请指定服务器和档位，例如 ww download bilibili HD")
-            server = _select_server(path, title="下载客户端 · 1/2 选择服务器")
-            if server is None:
+            interactive.require_interactive(t("非交互环境请指定服务器和档位，例如 ww download bilibili HD"))
+            selected = interactive.select_server(path, title=t("下载客户端 · 1/2 选择服务器"))
+            if selected is None:
                 return
-            choice = _run_menu(
-                build_selection_menu(
-                    [MenuOption(key, f"{key.upper()} · {name}") for key, name in TIER_NAMES.items()],
-                    "hd",
-                    title=f"下载客户端 · 2/2 选择资源档位 · {server.value}",
-                    current_label="默认下载",
-                )
-            )
-            if choice is None:
+            chosen_tier = interactive.select_tier(t("下载客户端 · 2/2 选择资源档位 · {server}", server=selected))
+            if chosen_tier is None:
                 return
-            tier = choice.key
-        mgr = WGameManager(path, server.value)
-        _configure_untested(allow_untested)
+            server_key, tier = selected, chosen_tier
+        else:
+            server_key = server.value
+        mgr = WGameManager(path, server_key)
         mgr.download_full(tier=tier, force_space=force)
         mgr.remind_resource_tiers()
     except (WWError, OSError) as e:
-        typer.secho(f"下载失败: {e}", fg="red")
-        raise typer.Exit(1)
+        typer.secho(t("下载失败: {err}", err=e), fg="red")
+        raise typer.Exit(1) from None
 
 
-def run_resource_menu(manager: WGameManager, *, force_space: bool = False) -> None:
-    """展示档位；删除动作经额外确认后执行并刷新菜单。"""
-    focused_key = None
-    while True:
-        rows = manager.resource_menu_data()
-        free = manager.available_disk_space()
-        options = []
-        for row in rows:
-            tier = row["tier"]
-            if row["error"]:
-                description = "× 暂不可用"
-                details = "大小未知（无法获取有效清单）"
-                blocked = row["error"]
-            else:
-                version = row["prepared"]["version"]
-                description = f"✓ 已安装 · v{version}" if row["installed"] else f"× {row['state']} · 目标 v{version}"
-                if row["state"] == "已安装" and not row["installed"]:
-                    description = f"× 需更新 · v{row['version']} → v{version}"
-                details = (
-                    f"完整包 {row['total_size'] / 1024**3:.2f} GiB · 本次下载 {row['download_size'] / 1024**3:.2f} GiB"
-                )
-                blocked = None if force_space else manager.space_shortage(row["download_size"], free)
-            options.append(
-                MenuOption(
-                    key=tier,
-                    label=f"{tier.upper()} · {TIER_NAMES[tier]}",
-                    description=description,
-                    details=details,
-                    blocked_reason=blocked,
-                    description_style="fg:ansigreen bold" if row["installed"] else "fg:ansired bold",
-                )
-            )
-        space = f"{free / 1024**3:.2f} GiB" if free is not None else "未知（无法检查）"
-        subtitle = f"可用空间 {space} · 不计解压与预留空间"
-        if force_space:
-            subtitle += " · --force 已绕过空间拦截"
-        current = manager._read_resource_state()["active_tier"]
-        selected = _run_menu(
-            build_selection_menu(
-                options,
-                current,
-                title="画质档位",
-                subtitle=subtitle,
-                initial_key=focused_key,
-                shortcuts=[MenuShortcut("d", "删除高亮档位", "remove")],
-            )
-        )
-        if selected is None:
-            return
-        if selected.action == "remove":
-            focused_key = selected.key
-            if _confirm_resource_removal(manager, selected.key):
-                manager.remove_resource_tier(selected.key)
-            continue
-        row = next(row for row in rows if row["tier"] == selected.key)
-        manager.select_resource_tier(selected.key, row["prepared"], force_space=force_space)
-        return
+@app.command(
+    help=t(
+        """下载画质资源包
 
-
-def _interactive_terminal() -> bool:
-    return sys.stdin.isatty() and sys.stdout.isatty()
-
-
-@app.command()
+不带档位时进入菜单；非交互终端只显示本地安装记录。
+已安装且版本匹配的档位无需校验；按 d 删除高亮档位。
+启动游戏时用 -krqlv=<tier>。
+--remove 可删掉档位目录、Client/Saved/Resources 下该档位的可选包，以及各服缓存里的同档位副本。"""
+    )
+)
 def resource(
     ctx: typer.Context,
     tier: Annotated[
-        Optional[str], typer.Argument(help="资源档位: sd 流畅 / hd 高清 / uhd 极致；省略打开选择菜单")
+        Optional[str], typer.Argument(help=t("资源档位: sd 流畅 / hd 高清 / uhd 极致；省略打开选择菜单"))
     ] = None,
     config_url: Annotated[
         Optional[str],
-        typer.Option("--config-url", help="覆盖自动获取的官方画质配置地址（通常无需指定）"),
+        typer.Option("--config-url", help=t("覆盖自动获取的官方画质配置地址")),
     ] = None,
-    allow_untested: Annotated[bool, typer.Option("--allow-untested", help=UNTESTED_HELP)] = False,
-    force_md5: Annotated[bool, typer.Option("--force-md5", help="忽略 MD5 缓存，重新计算所有文件哈希")] = False,
-    remove: Annotated[bool, typer.Option("--remove", help="确认后删除该档位目录、缓存和安装登记")] = False,
-    force: Annotated[bool, typer.Option("--force", help="仅绕过磁盘空间不足检查，不跳过文件校验")] = False,
+    force_md5: Annotated[bool, typer.Option("--force-md5", help=t("忽略 MD5 缓存，重新计算所有文件哈希"))] = False,
+    remove: Annotated[
+        bool, typer.Option("--remove", help=t("确认后删除该档位的本体、版本化可选包、各服缓存副本和安装登记"))
+    ] = False,
+    force: Annotated[bool, typer.Option("--force", help=t("仅绕过磁盘空间不足检查，不跳过文件校验"))] = False,
 ):
-    """下载画质资源包
-
-    不带档位时进入菜单；非交互终端仅展示本地安装记录。
-    菜单中已安装且版本匹配的档位直接选定，不重复校验；按 d 可删除高亮档位。
-    指定档位后校验并修复，游戏需以 -krqlv=<tier> 启动。
-    --remove 或菜单删除均需确认，会删除档位目录内全部文件、缓存与安装记录。
-    """
     path = get_game_path(ctx)
-    cfg_file = path / "launcherDownloadConfig.json"
-    server = "cn"
-    if cfg_file.exists():
-        try:
-            d = json.loads(cfg_file.read_text(encoding="utf-8"))
-            server = APPID_TO_SERVER.get(d.get("appId"), "cn")
-        except Exception:
-            pass
+    server = detect_server(path)
     try:
         mgr = WGameManager(path, server)
-        _configure_untested(allow_untested)
         if tier is None:
             if remove or force_md5 or config_url is not None:
-                raise WWError("使用操作选项时须指定档位，例如 ww resource hd --force-md5")
-            if _interactive_terminal():
-                run_resource_menu(mgr, force_space=force)
-                return
-            table = Table(box=None, padding=(0, 2))
-            for heading in ("档位", "安装情况", "版本", "默认"):
-                table.add_column(heading)
-            for state in mgr.resource_tier_status():
-                name = state["tier"]
-                table.add_row(
-                    f"{name.upper()} · {TIER_NAMES[name]}",
-                    state["state"],
-                    state["version"] or "—",
-                    "●" if state["active"] else "",
-                )
-            console = Console()
-            console.print(table, markup=False)
-            console.print("本地安装记录；校验并修复：ww resource <tier>", style="dim", markup=False)
+                raise WWError(t("使用操作选项时须指定档位，例如 ww resource hd --force-md5"))
+            if interactive.interactive_terminal():
+                interactive.run_resource_menu(mgr, force_space=force)
+            else:
+                status_commands.render_tier_table(mgr.resource_tier_status())
         elif remove:
             tier = mgr._validate_tier(tier)
-            if not _confirm_resource_removal(mgr, tier):
+            if not interactive.confirm_resource_removal(mgr, tier):
                 raise typer.Abort()
             mgr.remove_resource_tier(tier)
         else:
@@ -539,38 +387,61 @@ def resource(
                 force_space=force,
             )
     except (WWError, OSError) as e:
-        typer.secho(f"执行失败: {e}", fg="red")
-        raise typer.Exit(1)
+        typer.secho(t("执行失败: {err}", err=e), fg="red")
+        raise typer.Exit(1) from None
 
 
-@app.command()
+@app.command(
+    help=t(
+        """切换服务器
+
+不带参数时选择目标服务器；也可直接指定，如 ww checkout bilibili。
+官服与 B 服优先复用差异缓存；国际服首次切换用增量缓存，
+--cache-mode 决定之后使用完整缓存还是补丁缓存。"""
+    )
+)
 def checkout(
     ctx: typer.Context,
-    server: Annotated[Optional[ServerType], typer.Argument(help="目标服务器；省略进入选择菜单")] = None,
-    force_sync: Annotated[bool, typer.Option("--force-sync", help="切换后强制同步")] = False,
-    force: Annotated[bool, typer.Option("--force", help="仅绕过下载空间检查，不跳过文件校验")] = False,
-    allow_untested: Annotated[bool, typer.Option("--allow-untested", help=UNTESTED_HELP)] = False,
+    server: Annotated[Optional[ServerType], typer.Argument(help=t("目标服务器；省略进入选择菜单"))] = None,
+    force_sync: Annotated[bool, typer.Option("--force-sync", help=t("切换后强制同步"))] = False,
+    force: Annotated[bool, typer.Option("--force", help=t("仅绕过下载空间检查，不跳过文件校验"))] = False,
+    cache_mode: Annotated[
+        Optional[str],
+        typer.Option(
+            "--cache-mode",
+            help=t("国际服缓存策略：{modes}；省略时沿用已保存选择", modes=" / ".join(CACHE_MODES)),
+        ),
+    ] = None,
 ):
-    """切换服务器
-
-    不带参数时选择目标服务器；也可直接指定，如 ww checkout bilibili。
-    官服与 B 服优先复用差异缓存，国际服使用全量校验同步。
-    """
     path = get_game_path(ctx)
     try:
         if server is None:
-            if not _interactive_terminal():
-                raise WWError("非交互环境请指定服务器，例如 ww checkout bilibili")
-            server = _select_server(path, title="切换服务器")
-            if server is None:
+            interactive.require_interactive(t("非交互环境请指定服务器，例如 ww checkout bilibili"))
+            selected = interactive.select_server(path, title=t("切换服务器"))
+            if selected is None:
                 return
-        mgr = WGameManager(path, server.value)
-        _configure_untested(allow_untested)
-        mgr.checkout(server.value, force_sync=force_sync, force_space=force)
+            server_key = selected
+        else:
+            server_key = server.value
+        if cache_mode is not None and cache_mode not in CACHE_MODES:
+            raise typer.BadParameter(t("仅支持 {modes}", modes="/".join(CACHE_MODES)))
+        mgr = WGameManager(path, server_key)
+        resolved_mode = resolve_checkout_cache_mode(
+            mgr,
+            server_key,
+            cache_mode,
+            ask=interactive.select_cache_mode,
+            interactive=interactive.interactive_terminal(),
+        )
+        if resolved_mode is None:
+            typer.echo(t("已取消"))
+            return
+        mgr.checkout(server_key, force_sync=force_sync, force_space=force, cache_mode=resolved_mode)
+        mgr.report_checkout_cache_usage()
         mgr.remind_resource_tiers()
     except WWError as e:
-        typer.secho(f"切换失败: {e}", fg="red")
-        raise typer.Exit(1)
+        typer.secho(t("切换失败: {err}", err=e), fg="red")
+        raise typer.Exit(1) from None
 
 
 def _run_incremental(
@@ -586,123 +457,117 @@ def _run_incremental(
     通过预设通道/新版本通道下载增量包，并在维护后应用合并补丁。
     """
     path = get_game_path(ctx)
-    cfg_file = path / "launcherDownloadConfig.json"
-    server = "cn"
-    if cfg_file.exists():
-        try:
-            d = json.loads(cfg_file.read_text(encoding="utf-8"))
-            server = APPID_TO_SERVER.get(d.get("appId"), "cn")
-        except Exception:
-            pass
+    server = detect_server(path)
+
+    if action is not None and action != "apply":
+        typer.secho(t("未知的参数: {action}。直接运行进行下载，应用更新请使用 'apply'。", action=action), fg="red")
+        raise typer.Exit(1)
 
     try:
         mgr = WGameManager(path, server)
-        is_apply = (action == "apply") or apply_flag
-
-        if action and action != "apply":
-            typer.secho(f"未知的参数: {action}。直接运行进行下载，应用更新请使用 'apply'。", fg="red")
-            raise typer.Exit(1)
-
-        if is_apply:
+        if action == "apply" or apply_flag:
             typer.confirm(
-                "确定要应用增量更新吗？\n这将会修改现有的游戏文件，请确保游戏目前已维护或更新完毕。", abort=True
+                t("确定要应用增量更新吗？\n这将会修改现有的游戏文件，请确保游戏目前已维护或更新完毕。"),
+                abort=True,
             )
             success = mgr.apply_incremental(force_space=force_space)
-            if success:
-                typer.secho("增量更新应用成功！", fg="green")
-            else:
-                typer.secho("增量更新应用失败", fg="red")
-                raise typer.Exit(1)
+            typer.secho(t("增量更新应用成功！") if success else t("增量更新应用失败"), fg="green" if success else "red")
         else:
             success = mgr.download_incremental(config_url=config_url, force_space=force_space)
-            if success:
-                typer.secho("增量更新资源下载完成！之后可使用 'apply' 命令应用更新。", fg="green")
-            else:
-                typer.secho("增量更新资源下载失败", fg="red")
-                raise typer.Exit(1)
-
+            typer.secho(
+                t("增量更新资源下载完成！之后可使用 'apply' 命令应用更新。") if success else t("增量更新资源下载失败"),
+                fg="green" if success else "red",
+            )
+        if not success:
+            raise typer.Exit(1)
     except WWError as e:
-        typer.secho(f"增量更新操作失败: {e}", fg="red")
-        raise typer.Exit(1)
+        typer.secho(t("增量更新操作失败: {err}", err=e), fg="red")
+        raise typer.Exit(1) from None
 
 
-@app.command()
+@app.command(
+    help=t(
+        """下载或应用增量更新
+
+直接运行下载增量包，维护后用 ww predownload --apply 应用更新。
+新版本开启后也可下载可用的增量更新。incremental 为兼容别名。"""
+    )
+)
 def predownload(
     ctx: typer.Context,
-    force: Annotated[bool, typer.Option("--force", help="仅绕过下载空间检查，不跳过文件校验")] = False,
-    action: Annotated[Optional[str], typer.Argument(help="输入 'apply' 以应用已下载的增量包")] = None,
-    apply_flag: Annotated[bool, typer.Option("--apply", help="应用已下载的增量包")] = False,
-    config_url: Annotated[
-        Optional[str], typer.Option("--config-url", help="覆盖自动获取的分包配置地址（通常无需指定）")
-    ] = None,
+    force: Annotated[bool, typer.Option("--force", help=t("仅绕过下载空间检查，不跳过文件校验"))] = False,
+    action: Annotated[Optional[str], typer.Argument(help=t("输入 'apply' 以应用已下载的增量包"))] = None,
+    apply_flag: Annotated[bool, typer.Option("--apply", help=t("应用已下载的增量包"))] = False,
+    config_url: Annotated[Optional[str], typer.Option("--config-url", help=t("覆盖自动获取的分包配置地址"))] = None,
 ):
-    """下载或应用增量更新
-
-    直接运行下载增量包，维护后用 ww predownload --apply 应用更新。
-    新版本开启后也可下载可用的增量更新。incremental 为兼容别名。
-    """
     _run_incremental(ctx, action, apply_flag, config_url, force_space=force)
 
 
-@app.command(hidden=True)
+@app.command(
+    hidden=True,
+    help=t("""增量更新（predownload 的别名）
+
+用法与 ww predownload 一致：下载增量包，应用时使用 'apply'。"""),
+)
 def incremental(
     ctx: typer.Context,
-    force: Annotated[bool, typer.Option("--force", help="仅绕过下载空间检查，不跳过文件校验")] = False,
-    action: Annotated[Optional[str], typer.Argument(help="输入 'apply' 以应用已下载的增量包")] = None,
-    apply_flag: Annotated[bool, typer.Option("--apply", help="应用已下载的增量包")] = False,
-    config_url: Annotated[
-        Optional[str], typer.Option("--config-url", help="覆盖自动获取的分包配置地址（通常无需指定）")
-    ] = None,
+    force: Annotated[bool, typer.Option("--force", help=t("仅绕过下载空间检查，不跳过文件校验"))] = False,
+    action: Annotated[Optional[str], typer.Argument(help=t("输入 'apply' 以应用已下载的增量包"))] = None,
+    apply_flag: Annotated[bool, typer.Option("--apply", help=t("应用已下载的增量包"))] = False,
+    config_url: Annotated[Optional[str], typer.Option("--config-url", help=t("覆盖自动获取的分包配置地址"))] = None,
 ):
-    """
-    增量更新（predownload 的别名）
-
-    用法与 ww predownload 一致：下载增量包，应用时使用 'apply'。
-    """
     _run_incremental(ctx, action, apply_flag, config_url, force_space=force)
 
 
-@app.command()
+@app.command(
+    help=t(
+        """清理磁盘资源
+
+不带参数进入菜单。
+正在用的服务器不能删：先 ww checkout 到其他服后才可删除。
+本机只有一个服时，选它等于卸载游戏本体：删掉游戏目录里除 .ww_manager 以外的全部内容，要键入服务器名确认。"""
+    )
+)
+def clean(
+    ctx: typer.Context,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help=t("--yes 直接删，卸载游戏本体仍要键入服务器名"))] = False,
+):
+    path = get_game_path(ctx)
+    try:
+        mgr = WGameManager(path, detect_server(path))
+        if interactive.interactive_terminal():
+            interactive.run_clean_menu(mgr, assume_yes=yes)
+            return
+        active = detect_server(path, None)
+        for line in clean_commands.render_summary(mgr.game_folder, interactive.installed_tiers(mgr), active):
+            typer.echo(line)
+    except (WWError, OSError) as e:
+        typer.secho(t("清理失败: {err}", err=e), fg="red")
+        raise typer.Exit(1) from None
+
+
+@app.command(
+    help=t("""获取抽卡记录链接
+
+先在游戏中打开抽卡记录，再运行本命令。""")
+)
 def log(
     ctx: typer.Context,
-    open_browser: Annotated[bool, typer.Option("--open", "-o", help="使用默认浏览器打开链接")] = False,
+    open_browser: Annotated[bool, typer.Option("--open", "-o", help=t("使用默认浏览器打开链接"))] = False,
 ):
-    """获取抽卡记录链接
-
-    先在游戏中打开抽卡记录，再运行本命令。
-    """
     path = get_game_path(ctx)
-    log_file = path / "Client/Saved/Logs/Client.log"
+    log_file = log_commands.client_log_path(path)
     if not log_file.exists():
-        typer.secho("未找到日志文件", fg="red")
+        typer.secho(t("未找到日志文件"), fg="red")
         return
 
-    pattern = re.compile(r'https?://[^"]+')
-    found: Optional[str] = None
-
-    try:
-        data = log_file.read_bytes()
-        if is_log_encrypted(data):
-            data = decrypt_client_log(data)
-
-        content = data.decode("utf-8", errors="ignore")
-        for line in content.split("\n"):
-            if "aki-gm-resources.aki-game.com/aki/gacha/index.html" in line:
-                m = pattern.search(line)
-                if m:
-                    found = m.group(0)
-                    break
-    except Exception as e:
-        logger.error(e)
-        typer.secho("读取日志时出现错误", fg="red")
+    found = log_commands.gacha_url(log_file)
+    if not found:
+        typer.echo(t("未找到链接，请先在游戏中打开抽卡记录以更新日志文件。"))
         return
-
-    if found:
-        typer.secho(found, fg="green")
-        if open_browser:
-            webbrowser.open(found)
-    else:
-        typer.echo("未找到链接，请先在游戏中打开抽卡记录以更新日志文件。")
+    typer.secho(found, fg="green")
+    if open_browser:
+        webbrowser.open(found)
 
 
 if __name__ == "__main__":

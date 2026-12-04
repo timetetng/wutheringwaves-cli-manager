@@ -3,6 +3,7 @@
 import unittest
 from unittest.mock import patch
 
+import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
 from typer.testing import CliRunner
 
 from ww_manager.cli import app
@@ -15,7 +16,7 @@ class CliHelpTests(unittest.TestCase):
             patch("ww_manager.cli._auto_install_completion"),
             patch("ww_manager.cli.setup_logging"),
             patch("ww_manager.cli.load_app_config", return_value={}),
-            patch("ww_manager.cli.save_app_config"),
+            patch("ww_manager.base.settings.set_value"),
             patch("ww_manager.cli.threading.Thread"),
             patch("ww_manager.cli.get_game_path", side_effect=AssertionError("帮助不应访问游戏目录")),
         ):
@@ -32,6 +33,7 @@ class CliHelpTests(unittest.TestCase):
             "查看状态",
             "下载或应用增量更新",
             "校验并修复文件",
+            "清理磁盘资源",
             "获取抽卡记录链接",
             "更新工具",
         ):
@@ -41,10 +43,11 @@ class CliHelpTests(unittest.TestCase):
 
     def test_subcommand_help_keeps_menu_and_safety_details(self):
         examples = {
-            "download": ("不带参数", "服务器", "画质", "--allow-untested", "--force"),
+            "download": ("不带参数", "服务器", "画质", "--force"),
             "resource": ("按 d", "删除", "确认", "--force-md5", "--remove"),
-            "checkout": ("不带参数", "差异缓存", "--force-sync", "--allow-untested"),
+            "checkout": ("不带参数", "差异缓存", "--force-sync"),
             "predownload": ("--apply", "维护", "--force"),
+            "clean": ("服务器", "ww checkout", "卸载游戏本体", "--yes"),
         }
         for command, expected in examples.items():
             with self.subTest(command=command):
@@ -52,6 +55,7 @@ class CliHelpTests(unittest.TestCase):
                 self.assertEqual(result.exit_code, 0, result.output)
                 for text in expected:
                     self.assertIn(text, result.output)
+                self.assertNotIn("allow-untested", result.output)
 
     def test_hidden_alias_still_has_help(self):
         result = self.runner.invoke(app, ["incremental", "--help"])

@@ -3,11 +3,11 @@
 > 本文转载自作者 [MoYingJi](https://github.com/MoYingJi) 的博客「MoYingJi QwQ」，供社区存档。
 >
 > - 原文：https://site.moyingji.one/linux/gaming/workarounds/wuwa-launcher
-> - 源码：https://github.com/MoYingJi/moyingji.github.io （`docs/linux/gaming/workarounds/wuwa-launcher.md`）
+> - 源码：https://github.com/MoYingJi/moyingji.github.io （docs/linux/gaming/workarounds/wuwa-launcher.md）
 >
-> **归档说明**：作者反馈其域名即将过期，为避免内容丢失，特将此文镜像至本仓库（2026-08-28 归档）。内容版权归原作者所有，如原作者需要移除请联系我们。
+> 归档说明：作者反馈其域名即将过期，为避免内容丢失，特将此文镜像至本仓库（2026-08-28 归档）。内容版权归原作者所有，如原作者需要移除请联系我们。
 >
-> **时效性提示**：原文编写于 2025-10-16，方法可能随版本更新失效，请以最新版本验证。
+> 时效性提示：原文编写于 2025-10-16，方法可能随版本更新失效，请以最新版本验证。
 
 > [!IMPORTANT]
 >
@@ -28,15 +28,15 @@
 reg add "HKCU\Software\Wine\AppDefaults\msedgewebview2.exe" /v Version /d win7
 ```
 
-然后我们准备开始修补启动器本体，这需要在 Linux 中安装 `bbe`
+然后我们准备开始修补启动器本体，这需要在 Linux 中安装 bbe
 
-找到启动器所在位置，这通常在 `$WINEPREFIX/drive_c/Program Files/Wuthering Waves/`
+找到启动器所在位置，这通常在 $WINEPREFIX/drive_c/Program Files/Wuthering Waves/
 
 ### 手动补丁
 
-找到 `Wuthering Waves` 目录下，会有一个版本名字的文件夹，类似于 `2.2.1.0`，在这个文件夹下打开命令行
+找到 Wuthering Waves 目录下，会有一个版本名字的文件夹，类似于 2.2.1.0，在这个文件夹下打开命令行
 
-接下来要修补 `launcher_main.dll` 文件，推荐先在补丁前备份原始文件
+接下来要修补 launcher_main.dll 文件，推荐先在补丁前备份原始文件
 
 ```bash
 cp launcher_main.dll launcher_main.dll.bak
@@ -99,4 +99,4 @@ echo "Patch applied successfully."
 新版本的启动器更新了个功能，可以在启动器中获取玩家的游戏信息
 
 在相同的 Prefix 中，这应该立即工作
-在不同的 Prefix 中，你需要软链接两个 Prefix 的 `C:\Users\$USER\AppData\Roaming\KR_G152` 文件夹
+在不同的 Prefix 中，你需要软链接两个 Prefix 的 C:\Users\$USER\AppData\Roaming\KR_G152 文件夹

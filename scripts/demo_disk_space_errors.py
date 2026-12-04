@@ -21,8 +21,17 @@ from rich.console import Console
 from rich.text import Text
 from typer.testing import CliRunner
 
+from ww_manager.base import settings
 from ww_manager.cli import app
 from ww_manager.core import WGameManager
+
+_REAL_SETTINGS_GET = settings.get
+
+
+def _real_settings_get(key: str):
+    """未被替换的 settings.get，供演示脚本放行未模拟的设置项。"""
+    return _REAL_SETTINGS_GET(key)
+
 
 GIB = 1024**3
 FREE_BYTES = 5 * GIB
@@ -72,7 +81,7 @@ def preview(scenario: Scenario, directory: Path) -> str:
             "_auto_install_completion",
             "setup_logging",
             "check_pypi_version_silent",
-            "save_app_config",
+            "update_app_config",
         ):
             stack.enter_context(patch(f"ww_manager.cli.{name}"))
         stack.enter_context(
@@ -82,6 +91,12 @@ def preview(scenario: Scenario, directory: Path) -> str:
                     "default_path": str(directory),
                     "latest_available_version": "999.0",
                 },
+            )
+        )
+        stack.enter_context(
+            patch(
+                "ww_manager.base.settings.get",
+                side_effect=lambda key: str(directory) if key == "default_path" else _real_settings_get(key),
             )
         )
         stack.enter_context(patch("ww_manager.cli.WGameManager", return_value=manager))

@@ -12,11 +12,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
 from typer.testing import CliRunner
 
 from ww_manager.cli import app
+from ww_manager.commands import resource_updates as updates_module
+from ww_manager.commands.resource_updates import HISTORY, PLAN, PackIncrementalManager, ResourceUpdater
 from ww_manager.core import ConfigError, DiskSpaceError, NetworkError, WGameManager, WWError
-from ww_manager.resource_updates import HISTORY, PLAN, PackIncrementalManager, ResourceUpdater
+from ww_manager.game.tiers import TIER_UNFINISHED
+from ww_manager.incremental import engine as engine_module
 
 OLD = b"old-release-data"
 NEW = b"new-release-resource-content"
@@ -108,7 +112,7 @@ class ResourceUpdateTests(unittest.TestCase):
         mocked = patch.object(self.owner, "get_bundle_config", side_effect=lambda *_: copy.deepcopy(self.bundle))
         mocked.start()
         self.addCleanup(mocked.stop)
-        sleeper = patch("ww_manager.incremental.time.sleep")
+        sleeper = patch("ww_manager.incremental.engine.time.sleep")
         sleeper.start()
         self.addCleanup(sleeper.stop)
         self.updater = ResourceUpdater(self.owner)
@@ -147,7 +151,7 @@ class ResourceUpdateTests(unittest.TestCase):
     def choose(self, tier):
         self.owner._register_installed_tier(tier, SOURCE, {})
         self.owner._write_local_json(
-            "wwm_resource_state.json",
+            ".ww_manager/state.json",
             {
                 "active_tier": tier,
                 "versions": {"common": SOURCE, tier: SOURCE},
@@ -160,7 +164,7 @@ class ResourceUpdateTests(unittest.TestCase):
         self.bundle["predownload"] = None
         for config in self.bundle["resourcePacks"].values():
             config["version"] = SOURCE
-        with self.assertRaisesRegex(ConfigError, "没有可用分包更新"):
+        with self.assertRaisesRegex(ConfigError, "没有可用的分包更新"):
             self.updater.download()
         self.assertFalse((self.root / PLAN).exists())
 
@@ -169,7 +173,7 @@ class ResourceUpdateTests(unittest.TestCase):
         self.bundle["predownload"] = {"future_format": True}
         for config in self.bundle["resourcePacks"].values():
             config["version"] = SOURCE
-        with self.assertRaisesRegex(ConfigError, "尚未适配验证"):
+        with self.assertRaisesRegex(ConfigError, "可能未适配"):
             self.updater.download()
         self.assertFalse((self.root / PLAN).exists())
         self.assertEqual((self.root / destination("common")).read_bytes(), OLD)
@@ -232,7 +236,7 @@ class ResourceUpdateTests(unittest.TestCase):
         self.assertFalse((self.root / PLAN).exists())
 
     def test_without_launcher_incremental_routes_to_auto_config(self):
-        with patch("ww_manager.resource_updates.ResourceUpdater.download", return_value=True) as download:
+        with patch("ww_manager.commands.resource_updates.ResourceUpdater.download", return_value=True) as download:
             self.assertTrue(self.owner.download_incremental())
         download.assert_called_once_with(None, force_space=False)
 
@@ -240,8 +244,8 @@ class ResourceUpdateTests(unittest.TestCase):
         self.owner.server_type = "global"
         self.choose("hd")
         with (
-            patch("ww_manager.resource_updates.ResourceUpdater.download", return_value=True) as packs,
-            patch("ww_manager.core.IncrementalManager") as legacy,
+            patch("ww_manager.commands.resource_updates.ResourceUpdater.download", return_value=True) as packs,
+            patch("ww_manager.commands.incremental.IncrementalManager") as legacy,
         ):
             self.assertTrue(self.owner.download_incremental())
         packs.assert_called_once()
@@ -268,7 +272,7 @@ class ResourceUpdateTests(unittest.TestCase):
                 self.assertEqual(set(plan["packs"]), {"common", tier})
                 self.assertEqual((self.root / destination(tier)).read_bytes(), OLD)
                 self.assertEqual(self.read_json("launcherDownloadConfig.json")["version"], SOURCE)
-                self.assertTrue((self.root / f".incremental_download/packs/{tier}/indexFile.json").is_file())
+                self.assertTrue((self.root / f".ww_manager/download/packs/{tier}/indexFile.json").is_file())
                 self.assertTrue(self.owner.apply_incremental())
                 self.assertEqual(self.read_json("launcherDownloadConfig.json")["version"], TARGET)
                 self.assertEqual(self.read_json("launcherDownloadConfig.json")["custom"], 42)
@@ -309,7 +313,7 @@ class ResourceUpdateTests(unittest.TestCase):
     def test_empty_tier_update_is_valid_without_wine(self):
         self.set_index("uhd", {"resource": [], "deleteFiles": []})
         with patch(
-            "ww_manager.incremental.check_hpatchz_requirements", side_effect=AssertionError("无差分不需要 wine")
+            "ww_manager.incremental.engine.check_hpatchz_requirements", side_effect=AssertionError("无差分不需要 wine")
         ):
             self.assertTrue(self.updater.download())
             self.assertTrue(self.updater.apply())
@@ -366,7 +370,7 @@ class ResourceUpdateTests(unittest.TestCase):
         self.assertEqual(self.read_json("launcherDownloadConfig.json")["version"], SOURCE)
         self.assertIn("uhd", self.owner._read_resource_state()["incomplete"])
         self.assertEqual(
-            next(s for s in self.owner.resource_tier_status() if s["tier"] == "uhd")["state"], "更新未完成"
+            next(s for s in self.owner.resource_tier_status() if s["tier"] == "uhd")["state"], TIER_UNFINISHED
         )
         self.assertTrue(self.updater.apply())
         self.assertEqual(self.read_json("launcherDownloadConfig.json")["version"], TARGET)
@@ -374,7 +378,7 @@ class ResourceUpdateTests(unittest.TestCase):
 
     def test_corrupt_tier_cache_prevents_first_pack_modification(self):
         self.assertTrue(self.updater.download())
-        self.put(f".incremental_download/packs/uhd/resources/{destination('uhd')}", b"x" * len(NEW))
+        self.put(f".ww_manager/download/packs/uhd/resources/{destination('uhd')}", b"x" * len(NEW))
         with self.assertRaisesRegex(ConfigError, "缓存缺失或损坏"):
             self.updater.apply()
         self.assertEqual((self.root / destination("common")).read_bytes(), OLD)
@@ -383,7 +387,7 @@ class ResourceUpdateTests(unittest.TestCase):
 
     def test_cached_index_tampering_rejected_before_common(self):
         self.assertTrue(self.updater.download())
-        self.put(".incremental_download/packs/uhd/indexFile.json", b'{"resource":[]}')
+        self.put(".ww_manager/download/packs/uhd/indexFile.json", b'{"resource":[]}')
         with self.assertRaisesRegex(ConfigError, "缓存版本或索引"):
             self.updater.apply()
         self.assertEqual((self.root / destination("common")).read_bytes(), OLD)
@@ -396,7 +400,7 @@ class ResourceUpdateTests(unittest.TestCase):
         self.owner.server_type = "cn"
         state = self.owner._read_resource_state()
         state["active_tier"] = "sd"
-        self.owner._write_local_json("wwm_resource_state.json", state)
+        self.owner._write_local_json(".ww_manager/state.json", state)
         with self.assertRaisesRegex(ConfigError, "渠道或当前档位"):
             self.updater.apply()
 
@@ -407,11 +411,42 @@ class ResourceUpdateTests(unittest.TestCase):
             self.assertTrue(self.updater.apply())
         self.assertEqual(self.owner.resource_pack_version("uhd"), TARGET)
 
+    def test_source_version_change_is_reported_with_context(self):
+        """源版本改变时，下载失败信息带「分包增量下载失败」前缀。"""
+        self.assertTrue(self.updater.download())
+        self.owner._record_resource_pack("uhd", "3.6.0")
+        with self.assertRaises(ConfigError) as caught:
+            self.updater.download()
+        self.assertIn("分包增量下载失败", str(caught.exception))
+
     def test_source_version_change_rejects_plan(self):
         self.assertTrue(self.updater.download())
         self.owner._record_resource_pack("uhd", "3.6.0")
         with self.assertRaisesRegex(ConfigError, "源版本已改变"):
             self.updater.apply()
+
+    def test_pack_index_paths_are_case_insensitive(self):
+        """清单路径按小写前缀比较。"""
+        plan = self.updater._create_plan(None)
+        engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
+        engine.validate_index(
+            {
+                "resource": [
+                    file_item("client/content/uhd/data.pak"),
+                    file_item(f"client/saved/resources/{TARGET}/Option_Pack_UHD/data.pak"),
+                ],
+                "deleteFiles": [],
+            }
+        )
+
+    def test_mismatched_hd_version_never_lands_in_base_slot(self):
+        """HD 包版本与基础版本不一致时登记该版本并标为未完成。"""
+        self.bundle["resourcePacks"]["hd"] = {"version": "3.6.9", "baseUrl": "files", "indexFile": "full/hd.json"}
+        self.owner._launcher_info = self.bundle
+        self.owner._record_tier_version("hd", SOURCE)
+        state = self.owner._read_resource_state()
+        self.assertEqual(state["versions"]["hd"], "3.6.9")
+        self.assertIn("hd", state["incomplete"])
 
     def test_wrong_pack_paths_rejected_before_file_download(self):
         for dest in ("Client/Content/HD/evil.pak", "Client/Content/UHD/../evil.pak", "/tmp/evil.pak"):
@@ -447,13 +482,14 @@ class ResourceUpdateTests(unittest.TestCase):
     def test_symlink_cache_rejected_before_game_change(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        (self.root / ".incremental_download").symlink_to(temporary.name, target_is_directory=True)
+        (self.root / ".ww_manager").mkdir(exist_ok=True)
+        (self.root / ".ww_manager/download").symlink_to(temporary.name, target_is_directory=True)
         with self.assertRaisesRegex(ConfigError, "软链接"):
             self.updater.download()
 
     def test_symlink_metadata_rejected_without_overwriting_external_file(self):
         sentinel = self.put("outside.txt", b"keep-external-data")
-        metadata = self.root / ".incremental_download/packs/common/indexFile.json"
+        metadata = self.root / ".ww_manager/download/packs/common/indexFile.json"
         metadata.parent.mkdir(parents=True)
         metadata.symlink_to(sentinel)
         with self.assertRaisesRegex(ConfigError, "软链接"):
@@ -485,15 +521,15 @@ class ResourceUpdateTests(unittest.TestCase):
         original = shutil.rmtree
 
         def fail_download_cleanup(path, *args, **kwargs):
-            if ".incremental_download" in Path(path).parts:
+            if ".ww_manager" in Path(path).parts and "download" in Path(path).parts:
                 raise PermissionError("模拟临时目录被占用")
             return original(path, *args, **kwargs)
 
-        with patch("ww_manager.incremental.shutil.rmtree", side_effect=fail_download_cleanup):
+        with patch("ww_manager.incremental.engine.shutil.rmtree", side_effect=fail_download_cleanup):
             self.assertTrue(self.updater.apply())
         self.assertEqual(self.read_json("launcherDownloadConfig.json")["version"], TARGET)
         self.assertFalse((self.root / PLAN).exists())
-        self.assertTrue((self.root / ".incremental_download/packs/uhd").is_dir())
+        self.assertTrue((self.root / ".ww_manager/download/packs/uhd").is_dir())
 
     def test_resource_sets_selection_and_remove_does_not_guess_another(self):
         self.owner.download_resource_tier("sd")
@@ -507,8 +543,47 @@ class ResourceUpdateTests(unittest.TestCase):
         self.assertTrue((self.root / destination("hd")).is_file())
 
     def test_legacy_state_defaults_hd_but_does_not_guess_installed_uhd(self):
-        (self.root / "wwm_resource_state.json").unlink()
+        (self.root / ".ww_manager/state.json").unlink()
         self.assertEqual(self.owner.current_resource_tier(), "hd")
+
+    def test_state_without_active_tier_key_is_treated_as_no_selection(self):
+        # 旧版本写过的文件没有这个键。以前校验用 .get() 放行、返回的 dict 却不补键，
+        # 于是所有消费者下标访问时抛 KeyError——那不是 WWError，CLI 接不住。
+        self.owner._write_local_json(".ww_manager/state.json", {"versions": {}, "incomplete": []})
+        self.assertIsNone(self.owner._read_resource_state()["active_tier"])
+        self.assertEqual({s["tier"] for s in self.owner.resource_tier_status()}, {"hd", "sd", "uhd"})
+
+    def test_delete_entry_that_is_a_directory_is_refused_before_apply(self):
+        # deleteFiles 里出现目录时，校验阶段就拒绝（父类会跳过目录，子类却按 exists()
+        # 计数——两种口径对不上就会把成功的 apply 说成失败）。这里锁住「更早拒绝」这条线。
+        stale_dir = self.root / "Client/Content/UHD/stale_dir"
+        stale_dir.mkdir(parents=True, exist_ok=True)
+        (stale_dir / "inner.pak").write_bytes(OLD)
+        self.set_index(
+            "uhd",
+            {
+                "resource": [file_item(destination("uhd"))],
+                "deleteFiles": ["Client/Content/UHD/stale_dir"],
+            },
+        )
+        with self.assertRaisesRegex(ConfigError, "不是普通文件"):
+            self.updater.download()
+        self.assertTrue(stale_dir.is_dir())
+
+    def test_apply_succeeds_when_plan_file_vanished_mid_run(self):
+        # 计划文件在 apply 期间被外部删掉（用户清理、或上次跑完没写历史）时，
+        # 更新其实已经做完；末尾的 unlink 不该把成功变成失败。
+        self.assertTrue(self.updater.download())
+        original = ResourceUpdater._validate_sources
+
+        def validate_then_lose_plan(updater, plan):
+            original(updater, plan)
+            (self.root / PLAN).unlink(missing_ok=True)
+
+        with patch.object(ResourceUpdater, "_validate_sources", autospec=True, side_effect=validate_then_lose_plan):
+            self.assertTrue(self.owner.apply_incremental())
+        self.assertEqual(self.read_json("launcherDownloadConfig.json")["version"], TARGET)
+        self.assertFalse((self.root / PLAN).exists())
 
     def test_pending_verify_cannot_promote_version(self):
         self.assertTrue(self.updater.download())
@@ -549,8 +624,8 @@ class ResourceUpdateTests(unittest.TestCase):
             return True
 
         with (
-            patch("ww_manager.incremental.check_hpatchz_requirements", return_value=(True, "")),
-            patch("ww_manager.incremental.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
             patch.object(PackIncrementalManager, "_run_hpatchz", autospec=True, side_effect=simulate_patch),
         ):
             self.assertTrue(self.updater.apply())
@@ -562,69 +637,24 @@ class ResourceUpdateTests(unittest.TestCase):
         self.owner.server_type = "bilibili"
         state = self.owner._read_resource_state()
         state["common_server"] = "bilibili"
-        self.owner._write_local_json("wwm_resource_state.json", state)
-        self.owner._launcher_info = {"predownload": {"version": TARGET, "config": {"indexFile": "b-target.json"}}}
-        self.owner._cdn_node = self.url
-        self.serve_json(
-            "/b-target.json", {"resource": [file_item(destination("common")), file_item(destination("hd"))]}
-        )
+        self.owner._write_local_json(".ww_manager/state.json", state)
 
-    def test_bilibili_common_requires_matching_channel_target(self):
+    def test_bilibili_common_uses_own_patch_index(self):
+        """B 服 common 有自己的补丁索引，不再借用官服目标清单做交叉校验。"""
         self.prepare_bilibili()
         self.assertTrue(self.updater.download())
         self.assertTrue(self.updater.apply())
         self.assertEqual((self.root / destination("common")).read_bytes(), NEW)
         self.assertEqual((self.root / destination("hd")).read_bytes(), OLD)
 
-    def test_bilibili_common_rejects_official_channel_exclusive_file(self):
-        self.prepare_bilibili()
-        self.set_index("common", {"resource": [file_item("Client/official-only.dll")]})
-        with self.assertRaisesRegex(ConfigError, "与 B 服目标清单不符"):
-            self.updater.download()
-        self.assertEqual((self.root / destination("common")).read_bytes(), OLD)
-        self.assertFalse((self.root / PLAN).exists())
-
-    def test_bilibili_common_rejects_deleting_required_channel_file(self):
-        self.prepare_bilibili()
-        self.set_index("common", {"deleteFiles": [destination("common")]})
-        with self.assertRaisesRegex(ConfigError, "仍需要"):
-            self.updater.download()
-
-    def test_bilibili_no_target_manifest_does_not_fallback(self):
-        self.prepare_bilibili()
-        self.owner._launcher_info = {"default": {"version": SOURCE}}
-        with self.assertRaisesRegex(ConfigError, "目标清单尚未开放"):
-            self.updater.download()
-
-    def prepare_bilibili_deferred_predownload(self):
+    def test_bilibili_predownload_includes_common(self):
+        """B 服预下载与官服/国际服同构：common 有补丁就直接进计划，不降级跳过。"""
         self.prepare_predownload()
-        self.owner.server_type = "bilibili"
-        state = self.owner._read_resource_state()
-        state["common_server"] = "bilibili"
-        self.owner._write_local_json("wwm_resource_state.json", state)
-        self.owner._launcher_info = {"default": {"version": SOURCE}}
-
-    def test_bilibili_predownload_skips_common_until_channel_manifest(self):
-        """B 服还没发布目标清单：只预下载画质包，common 保持原版本且不请求 common 补丁。"""
-        self.prepare_bilibili_deferred_predownload()
+        self.prepare_bilibili()
         self.assertTrue(self.updater.download())
         plan = self.read_json(PLAN)
         self.assertTrue(plan["predownload"])
         self.assertEqual(plan["packs"]["common"]["from_version"], SOURCE)
-        self.assertEqual(plan["packs"]["common"]["to_version"], SOURCE)
-        self.assertEqual(plan["packs"]["uhd"]["to_version"], TARGET)
-        self.assertFalse(any("/ppatch/common.json" in u for u in self.server.requested))
-        self.assertTrue(any("/ppatch/uhd.json" in u for u in self.server.requested))
-
-    def test_bilibili_deferred_common_backfilled_when_channel_manifest_opens(self):
-        """B 服开放目标清单后，重跑原计划能把被跳过的 common 补上，不需要手动删计划。"""
-        self.prepare_bilibili_deferred_predownload()
-        self.assertTrue(self.updater.download())
-        self.serve_json("/b-target.json", {"resource": [file_item(destination("common"))]})
-        self.owner._cdn_node = self.url
-        self.owner._launcher_info = {"predownload": {"version": TARGET, "config": {"indexFile": "b-target.json"}}}
-        self.assertTrue(self.updater.download())
-        plan = self.read_json(PLAN)
         self.assertEqual(plan["packs"]["common"]["to_version"], TARGET)
         self.assertTrue(any("/ppatch/common.json" in u for u in self.server.requested))
 
@@ -674,9 +704,8 @@ class ResourceUpdateTests(unittest.TestCase):
 
     def test_incremental_force_still_rejects_bad_md5(self):
         self.server.payloads[f"/files/{destination('common')}"] = b"x" * len(NEW)
-        with patch.object(self.owner, "available_disk_space", return_value=0):
-            with self.assertRaises(WWError):
-                self.owner.download_incremental(force_space=True)
+        with patch.object(self.owner, "available_disk_space", return_value=0), self.assertRaises(WWError):
+            self.owner.download_incremental(force_space=True)
         self.assertFalse(self.read_json(PLAN)["ready"])
         self.assertEqual(self.owner.resource_pack_version("common"), SOURCE)
 
@@ -700,17 +729,21 @@ class ResourceUpdateTests(unittest.TestCase):
             self.assertTrue(self.owner.verify_new_version(force_space=True))
         self.assertEqual((self.root / destination("common")).read_bytes(), NEW)
 
+    def test_cdn_node_without_url_raises_config_error(self):
+        """节点字段坏掉时报 ConfigError，而不是把 KeyError 冒到 CLI 变成 traceback。"""
+        self.bundle["cdnList"] = [{"K1": 1, "K2": 1, "P": 3}]
+        with self.assertRaises(ConfigError):
+            self.updater._create_plan(None)
+
     def test_fallback_refuses_before_deleting_staged_cache(self):
         plan = self.updater._create_plan(None)
         engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
         item = file_item(destination("uhd"))
-        staged = self.put(".ww_manager_cache/partial.pak", b"partial")
+        staged = self.put(".ww_manager/cache/partial.pak", b"partial")
         self.server.requested.clear()
         with patch.object(self.owner, "available_disk_space", return_value=0):
             with self.assertRaises(DiskSpaceError):
                 engine._download_full_file_to_stage(item, staged)
-            with self.assertRaises(DiskSpaceError):
-                engine._download_full_file(item, self.root / destination("uhd"))
         self.assertEqual(staged.read_bytes(), b"partial")
         self.assertEqual((self.root / destination("uhd")).read_bytes(), OLD)
         self.assertEqual(self.server.requested, [])
@@ -718,9 +751,12 @@ class ResourceUpdateTests(unittest.TestCase):
     def test_fallback_force_reaches_download_and_verification(self):
         plan = self.updater._create_plan(None)
         engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan, force_space=True)
+        staged = self.root / ".ww_manager/cache/uhd-fallback.pak"
         with patch.object(self.owner, "available_disk_space", return_value=0):
-            self.assertTrue(engine._download_full_file(file_item(destination("uhd")), self.root / destination("uhd")))
-        self.assertEqual((self.root / destination("uhd")).read_bytes(), NEW)
+            self.assertTrue(engine._download_full_file_to_stage(file_item(destination("uhd")), staged))
+        self.assertEqual(staged.read_bytes(), NEW)
+        # 回退下载只写缓存，游戏目录要等迁移阶段才动。
+        self.assertEqual((self.root / destination("uhd")).read_bytes(), OLD)
 
     def test_global_incremental_checks_space_and_supports_force(self):
         self.owner.server_type = "global"
@@ -731,7 +767,32 @@ class ResourceUpdateTests(unittest.TestCase):
             self.assertFalse((self.root / PLAN).exists())
             self.assertFalse(any(url.startswith("/files/") for url in self.server.requested))
             self.assertTrue(self.owner.download_incremental(force_space=True))
-        self.assertEqual((self.root / ".incremental_download/packs/hd/resources" / destination("hd")).read_bytes(), NEW)
+        self.assertEqual((self.root / ".ww_manager/download/packs/hd/resources" / destination("hd")).read_bytes(), NEW)
+
+    def test_cached_files_are_hashed_once_per_run(self):
+        """缓存齐全时，同一份文件在一次命令里只该算一次 MD5。
+
+        预检、plan_download 的 krpdiff 判断、完整文件的 game/staged 双路径校验
+        原本各算一遍；现在全部复用预检那一遍。
+        """
+        self.assertTrue(self.updater.download())
+        seen = {}
+        real_check = engine_module.check_files
+
+        def counting_check(entries, **kwargs):
+            for _key, path, _size, _md5 in entries:
+                seen[path] = seen.get(path, 0) + 1
+            return real_check(entries, **kwargs)
+
+        with (
+            # 两个模块各自 from ... import check_files，只 patch 一个会漏掉另一半调用点。
+            patch.object(engine_module, "check_files", side_effect=counting_check),
+            patch.object(updates_module, "check_files", side_effect=counting_check),
+            patch.object(engine_module, "_calculate_file_md5", side_effect=AssertionError("不该重复算 MD5")),
+        ):
+            self.assertTrue(self.updater.download())
+        repeated = {path: count for path, count in seen.items() if count > 1}
+        self.assertEqual(repeated, {}, f"这些文件被重复校验: {repeated}")
 
     def test_patch_transport_size_not_output_size_is_checked(self):
         diff = b"patch"
@@ -752,7 +813,7 @@ class ResourceUpdateTests(unittest.TestCase):
         engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
         tasks = engine.pending_download_tasks()
         self.assertEqual(sum(task["size"] for task in tasks), len(diff))
-        self.put(".incremental_download/packs/uhd/uhd.krpdiff", diff)
+        self.put(".ww_manager/download/packs/uhd/uhd.krpdiff", diff)
         self.assertEqual(engine.pending_download_tasks(), [])
 
     def test_corrupt_transport_repaired_by_chunk_instead_of_redownload(self):
@@ -778,7 +839,7 @@ class ResourceUpdateTests(unittest.TestCase):
                 ],
             },
         )
-        staged = self.put(".incremental_download/packs/uhd/uhd.krpdiff", diff[:half] + b"\0" * (len(diff) - half))
+        staged = self.put(".ww_manager/download/packs/uhd/uhd.krpdiff", diff[:half] + b"\0" * (len(diff) - half))
         self.server.requested.clear()
         calls = []
 
@@ -787,7 +848,7 @@ class ResourceUpdateTests(unittest.TestCase):
             path.write_bytes(diff)
             return True
 
-        with patch("ww_manager.incremental._repair_file", side_effect=fake_repair):
+        with patch("ww_manager.incremental.engine._repair_file", side_effect=fake_repair):
             self.assertTrue(self.updater.download())
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][1], 2)
@@ -820,7 +881,7 @@ class ResourceUpdateTests(unittest.TestCase):
         )
         plan = self.updater._create_plan(None)
         engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
-        staged = self.put(".incremental_download/packs/uhd/uhd.krpdiff", b"\0" * len(diff))
+        staged = self.put(".ww_manager/download/packs/uhd/uhd.krpdiff", b"\0" * len(diff))
         calls = []
 
         def fake_repair(url, path, infos, expected_md5=None, **kwargs):
@@ -828,7 +889,7 @@ class ResourceUpdateTests(unittest.TestCase):
             path.write_bytes(diff)
             return True
 
-        with patch("ww_manager.resource_updates._repair_file", side_effect=fake_repair):
+        with patch("ww_manager.commands.resource_updates._repair_file", side_effect=fake_repair):
             engine.check_downloaded_files()
         self.assertEqual(calls, [2])
         self.assertEqual(staged.read_bytes(), diff)
@@ -854,8 +915,8 @@ class ResourceUpdateTests(unittest.TestCase):
         self.server.requested.clear()
         with (
             patch.object(self.owner, "available_disk_space", return_value=0),
-            patch("ww_manager.incremental.check_hpatchz_requirements", return_value=(True, "")),
-            patch("ww_manager.incremental.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
             patch.object(PackIncrementalManager, "_run_hpatchz", return_value=False),
         ):
             with self.assertRaises(WWError):
@@ -887,8 +948,8 @@ class ResourceUpdateTests(unittest.TestCase):
         # 本地文件是另一渠道的原装版本：md5 既不是源也不是目标，应整组回退全量下载。
         self.put(destination("uhd"), b"x" * len(OLD))
         with (
-            patch("ww_manager.incremental.check_hpatchz_requirements", return_value=(True, "")),
-            patch("ww_manager.incremental.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
             patch.object(
                 PackIncrementalManager, "_run_hpatchz", side_effect=AssertionError("源不匹配不应调用 hpatchz")
             ),
@@ -909,8 +970,8 @@ class ResourceUpdateTests(unittest.TestCase):
             return {}
 
         with (
-            patch("ww_manager.incremental.check_hpatchz_requirements", return_value=(True, "")),
-            patch("ww_manager.incremental.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
             patch.object(PackIncrementalManager, "run_apply_jobs", autospec=True, side_effect=fake_jobs),
             patch.object(PackIncrementalManager, "migrate_outputs", autospec=True, return_value=True),
         ):
@@ -945,8 +1006,8 @@ class ResourceUpdateTests(unittest.TestCase):
             return True
 
         with (
-            patch("ww_manager.incremental.check_hpatchz_requirements", return_value=(True, "")),
-            patch("ww_manager.incremental.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
             patch.object(PackIncrementalManager, "_run_hpatchz", autospec=True, side_effect=patch_pack),
         ):
             with self.assertRaisesRegex(WWError, "uhd 应用未完成"):
@@ -979,12 +1040,12 @@ class ResourceUpdateTests(unittest.TestCase):
         )
         self.assertTrue(self.owner.download_incremental())
         # 上次 apply 中断时输出已在 staging，重跑应直接复用而不重跑 hpatchz。
-        staged = self.root / ".incremental_download" / "packs" / "uhd" / "krpdiff_temp" / destination("uhd")
+        staged = self.root / ".ww_manager/download" / "packs" / "uhd" / "krpdiff_temp" / destination("uhd")
         staged.parent.mkdir(parents=True, exist_ok=True)
         staged.write_bytes(NEW)
         with (
-            patch("ww_manager.incremental.check_hpatchz_requirements", return_value=(True, "")),
-            patch("ww_manager.incremental.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
             patch.object(PackIncrementalManager, "_run_hpatchz", side_effect=AssertionError("应复用暂存输出")),
         ):
             self.assertTrue(self.owner.apply_incremental())
@@ -1023,15 +1084,15 @@ class ResourceUpdateTests(unittest.TestCase):
         )
         plan = self.updater._create_plan(None)
         engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
-        engine.hpatchz_path = self.root / "hpatchz.exe"
-        engine.hpatchz_path.write_bytes(b"")
+        engine.run.hpatchz_path = self.root / "hpatchz.exe"
+        engine.run.hpatchz_path.write_bytes(b"")
         not_ready = subprocess.CompletedProcess(
             [], 1, "", "wine: a wine server seems to be running, but I cannot connect to it."
         )
         ok = subprocess.CompletedProcess([], 0, "", "")
         with (
-            patch("ww_manager.incremental.subprocess.run", side_effect=[not_ready, not_ready, ok]) as run,
-            patch("ww_manager.incremental.time.sleep"),
+            patch("ww_manager.incremental.engine.subprocess.run", side_effect=[not_ready, not_ready, ok]) as run,
+            patch("ww_manager.incremental.engine.time.sleep"),
             patch.object(engine, "_run_hpatchz", autospec=True, wraps=engine._run_hpatchz) as wrapped,
         ):
             del wrapped  # 只为确保调用真实实现
@@ -1071,7 +1132,7 @@ class ResourceUpdateTests(unittest.TestCase):
             self.assertEqual(engine._hpatchz_timeout(big), 9000)
 
     def test_incremental_cli_force_download_and_apply_dispatch(self):
-        for name in ("_auto_install_completion", "setup_logging", "check_pypi_version_silent", "save_app_config"):
+        for name in ("_auto_install_completion", "setup_logging", "check_pypi_version_silent", "update_app_config"):
             mocked = patch(f"ww_manager.cli.{name}")
             mocked.start()
             self.addCleanup(mocked.stop)
@@ -1091,7 +1152,7 @@ class ResourceUpdateTests(unittest.TestCase):
                 apply.assert_called_with(force_space=True)
 
     def test_incremental_cli_routes_config_and_does_not_request_resource_after_apply(self):
-        for name in ("_auto_install_completion", "setup_logging", "check_pypi_version_silent", "save_app_config"):
+        for name in ("_auto_install_completion", "setup_logging", "check_pypi_version_silent", "update_app_config"):
             mocked = patch(f"ww_manager.cli.{name}")
             mocked.start()
             self.addCleanup(mocked.stop)

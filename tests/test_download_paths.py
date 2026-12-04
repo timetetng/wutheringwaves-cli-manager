@@ -15,7 +15,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from ww_manager import download
+from settings_stub import stub_settings
+
+from ww_manager.base import download
+from ww_manager.base.errors import NetworkError
 from ww_manager.core import WGameManager
 from ww_manager.incremental import IncrementalManager
 
@@ -84,18 +87,20 @@ class DownloadPathTests(unittest.TestCase):
         self.game.mkdir()
         self.server.files = {}
         self.server.requests = []
-        for name, value in (
-            ("SEGMENT_THRESHOLD", BLOCK),
-            ("SEGMENTS", 4),
-            ("MAX_CONNECTIONS", 8),
-            ("SEGMENT_BLOCK_SIZE", BLOCK),
+        for patcher in (
+            stub_settings(
+                **{
+                    "download.segment_threshold": BLOCK,
+                    "download.segments": 4,
+                    "download.connections": 8,
+                }
+            ),
+            patch.object(download, "SEGMENT_BLOCK_SIZE", BLOCK),
         ):
-            patcher = patch.object(download, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = patch.object(download, "_connection_slots", None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        download.default_session.reset_connection_budget()
+        self.addCleanup(download.default_session.reset_connection_budget)
 
     # --- 辅助 ---
 
@@ -161,7 +166,7 @@ class DownloadPathTests(unittest.TestCase):
         manager = self._manager()
         manager._game_index = {"resource": [{"dest": pak, "size": len(BIG), "md5": "0" * 32}]}
         with patch.object(manager, "get_bundle_config", return_value={"resourcePacks": {}, "cdnList": []}):
-            with self.assertRaises(Exception):
+            with self.assertRaises(NetworkError):
                 manager.sync_files(tier="hd")
         self.assertFalse((self.game / pak).exists(), "MD5 不符不得落正式文件")
 
@@ -208,11 +213,11 @@ class DownloadPathTests(unittest.TestCase):
         self.assertEqual(krpdiff.read_bytes(), BIG)
 
         complete = self.game / "complete.pak"
-        self.assertTrue(inc._download_and_verify_complete(url, complete, len(BIG), md5(BIG)))
+        self.assertTrue(inc._download_and_verify(url, complete, len(BIG), md5(BIG)))
         self.assertEqual(complete.read_bytes(), BIG)
 
         bad = self.game / "bad.pak"
-        self.assertFalse(inc._download_and_verify_complete(url, bad, len(BIG), "0" * 32))
+        self.assertFalse(inc._download_and_verify(url, bad, len(BIG), "0" * 32))
         self.assertFalse(bad.exists(), "校验失败的完整文件不得留在正式路径")
 
     def test_incremental_orchestration_end_to_end(self):

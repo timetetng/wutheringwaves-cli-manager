@@ -1,11 +1,7 @@
-"""按官方 chunkInfos（100 MiB 分块 md5）修复本地文件，只重取坏块。
+"""按官方 chunkInfos 分块重取损坏的本地文件，只修复坏块。
 
-官方增量索引在 ``resource`` 与 ``groupInfos[].dstFiles`` 上都可能带 ``chunkInfos``：
-``[{"start": 0, "end": 104857599, "md5": ...}, ...]``，闭区间、首尾相连、覆盖整份文件。
-丢失或损坏一个分块时，整文件重下要付几百 MB 到 1 GB，按块重取只需约 100 MB。
-
-这里的修复是**就地**的：调用方只在文件已确认不合格（md5 不符、被截断）时才调用，
-因此中断最坏情况仍是这份已损坏的文件，不会额外破坏好文件。
+chunkInfos 形如 [{"start": 0, "end": 104857599, "md5": ...}, ...]，闭区间、
+首尾相连、覆盖整份文件。修复就地写入调用方指定的文件。
 """
 
 from __future__ import annotations
@@ -18,10 +14,11 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from . import verify
+from .http import USER_AGENT
+from .i18n import t
 
 logger = logging.getLogger("WW_Manager")
 
-USER_AGENT = "WW-Manager/2.0"
 RANGE_READ_SIZE = 1024 * 1024
 RANGE_TIMEOUT = 30
 
@@ -86,7 +83,7 @@ def _as_list(value: object) -> Iterable:
 
 
 def file_md5(path: Path) -> str:
-    """整文件 MD5；分块修复的所有摘要计算都走 :mod:`ww_manager.verify`。"""
+    """整文件 MD5；分块修复的所有摘要计算都走 ww_manager.base.verify。"""
     return verify.file_md5(path)
 
 
@@ -103,7 +100,7 @@ def _bad_of(path: Path, chunks: List[Chunk]) -> List[Chunk]:
     if not path.is_file():
         return []
     digests = verify.chunk_digests(path, chunks)
-    return [chunk for chunk, digest in zip(chunks, digests) if digest != chunk[2]]
+    return [chunk for chunk, digest in zip(chunks, digests, strict=True) if digest != chunk[2]]
 
 
 def _fetch_range(url: str, start: int, end: int) -> Optional[bytes]:
@@ -112,11 +109,11 @@ def _fetch_range(url: str, start: int, end: int) -> Optional[bytes]:
     try:
         with urlopen(Request(url, headers=headers), timeout=RANGE_TIMEOUT) as rsp:
             if rsp.status != 206:
-                logger.debug(f"服务端未按 Range 返回（HTTP {rsp.status}），放弃分块修复")
+                logger.debug(t("服务端未按 Range 返回（HTTP {status}），放弃分块修复", status=rsp.status))
                 return None
             content_range = rsp.headers.get("Content-Range", "")
             if not content_range.startswith(f"bytes {start}-{end}/"):
-                logger.debug(f"Content-Range 不符: {content_range!r}，放弃分块修复")
+                logger.debug(t("Content-Range 不符: {range}，放弃分块修复", range=content_range))
                 return None
             expected = end - start + 1
             buffer = bytearray()
@@ -126,11 +123,19 @@ def _fetch_range(url: str, start: int, end: int) -> Optional[bytes]:
                     break
                 buffer.extend(block)
             if len(buffer) != expected:
-                logger.debug(f"分块 {start}-{end} 长度不足: {len(buffer)}/{expected}")
+                logger.debug(
+                    t(
+                        "分块 {start}-{end} 长度不足: {got}/{expected}",
+                        start=start,
+                        end=end,
+                        got=len(buffer),
+                        expected=expected,
+                    )
+                )
                 return None
             return bytes(buffer)
     except (HTTPError, URLError, OSError) as e:
-        logger.debug(f"分块 {start}-{end} 下载失败: {e}")
+        logger.debug(t("分块 {start}-{end} 下载失败: {e}", start=start, end=end, e=e))
         return None
 
 
@@ -156,17 +161,25 @@ def repair_file(
         return False
     total = normalized[-1][1] + 1
     if path.stat().st_size > total:
-        logger.debug(f"{name}: 文件比分块总和更长，放弃分块修复")
+        logger.debug(t("{name}: 文件比分块总和更长，放弃分块修复", name=name))
         return False
     # 一次读取同时得到整文件与各分块摘要，省掉「先按块比对、再算整文件」的第二遍盘。
     whole_md5, digests = verify.scan(path, normalized)
-    bad = [chunk for chunk, digest in zip(normalized, digests) if digest != chunk[2]]
+    bad = [chunk for chunk, digest in zip(normalized, digests, strict=True) if digest != chunk[2]]
     if not bad:
         # 分块全对但整文件名单不同，说明分块表与清单不是同一版，不能认为修好了。
         return expected_md5 is None or whole_md5 == expected_md5.lower()
     # 文件比清单短说明尾部整段缺失，补齐这些块才能让大小恢复。
     repaired_mib = sum(end - start + 1 for start, end, _ in bad) // 1048576
-    logger.info(f"{name}: 按分块修复 {len(bad)}/{len(normalized)} 个块（约 {repaired_mib} MiB）")
+    logger.info(
+        t(
+            "{name}: 按分块修复 {bad}/{total} 个块（约 {mib} MiB）",
+            name=name,
+            bad=len(bad),
+            total=len(normalized),
+            mib=repaired_mib,
+        )
+    )
     try:
         with path.open("r+b" if path.stat().st_size else "w+b") as stream:
             for start, end, digest in bad:
@@ -181,17 +194,17 @@ def repair_file(
             stream.flush()
             os.fsync(stream.fileno())
     except OSError as e:
-        logger.debug(f"{name}: 写入分块失败: {e}")
+        logger.debug(t("{name}: 写入分块失败: {e}", name=name, e=e))
         return False
     whole_md5, digests = verify.scan(path, normalized)
     if expected_md5 is not None:
         if whole_md5 != expected_md5.lower():
-            logger.warning(f"{name}: 分块已重取但整文件 MD5 仍不符，将整文件重下")
+            logger.warning(t("{name}: 分块已重取但整文件 MD5 仍不符，将整文件重下", name=name))
             return False
-    elif any(digest != chunk[2] for chunk, digest in zip(normalized, digests)):
-        logger.warning(f"{name}: 分块 md5 复验失败，将整文件重下")
+    elif any(digest != chunk[2] for chunk, digest in zip(normalized, digests, strict=True)):
+        logger.warning(t("{name}: 分块 md5 复验失败，将整文件重下", name=name))
         return False
-    logger.info(f"{name}: 分块修复完成")
+    logger.info(t("{name}: 分块修复完成", name=name))
     if on_verified is not None and expected_md5 is not None:
         on_verified(path, whole_md5)
     return True

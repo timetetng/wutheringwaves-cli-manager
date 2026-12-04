@@ -16,14 +16,32 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
 from typer.testing import CliRunner
 
+from ww_manager.base.download import download_single_file
+from ww_manager.base.paths import TIER_CONTENT_DIRS, tier_content_dir
 from ww_manager.cli import app
-from ww_manager.config import RESOURCE_CONFIG_URLS, resource_config_urls
-from ww_manager.core import ConfigError, DiskSpaceError, MD5Cache, NetworkError, WGameManager
-from ww_manager.download import create_download_progress, download_single_file
-from ww_manager.menu import MenuOption
-from ww_manager.resource_updates import ResourceUpdater
+from ww_manager.commands import resource as resource_cmd
+from ww_manager.commands.resource_updates import ResourceUpdater
+from ww_manager.config import resource_config_urls
+from ww_manager.core import ConfigError, DiskSpaceError, NetworkError, WGameManager
+from ww_manager.game import hashes
+from ww_manager.game.hashes import MD5Cache
+from ww_manager.game.tiers import (
+    DEFAULT_TIER,
+    RESOURCE_TIERS,
+    TIER_INSTALLED,
+    TIER_MENU_ORDER,
+    TIER_MISSING,
+    TIER_NAMES,
+    TIER_STATE_LABELS,
+    TIER_UNFINISHED,
+    TIER_UNVERIFIED,
+    tier_state_label,
+)
+from ww_manager.ui.menu import MenuOption
+from ww_manager.ui.progress import create_download_progress
 
 GOOD = b"official-resource-content"
 DEST = "Client/Content/UHD/test.pak"
@@ -72,6 +90,32 @@ class LocalCDN(BaseHTTPRequestHandler):
         self.wfile.write(payload[offset:])
 
 
+class TierTableConsistencyTests(unittest.TestCase):
+    """档位集合只该有一处定义：目录表 + 顺序/中文名三张表必须互相相容。"""
+
+    def test_tier_tables_agree(self):
+        self.assertEqual(set(TIER_CONTENT_DIRS), set(RESOURCE_TIERS))
+        self.assertEqual(set(TIER_MENU_ORDER), set(RESOURCE_TIERS))
+        self.assertEqual(set(TIER_NAMES), set(RESOURCE_TIERS))
+        self.assertEqual(len(TIER_MENU_ORDER), len(RESOURCE_TIERS), "菜单顺序不能漏项或重复")
+
+    def test_default_tier_is_first_in_resource_tiers(self):
+        # 没有任何地方「选过档位」时用的就是 RESOURCE_TIERS[0]。
+        self.assertEqual(RESOURCE_TIERS[0], DEFAULT_TIER)
+
+    def test_every_state_code_has_a_label(self):
+        # 业务判断只认状态码，文案改动不能影响判断；缺项说明新加了状态却没配文案。
+        for code in (TIER_INSTALLED, TIER_UNFINISHED, TIER_UNVERIFIED, TIER_MISSING):
+            self.assertIn(code, TIER_STATE_LABELS)
+        self.assertEqual(len(TIER_STATE_LABELS), 4)
+        self.assertEqual(tier_state_label("weird-code"), "weird-code", "未知状态要原样露出，不能静默成空")
+
+    def test_content_dirs_match_tier_names(self):
+        for tier, directory in TIER_CONTENT_DIRS.items():
+            self.assertEqual(directory, f"Client/Content/{tier.upper()}")
+            self.assertEqual(tier_content_dir(tier), directory)
+
+
 class ResourceTierTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -102,11 +146,11 @@ class ResourceTierTests(unittest.TestCase):
         self.bundle_patch.start()
         self.addCleanup(self.bundle_patch.stop)
         # 失败测试仍走真实 HTTP；只省略三次重试之间的等待。
-        sleeper = patch("ww_manager.download.time.sleep")
+        sleeper = patch("ww_manager.base.download.time.sleep")
         sleeper.start()
         self.addCleanup(sleeper.stop)
         # CLI 回调的补全安装、版本检查和用户配置必须隔离，避免离线测试产生全局副作用。
-        for name in ("_auto_install_completion", "setup_logging", "check_pypi_version_silent", "save_app_config"):
+        for name in ("_auto_install_completion", "setup_logging", "check_pypi_version_silent", "update_app_config"):
             mocked = patch(f"ww_manager.cli.{name}")
             mocked.start()
             self.addCleanup(mocked.stop)
@@ -133,7 +177,7 @@ class ResourceTierTests(unittest.TestCase):
                 "resourcePacks": ["common", "uhd"],
             },
         )
-        self.assertEqual(self.read_json("launcherDownloadConfig/uhd.json"), {"packName": "uhd", "version": "3.8.0"})
+        self.assertEqual(self.read_json(".ww_manager/tiers/uhd.json"), {"packName": "uhd", "version": "3.8.0"})
 
     def invoke(self, *args, input=None):
         with (
@@ -150,7 +194,7 @@ class ResourceTierTests(unittest.TestCase):
         cfg = self.read_json("launcherDownloadConfig.json")
         self.assertEqual(cfg["custom"], 42)
         self.assertIn("SD", cfg["bundles"])
-        self.assertIn(DEST, self.read_json("wwm_md5_cache_resource_uhd.json"))
+        self.assertIn(DEST, self.read_json(".ww_manager/md5_cache.json"))
         self.server.requests.clear()
         self.manager.download_resource_tier("uhd")
         self.assertEqual(self.server.requests, [("/manifest.json", None)])
@@ -170,12 +214,12 @@ class ResourceTierTests(unittest.TestCase):
     def test_no_download_still_saves_cache(self):
         self.put(DEST, GOOD)
         self.manager.download_resource_tier("uhd")
-        self.assertTrue((self.root / "wwm_md5_cache_resource_uhd.json").exists())
+        self.assertTrue((self.root / ".ww_manager/md5_cache.json").exists())
         self.assertEqual(self.server.requests, [("/manifest.json", None)])
 
     def test_force_md5_ignores_valid_cache(self):
         path = self.put(DEST, GOOD)
-        cache = MD5Cache(self.root / "wwm_md5_cache_resource_uhd.json", self.root)
+        cache = MD5Cache(self.root / ".ww_manager/md5_cache.json", self.root)
         cache.get(path)
         cache.save()
         with patch.object(MD5Cache, "_calculate_md5", return_value=md5(GOOD)) as calc:
@@ -193,36 +237,34 @@ class ResourceTierTests(unittest.TestCase):
 
     def test_failed_download_cli_nonzero_and_unregisters(self):
         self.put("launcherDownloadConfig.json", b'{"bundles":{"UHD":{"version":"old"},"SD":{"version":"keep"}}}')
-        self.put("launcherDownloadConfig/uhd.json", b'{"version":"old"}')
+        self.put(".ww_manager/tiers/uhd.json", b'{"version":"old"}')
         self.server.resources = [item("Client/Content/UHD/missing.pak")]
         result = self.invoke("resource", "uhd")
         self.assertNotEqual(result.exit_code, 0, result.output)
-        self.assertFalse((self.root / "launcherDownloadConfig/uhd.json").exists())
+        self.assertFalse((self.root / ".ww_manager/tiers/uhd.json").exists())
         self.assertNotIn("UHD", self.read_json("launcherDownloadConfig.json")["bundles"])
         self.assertIn("SD", self.read_json("launcherDownloadConfig.json")["bundles"])
 
     def test_post_download_verification_before_registration(self):
-        with patch.object(self.manager, "_batch_download", return_value=0):
-            with self.assertRaises(NetworkError):
-                self.manager.download_resource_tier("uhd")
-        self.assertFalse((self.root / "launcherDownloadConfig/uhd.json").exists())
+        with patch.object(self.manager, "_batch_download", return_value=0), self.assertRaises(NetworkError):
+            self.manager.download_resource_tier("uhd")
+        self.assertFalse((self.root / ".ww_manager/tiers/uhd.json").exists())
 
     def test_stale_managed_only_cleanup(self):
         old = self.put("Client/Content/UHD/old.pak", b"old")
-        cache = MD5Cache(self.root / "wwm_md5_cache_resource_uhd.json", self.root)
-        cache.get(old)
-        cache.save()
+        self.manager.md5_cache.get(old)
+        self.manager.md5_cache.save()
         custom = self.put("Client/Content/UHD/user.pak", b"user")
         other = self.put("Client/Content/SD/keep.pak", b"other")
         self.manager.download_resource_tier("uhd")
         self.assertFalse(old.exists())
         self.assertTrue(custom.exists())
         self.assertTrue(other.exists())
-        self.assertNotIn("Client/Content/UHD/old.pak", self.read_json("wwm_md5_cache_resource_uhd.json"))
+        self.assertNotIn("Client/Content/UHD/old.pak", self.read_json(".ww_manager/md5_cache.json"))
 
     def test_manifest_errors_do_not_touch_files_or_markers(self):
         old = self.put("Client/Content/UHD/old.pak", GOOD)
-        marker = self.put("launcherDownloadConfig/uhd.json", b'{"version":"old"}')
+        marker = self.put(".ww_manager/tiers/uhd.json", b'{"version":"old"}')
         cases = [
             [],
             [item("../outside")],
@@ -288,6 +330,64 @@ class ResourceTierTests(unittest.TestCase):
                         self.manager.download_resource_tier("uhd")
                 self.assertFalse((self.root / DEST).exists())
 
+    def test_tier_owned_paths_lists_content_saved_packs_and_server_copies(self):
+        for relative in (
+            "Client/Content/HD/a.pak",
+            "Client/Saved/Resources/3.8.0/Option_Pack_MZ_HD/a.pak",
+            "Client/Saved/Resources/3.8.0/Resource_HD/a.pak",
+            "Client/Saved/Resources/3.8.0/Option_Pack_MZ_SD/a.pak",
+            ".ww_manager/diff_cache/global/Client/Content/HD/a.pak",
+            ".ww_manager/diff_cache/global/Client/Content/UHD/a.pak",
+            ".ww_manager/diff_cache/delta/global-cn/Client/Content/HD/patch.bin",
+            ".ww_manager/diff_cache/staging/tmp.bin",
+        ):
+            self.put(relative, b"x")
+
+        paths = resource_cmd.tier_owned_paths(self.root, "hd")
+
+        self.assertEqual(
+            sorted(paths),
+            sorted(
+                [
+                    "Client/Content/HD",
+                    "Client/Saved/Resources/3.8.0/Option_Pack_MZ_HD",
+                    "Client/Saved/Resources/3.8.0/Resource_HD",
+                    ".ww_manager/diff_cache/global/Client/Content/HD",
+                ]
+            ),
+        )
+
+    def test_remove_clears_saved_packs_and_server_cache_copies(self):
+        self.manager.download_resource_tier("uhd")
+        saved = "Client/Saved/Resources/3.8.0"
+        kept = [
+            self.put(f"{saved}/Option_Pack_MZ_SD/a.pak", b"sd"),
+            self.put(f"{saved}/Option_Pack_MZ/a.pak", b"common"),
+            self.put(".ww_manager/diff_cache/global/Client/Content/SD/a.pak", b"sd-cache"),
+        ]
+        removed = [
+            self.put(f"{saved}/Option_Pack_MZ_UHD/a.pak", b"uhd"),
+            self.put(f"{saved}/Resource_UHD/a.pak", b"uhd-manifest"),
+        ]
+        for server in ("cn", "bilibili", "global"):
+            removed.append(self.put(f".ww_manager/diff_cache/{server}/Client/Content/UHD/a.pak", b"uhd-cache"))
+            removed.append(self.put(f".ww_manager/diff_cache/{server}/{saved}/Option_Pack_MZ_UHD/a.pak", b"x"))
+        for path in [*removed, *kept]:
+            self.manager.md5_cache.set(path, "0" * 32)
+        self.manager.md5_cache.save()
+
+        with self.assertLogs("WW_Manager", level="INFO") as logs:
+            self.manager.remove_resource_tier("uhd")
+
+        self.assertTrue(any("已移除 UHD 档位" in line for line in logs.output))
+        for path in removed:
+            self.assertFalse(path.exists(), str(path))
+        for path in kept:
+            self.assertTrue(path.exists(), str(path))
+        entries = self.read_json(".ww_manager/md5_cache.json")
+        self.assertFalse([p for p in entries if "UHD" in p])
+        self.assertIn(f"{saved}/Option_Pack_MZ_SD/a.pak", entries)
+
     def test_remove_confirmation_and_idempotence(self):
         self.manager.download_resource_tier("uhd")
         other = self.put("Client/Content/SD/keep.pak", b"other")
@@ -298,8 +398,9 @@ class ResourceTierTests(unittest.TestCase):
         result = self.invoke("resource", "uhd", "--remove", input="y\n")
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertFalse((self.root / "Client/Content/UHD").exists())
-        self.assertFalse((self.root / "wwm_md5_cache_resource_uhd.json").exists())
-        self.assertFalse((self.root / "launcherDownloadConfig/uhd.json").exists())
+        entries = self.read_json(".ww_manager/md5_cache.json")
+        self.assertFalse([p for p in entries if p.startswith("Client/Content/UHD/")])
+        self.assertFalse((self.root / ".ww_manager/tiers/uhd.json").exists())
         self.assertNotIn("UHD", self.read_json("launcherDownloadConfig.json")["bundles"])
         self.assertTrue(other.exists())
         self.manager.remove_resource_tier("uhd")
@@ -313,12 +414,86 @@ class ResourceTierTests(unittest.TestCase):
         self.assertIn("未登记/不完整", result.output)
         self.assertIn("UHD · 极致", result.output)
 
+    def test_hd_pack_version_matching_base_is_installed(self):
+        self.manager._launcher_info = {"default": {"version": "3.8.0"}, "resourcePacks": {"hd": {"version": "3.8.0"}}}
+        self.manager._record_tier_version("hd", "3.8.0")
+        state = self.manager._read_resource_state()
+        self.assertEqual(state["versions"]["hd"], "3.8.0")
+        self.assertNotIn("hd", state["incomplete"])
+
+    def test_hd_pack_version_mismatch_is_marked_incomplete(self):
+        """HD 版本与基础版本不一致时，登记该版本并标为未完成。"""
+        self.manager._launcher_info = {"default": {"version": "3.8.0"}, "resourcePacks": {"hd": {"version": "3.7.1"}}}
+        self.manager._record_tier_version("hd", "3.8.0")
+        state = self.manager._read_resource_state()
+        self.assertEqual(state["versions"]["hd"], "3.7.1")
+        self.assertIn("hd", state["incomplete"])
+
+    def test_legacy_schema_without_pack_versions_keeps_base(self):
+        self.manager._launcher_info = {"default": {"version": "3.7.1"}}
+        self.manager._record_tier_version("hd", "3.7.1")
+        state = self.manager._read_resource_state()
+        self.assertEqual(state["versions"]["hd"], "3.7.1")
+        self.assertNotIn("hd", state["incomplete"])
+
     def test_status_bad_marker_is_incomplete(self):
         self.put(DEST, GOOD)
-        self.put("launcherDownloadConfig/uhd.json", b"[]")
+        self.put(".ww_manager/tiers/uhd.json", b"[]")
         self.put("launcherDownloadConfig.json", b'{"bundles":{"UHD":{"version":"old"}}}')
         states = self.manager.resource_tier_status()
-        self.assertEqual(states[-1]["state"], "未登记/不完整")
+        self.assertEqual(states[-1]["state"], TIER_UNVERIFIED)
+
+    def test_active_tier_version_follows_base_version(self):
+        """切服只覆盖当前档位的文件，其它档位的版本记录必须留在源服。"""
+        for tier in ("sd", "uhd"):
+            self.put(f".ww_manager/tiers/{tier}.json", json.dumps({"packName": tier, "version": "3.7.0"}).encode())
+        self.put(
+            "launcherDownloadConfig.json",
+            json.dumps(
+                {"version": "3.7.0", "bundles": {"SD": {"version": "3.7.0"}, "UHD": {"version": "3.7.0"}}}
+            ).encode(),
+        )
+        self.manager._write_local_json(
+            ".ww_manager/state.json",
+            {
+                "active_tier": "sd",
+                "versions": {"common": "3.7.0", "sd": "3.7.0", "uhd": "3.7.0"},
+                "incomplete": [],
+            },
+        )
+        self.manager._launcher_info = {
+            "default": {"version": "3.8.0"},
+            "resourcePacks": {"sd": {"version": "3.8.0"}, "uhd": {"version": "3.8.0"}},
+            "bundles": {"SD": {"resourcePacks": ["common", "sd"]}},
+        }
+
+        self.manager._update_local_config()
+
+        state = self.manager._read_resource_state()
+        self.assertEqual(state["versions"]["common"], "3.8.0")
+        self.assertEqual(state["versions"]["sd"], "3.8.0")
+        self.assertEqual(state["versions"]["uhd"], "3.7.0")
+        self.assertEqual(self.read_json(".ww_manager/tiers/sd.json")["version"], "3.8.0")
+        cfg = self.read_json("launcherDownloadConfig.json")
+        self.assertEqual(cfg["bundles"]["SD"], {"version": "3.8.0", "state": "", "resourcePacks": ["common", "sd"]})
+        self.assertEqual(cfg["bundles"]["UHD"], {"version": "3.7.0"})
+
+    def test_unswitched_tier_is_not_reregistered(self):
+        self.put(".ww_manager/tiers/sd.json", json.dumps({"packName": "sd", "version": "3.7.0"}).encode())
+        self.manager._write_local_json(
+            ".ww_manager/state.json", {"active_tier": "sd", "versions": {"sd": "3.7.0"}, "incomplete": []}
+        )
+        self.manager._launcher_info = {
+            "default": {"version": "3.8.0"},
+            "resourcePacks": {"sd": {"version": "3.8.0"}},
+        }
+
+        self.manager._update_local_config(tier_switched=False)
+
+        state = self.manager._read_resource_state()
+        self.assertEqual(state["versions"]["sd"], "3.7.0")
+        self.assertEqual(state["versions"]["common"], "3.8.0")
+        self.assertEqual(self.read_json(".ww_manager/tiers/sd.json")["version"], "3.7.0")
 
     def test_base_update_preserves_bundles(self):
         original = {"version": "old", "custom": 42, "bundles": {"UHD": {"version": "old"}}}
@@ -335,9 +510,8 @@ class ResourceTierTests(unittest.TestCase):
         self.manager._launcher_info = {"default": {"version": "new", "resourcesBasePath": "files"}}
         self.manager._cdn_node = self.url
         self.manager._game_index = {"resource": [item("Client/Content/Paks/common.pak")]}
-        with patch.object(self.manager, "_batch_download", return_value=1):
-            with self.assertRaises(NetworkError):
-                self.manager.sync_files()
+        with patch.object(self.manager, "_batch_download", return_value=1), self.assertRaises(NetworkError):
+            self.manager.sync_files()
         self.assertEqual(self.read_json("launcherDownloadConfig.json")["version"], "old")
 
     def test_sync_reminds_without_auto_download(self):
@@ -383,14 +557,24 @@ class ResourceTierTests(unittest.TestCase):
             },
             "bundles": {"UHD": {"resourcePacks": ["common", "uhd"]}},
         }
-        with patch.object(manager, "_http_get_json", return_value=copy.deepcopy(index)) as fetch:
+        manifest = {"resource": []}
+
+        def fake(url, *_args, **_kwargs):
+            if "indexFile" in url:
+                return copy.deepcopy(manifest) if "cdn-a" in url else None
+            return copy.deepcopy(index)
+
+        with patch.object(manager, "_http_get_json", side_effect=fake) as fetch:
             info = manager.launcher_info
             self.assertEqual(info["default"]["version"], "3.8.0")
             self.assertEqual(info["default"]["config"]["indexFile"], "g/common/indexFile.json")
+            # cdn_node 复用 game_index 的并发探测，拿到清单的节点就是下载节点。
             self.assertEqual(manager.cdn_node, "http://cdn-a/")
             # 渠道配置已缓存，画质配置直接复用，不再重复请求。
             self.assertEqual(manager.get_bundle_config(), info)
-        fetch.assert_called_once_with(resource_config_urls("bilibili")[0])
+        channel_calls = [c.args[0] for c in fetch.call_args_list if c.args[0] in resource_config_urls("bilibili")]
+        self.assertCountEqual(channel_calls, resource_config_urls("bilibili")[:2])
+        self.assertTrue(any("indexFile" in c.args[0] for c in fetch.call_args_list))
         self.assertEqual(info["default"]["cdnList"][0]["url"], "http://cdn-a/")
 
     def test_launcher_info_falls_back_to_second_host(self):
@@ -398,13 +582,13 @@ class ResourceTierTests(unittest.TestCase):
         index = {"resourcePacks": {"common": {"version": "3.8.0", "indexFile": "a"}}, "cdnList": []}
         with patch.object(manager, "_http_get_json", side_effect=[None, copy.deepcopy(index)]) as fetch:
             self.assertEqual(manager.launcher_info["default"]["version"], "3.8.0")
-        self.assertEqual([call.args[0] for call in fetch.call_args_list], list(resource_config_urls("cn")[:2]))
+        self.assertCountEqual([call.args[0] for call in fetch.call_args_list], resource_config_urls("cn")[:2])
 
     def test_auto_config_tries_other_official_nodes(self):
         manager = WGameManager(self.root, "cn")
         with patch.object(manager, "_http_get_json", side_effect=[None, {}, self.bundle]) as fetch:
             self.assertEqual(manager.get_bundle_config(), self.bundle)
-        self.assertEqual([call.args[0] for call in fetch.call_args_list], list(RESOURCE_CONFIG_URLS))
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], list(resource_config_urls("cn")))
 
     def test_invalid_auto_config_fails_without_writing_files(self):
         manager = WGameManager(self.root, "cn")
@@ -427,7 +611,7 @@ class ResourceTierTests(unittest.TestCase):
         with patch.object(manager, "_http_get_json", return_value=copy.deepcopy(self.bundle)) as fetch:
             self.assertEqual(manager.get_bundle_config(), self.bundle)
         fetch.assert_called_once_with(resource_config_urls("global")[0])
-        self.assertNotIn(resource_config_urls("global")[0], RESOURCE_CONFIG_URLS)
+        self.assertNotIn(resource_config_urls("global")[0], resource_config_urls("cn"))
 
     def use_global_server(self):
         self.manager.server_type = "global"
@@ -451,8 +635,8 @@ class ResourceTierTests(unittest.TestCase):
         self.use_global_server()
         self.prepare_full_download("uhd")
         with (
-            patch("ww_manager.cli._interactive_terminal", return_value=True),
-            patch("ww_manager.cli.build_selection_menu") as menu,
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=True),
+            patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.return_value = None
             result = self.invoke("resource", "--force")
@@ -478,7 +662,7 @@ class ResourceTierTests(unittest.TestCase):
         with patch.object(self.manager, "_http_get_json", return_value=self.bundle) as fetch:
             self.assertEqual(self.manager.get_bundle_config(), self.bundle)
         fetch.assert_called_once_with(resource_config_urls("global")[0])
-        self.assertNotEqual(resource_config_urls("global")[0], RESOURCE_CONFIG_URLS[0])
+        self.assertNotEqual(resource_config_urls("global")[0], resource_config_urls("cn")[0])
 
     def test_global_resource_preserves_channel_and_selected_tier(self):
         self.use_global_server()
@@ -519,15 +703,6 @@ class ResourceTierTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.registered()
 
-    def test_global_tier_install_still_checks_version_alignment(self):
-        self.use_global_server()
-        self.prepare_full_download("uhd")
-        self.bundle["resourcePacks"]["uhd"]["version"] = "3.9.0"
-        result = self.invoke("download", "global", "uhd")
-        self.assertNotEqual(result.exit_code, 0, result.output)
-        self.assertIn("版本不一致", result.output)
-        self.assertFalse((self.root / "Client").exists())
-
     def test_global_tier_install_still_validates_manifest_and_md5(self):
         self.use_global_server()
         self.server.resources = [item("../escape.pak")]
@@ -537,13 +712,13 @@ class ResourceTierTests(unittest.TestCase):
         with patch.object(self.manager, "_batch_download", return_value=0):
             with self.assertRaisesRegex(NetworkError, "档位文件校验失败"):
                 self.manager.download_resource_tier("uhd")
-        self.assertFalse((self.root / "launcherDownloadConfig/uhd.json").exists())
+        self.assertFalse((self.root / ".ww_manager/tiers/uhd.json").exists())
 
     def test_global_sync_accepts_non_hd_tier_without_opt_in(self):
         self.use_global_server()
         self.prepare_full_download("uhd")
         self.manager._write_local_json(
-            "wwm_resource_state.json",
+            ".ww_manager/state.json",
             {
                 "active_tier": "uhd",
                 "versions": {"uhd": "3.8.0"},
@@ -556,25 +731,23 @@ class ResourceTierTests(unittest.TestCase):
     def test_global_non_hd_incremental_uses_pack_updater(self):
         self.use_global_server()
         with (
-            patch("ww_manager.resource_updates.ResourceUpdater.download", return_value=True) as packs,
-            patch("ww_manager.core.IncrementalManager") as legacy,
+            patch("ww_manager.commands.resource_updates.ResourceUpdater.download", return_value=True) as packs,
+            patch("ww_manager.commands.incremental.IncrementalManager") as legacy,
         ):
             self.assertTrue(self.manager.download_incremental())
         packs.assert_called_once()
         legacy.assert_not_called()
 
-    def test_allow_untested_flag_is_deprecated_noop(self):
+    def test_allow_untested_flag_is_gone(self):
         self.use_global_server()
-        with self.assertLogs("WW_Manager", level="WARNING") as logs:
-            result = self.invoke("resource", "--allow-untested")
-        self.assertEqual(result.exit_code, 0, result.output)
-        self.assertIn("已废弃", "\n".join(logs.output))
+        result = self.invoke("resource", "--allow-untested")
+        self.assertNotEqual(result.exit_code, 0, result.output)
 
     def test_download_without_server_requires_interactive_terminal(self):
         with (
             patch("ww_manager.cli.WGameManager") as manager,
             patch("ww_manager.cli.get_game_path", return_value=self.root),
-            patch("ww_manager.cli._interactive_terminal", return_value=False),
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=False),
         ):
             result = CliRunner().invoke(app, ["download"])
         self.assertNotEqual(result.exit_code, 0)
@@ -609,7 +782,7 @@ class ResourceTierTests(unittest.TestCase):
         for tier in ("sd", "uhd"):
             with self.subTest(tier=tier), tempfile.TemporaryDirectory() as folder:
                 self.manager.game_folder = Path(folder)
-                self.manager.md5_cache = MD5Cache(Path(folder) / "wwm_md5_cache.json", Path(folder))
+                self.manager.md5_cache = MD5Cache(Path(folder) / ".ww_manager/md5_cache.json", Path(folder))
                 self.prepare_full_download(tier)
                 self.server.requests.clear()
                 self.manager.download_full(tier)
@@ -634,9 +807,9 @@ class ResourceTierTests(unittest.TestCase):
         self.assertTrue((self.root / "Client/Content/HD/hd.pak").is_file())
         self.assertEqual(self.manager.current_resource_tier(), "hd")
         self.assertEqual(self.manager.resource_pack_version("hd"), "3.8.0")
-        self.assertEqual(self.read_json("launcherDownloadConfig/hd.json"), {"packName": "hd", "version": "3.8.0"})
+        self.assertEqual(self.read_json(".ww_manager/tiers/hd.json"), {"packName": "hd", "version": "3.8.0"})
         states = self.manager.resource_tier_status()
-        self.assertEqual(next(s for s in states if s["tier"] == "hd")["state"], "已安装")
+        self.assertEqual(next(s for s in states if s["tier"] == "hd")["state"], TIER_INSTALLED)
         with patch("ww_manager.core.logger.warning") as warning:
             self.manager.remind_resource_tiers()
         warning.assert_not_called()
@@ -657,12 +830,21 @@ class ResourceTierTests(unittest.TestCase):
         self.manager.download_full()
         self.assertEqual(self.server.requests, [])
 
+    def test_status_shows_unfinished_tier(self):
+        self.prepare_full_download("hd")
+        self.manager._record_resource_pack("hd", "3.8.0", incomplete=True)
+
+        result = self.invoke("status")
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("HD · 高清（更新未完成，运行 ww sync 补齐）", result.output)
+
     def test_base_success_without_valid_files_does_not_register(self):
         self.prepare_full_download("hd")
         with patch.object(self.manager, "_batch_download", return_value=0):
             with self.assertRaisesRegex(NetworkError, "基础资源校验失败"):
                 self.manager.download_full()
-        self.assertFalse((self.root / "launcherDownloadConfig/hd.json").exists())
+        self.assertFalse((self.root / ".ww_manager/tiers/hd.json").exists())
         self.assertFalse((self.root / "launcherDownloadConfig.json").exists())
         self.assertIn("hd", self.manager._read_resource_state()["incomplete"])
 
@@ -707,7 +889,7 @@ class ResourceTierTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("未知", result.output)
         self.assertIn("HD · 高清", result.output)
-        self.manager._write_local_json("wwm_resource_state.json", {"active_tier": None, "versions": {}})
+        self.manager._write_local_json(".ww_manager/state.json", {"active_tier": None, "versions": {}})
         result = self.invoke("status")
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("未选择", result.output)
@@ -722,14 +904,6 @@ class ResourceTierTests(unittest.TestCase):
         self.assertEqual(self.read_json("launcherDownloadConfig.json")["appId"], self.manager.config["appId"])
         self.assertEqual(self.manager._read_resource_state()["common_server"], "bilibili")
 
-    def test_install_version_mismatch_has_no_file_side_effects(self):
-        self.prepare_full_download()
-        self.bundle["resourcePacks"]["common"]["version"] = "3.7.1"
-        with self.assertRaisesRegex(ConfigError, "版本不一致"):
-            self.manager.download_full("uhd")
-        self.assertEqual(list(self.root.iterdir()), [])
-        self.assertEqual(self.server.requests, [("/manifest.json", None)])
-
     def test_failed_install_does_not_select_or_register_target(self):
         self.prepare_full_download()
         self.server.resources = [item("Client/Content/UHD/missing.pak")]
@@ -737,7 +911,7 @@ class ResourceTierTests(unittest.TestCase):
             self.manager.download_full("uhd")
         self.assertEqual(self.manager.current_resource_tier(), "hd")
         self.assertFalse((self.root / "launcherDownloadConfig.json").exists())
-        self.assertFalse((self.root / "launcherDownloadConfig/uhd.json").exists())
+        self.assertFalse((self.root / ".ww_manager/tiers/uhd.json").exists())
         self.assertIn("uhd", self.manager._read_resource_state()["incomplete"])
         self.assertNotIn("hd", self.manager._read_resource_state()["versions"])
         self.server.resources = [item()]
@@ -784,7 +958,8 @@ class ResourceTierTests(unittest.TestCase):
         self.assertEqual((self.root / dest).read_bytes(), GOOD)
 
     def test_sync_repairs_corrupt_file_by_chunk(self):
-        # 已装好的公共文件坏了一个分块：ww sync 只重取该分块，不整文件重下。
+        # 已装好的公共文件坏了一个分块：--recheck 只重取该分块，不整文件重下。
+        # 同大小的损坏不会改变清单指纹，普通 ww sync 按约定跳过复核，所以这里显式要求重查。
         self.prepare_full_download()
         self.manager.download_full("uhd")
         target = "Client/Content/Paks/common.pak"
@@ -799,7 +974,7 @@ class ResourceTierTests(unittest.TestCase):
         self.put(target, bytes(bad))
         self.manager.md5_cache.clear(self.root / target)
         self.server.requests.clear()
-        self.manager.sync_files()
+        self.manager.sync_files(force_check_md5=True)
         self.assertEqual((self.root / target).read_bytes(), GOOD)
         ranges = [r for path, r in self.server.requests if r and path.endswith(target)]
         self.assertEqual(ranges, [f"bytes={half}-{len(GOOD) - 1}"])
@@ -812,9 +987,8 @@ class ResourceTierTests(unittest.TestCase):
 
     def test_global_unknown_tier_fails_before_network(self):
         manager = WGameManager(self.root, "global")
-        with patch.object(manager, "_http_get_json") as fetch:
-            with self.assertRaises(ConfigError):
-                manager.download_full("invalid")
+        with patch.object(manager, "_http_get_json") as fetch, self.assertRaises(ConfigError):
+            manager.download_full("invalid")
         fetch.assert_not_called()
         self.assertEqual(list(self.root.iterdir()), [])
 
@@ -862,10 +1036,9 @@ class ResourceTierTests(unittest.TestCase):
     def test_base_failure_preserves_previous_selection(self):
         self.prepare_full_download()
         state = {"active_tier": "sd", "versions": {"common": "3.7.1", "sd": "3.7.1"}, "incomplete": []}
-        self.manager._write_local_json("wwm_resource_state.json", state)
-        with patch.object(self.manager, "_batch_download", return_value=1):
-            with self.assertRaises(NetworkError):
-                self.manager.download_full("uhd")
+        self.manager._write_local_json(".ww_manager/state.json", state)
+        with patch.object(self.manager, "_batch_download", return_value=1), self.assertRaises(NetworkError):
+            self.manager.download_full("uhd")
         self.assertEqual(self.manager.current_resource_tier(), "sd")
         self.assertNotIn("uhd", self.manager._read_resource_state()["versions"])
         self.assertFalse((self.root / "launcherDownloadConfig.json").exists())
@@ -873,7 +1046,7 @@ class ResourceTierTests(unittest.TestCase):
     def test_channel_metadata_update_with_removed_active_tier(self):
         self.prepare_full_download()
         self.manager._write_local_json(
-            "wwm_resource_state.json", {"active_tier": None, "versions": {}, "incomplete": []}
+            ".ww_manager/state.json", {"active_tier": None, "versions": {}, "incomplete": []}
         )
         self.manager._update_local_config()
         self.assertIsNone(self.manager._read_resource_state()["active_tier"])
@@ -943,7 +1116,7 @@ class ResourceTierTests(unittest.TestCase):
 
     def test_disk_space_uses_nearest_existing_target_parent(self):
         manager = WGameManager(self.root / "new" / "game", "cn")
-        with patch("ww_manager.core.shutil.disk_usage", return_value=SimpleNamespace(free=123)) as usage:
+        with patch("ww_manager.base.download.shutil.disk_usage", return_value=SimpleNamespace(free=123)) as usage:
             self.assertEqual(manager.available_disk_space(), 123)
         usage.assert_called_once_with(self.root)
         self.assertFalse((self.root / "new").exists())
@@ -957,7 +1130,7 @@ class ResourceTierTests(unittest.TestCase):
     def test_resource_space_refusal_preserves_existing_files_and_records(self):
         old = self.put(DEST, b"old")
         cfg = self.put("launcherDownloadConfig.json", b'{"bundles":{"UHD":{"version":"old"}}}')
-        marker = self.put("launcherDownloadConfig/uhd.json", b'{"packName":"uhd","version":"old"}')
+        marker = self.put(".ww_manager/tiers/uhd.json", b'{"packName":"uhd","version":"old"}')
         with patch.object(self.manager, "available_disk_space", return_value=0):
             result = self.invoke("resource", "uhd")
         self.assertNotEqual(result.exit_code, 0, result.output)
@@ -966,7 +1139,7 @@ class ResourceTierTests(unittest.TestCase):
         self.assertEqual(old.read_bytes(), b"old")
         self.assertEqual(cfg.read_bytes(), b'{"bundles":{"UHD":{"version":"old"}}}')
         self.assertEqual(marker.read_bytes(), b'{"packName":"uhd","version":"old"}')
-        self.assertFalse((self.root / "wwm_resource_state.json").exists())
+        self.assertFalse((self.root / ".ww_manager/state.json").exists())
         self.assertEqual(self.server.requests, [("/manifest.json", None)])
 
     def test_resource_force_bypasses_space_only(self):
@@ -984,7 +1157,7 @@ class ResourceTierTests(unittest.TestCase):
             result = self.invoke("resource", "uhd", "--force")
         self.assertNotEqual(result.exit_code, 0)
         self.assertIn("档位文件校验失败", result.output)
-        self.assertFalse((self.root / "launcherDownloadConfig/uhd.json").exists())
+        self.assertFalse((self.root / ".ww_manager/tiers/uhd.json").exists())
 
     def test_space_exactly_equal_to_pending_files_is_accepted(self):
         self.server.resources = [item(), item("Client/Content/UHD/second.pak")]
@@ -1008,7 +1181,7 @@ class ResourceTierTests(unittest.TestCase):
                 self.manager.download_full("uhd")
         self.assertEqual(self.server.requests, [("/manifest.json", None)])
         self.assertFalse((self.root / "Client").exists())
-        self.assertFalse((self.root / "wwm_resource_state.json").exists())
+        self.assertFalse((self.root / ".ww_manager/state.json").exists())
 
     def test_full_hd_download_checks_space(self):
         self.prepare_full_download("hd")
@@ -1029,7 +1202,7 @@ class ResourceTierTests(unittest.TestCase):
 
     def test_unknown_disk_space_warns_without_claiming_sufficient(self):
         with (
-            patch("ww_manager.core.shutil.disk_usage", side_effect=OSError("unavailable")),
+            patch("ww_manager.base.download.shutil.disk_usage", side_effect=OSError("unavailable")),
             patch("ww_manager.core.logger.warning") as warning,
         ):
             self.manager.download_resource_tier("uhd")
@@ -1051,7 +1224,7 @@ class ResourceTierTests(unittest.TestCase):
         self.manager.download_resource_tier("uhd")
         state = self.manager._read_resource_state()
         state["active_tier"] = "hd"
-        self.manager._write_local_json("wwm_resource_state.json", state)
+        self.manager._write_local_json(".ww_manager/state.json", state)
         self.server.requests.clear()
         prepared = self.manager._prepare_resource_tier("uhd")
         self.server.requests.clear()
@@ -1070,8 +1243,8 @@ class ResourceTierTests(unittest.TestCase):
 
     def test_menu_cancel_is_read_only(self):
         with (
-            patch("ww_manager.cli._interactive_terminal", return_value=True),
-            patch("ww_manager.cli.build_selection_menu") as menu,
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=True),
+            patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.return_value = None
             result = self.invoke("resource")
@@ -1081,12 +1254,12 @@ class ResourceTierTests(unittest.TestCase):
         uhd = next(option for option in options if option.key == "uhd")
         self.assertIn("完整包", uhd.details)
         self.assertIn("本次下载", uhd.details)
-        self.assertEqual(uhd.description_style, "fg:ansired bold")
+        self.assertEqual(uhd.description_style, "red bold")
 
     def test_menu_select_uninstalled_downloads_and_registers(self):
         with (
-            patch("ww_manager.cli._interactive_terminal", return_value=True),
-            patch("ww_manager.cli.build_selection_menu") as menu,
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=True),
+            patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.return_value = MenuOption("uhd", "UHD")
             result = self.invoke("resource")
@@ -1096,9 +1269,9 @@ class ResourceTierTests(unittest.TestCase):
 
     def test_menu_force_unblocks_space_but_not_unavailable_tiers(self):
         with (
-            patch("ww_manager.cli._interactive_terminal", return_value=True),
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=True),
             patch.object(self.manager, "available_disk_space", return_value=0),
-            patch("ww_manager.cli.build_selection_menu") as menu,
+            patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.return_value = None
             result = self.invoke("resource")
@@ -1113,9 +1286,9 @@ class ResourceTierTests(unittest.TestCase):
 
     def test_menu_force_passes_through_to_real_installer(self):
         with (
-            patch("ww_manager.cli._interactive_terminal", return_value=True),
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=True),
             patch.object(self.manager, "available_disk_space", return_value=0),
-            patch("ww_manager.cli.build_selection_menu") as menu,
+            patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.return_value = MenuOption("uhd", "UHD")
             result = self.invoke("resource", "--force")
@@ -1126,8 +1299,8 @@ class ResourceTierTests(unittest.TestCase):
         self.manager.download_resource_tier("uhd")
         before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         with (
-            patch("ww_manager.cli._interactive_terminal", return_value=True),
-            patch("ww_manager.cli.build_selection_menu") as menu,
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=True),
+            patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.side_effect = [MenuOption("uhd", "极致", action="remove"), None]
             result = self.invoke("resource", "--force", input="\n")
@@ -1146,14 +1319,14 @@ class ResourceTierTests(unittest.TestCase):
         hd = self.put("Client/Content/HD/keep.pak", b"keep-hd")
         common = self.put("Client/Content/Paks/common.pak", b"keep-common")
         with (
-            patch("ww_manager.cli._interactive_terminal", return_value=True),
-            patch("ww_manager.cli.build_selection_menu") as menu,
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=True),
+            patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.side_effect = [MenuOption("uhd", "极致", action="remove"), None]
             result = self.invoke("resource", input="y\n")
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertFalse((self.root / "Client/Content/UHD").exists())
-        self.assertFalse((self.root / "launcherDownloadConfig/uhd.json").exists())
+        self.assertFalse((self.root / ".ww_manager/tiers/uhd.json").exists())
         self.assertIsNone(self.manager._read_resource_state()["active_tier"])
         self.assertEqual(hd.read_bytes(), b"keep-hd")
         self.assertEqual(common.read_bytes(), b"keep-common")
@@ -1166,8 +1339,8 @@ class ResourceTierTests(unittest.TestCase):
         self.manager.download_resource_tier("uhd")
         self.bundle["resourcePacks"].clear()
         with (
-            patch("ww_manager.cli._interactive_terminal", return_value=True),
-            patch("ww_manager.cli.build_selection_menu") as menu,
+            patch("ww_manager.commands.interactive.interactive_terminal", return_value=True),
+            patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.side_effect = [MenuOption("uhd", "极致", action="remove"), None]
             result = self.invoke("resource", input="y\n")
@@ -1216,6 +1389,56 @@ class ResourceTierTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         verify.assert_called_once_with(force_space=True)
 
+    def hash_calls(self):
+        """返回调用期实际算过哈希的文件名列表；调用方负责包 patch。"""
+        hashed = []
+        real = hashes.safe_file_md5
+
+        def counting(path, on_bytes=None):
+            hashed.append(Path(path))
+            return real(path, on_bytes=on_bytes)
+
+        return hashed, counting
+
+    def drop_md5_cache(self):
+        """删掉摘要缓存，只留清单指纹与文件大小可依据。"""
+        cache_path = self.root / ".ww_manager/md5_cache.json"
+        cache_path.unlink(missing_ok=True)
+        self.manager.md5_cache = MD5Cache(cache_path, self.root)
+
+    def test_sync_skips_hash_when_manifest_and_sizes_unchanged(self):
+        self.prepare_full_download("hd")
+        self.manager.sync_files()
+        self.assertIn("verified", self.manager._read_resource_state())
+        self.drop_md5_cache()
+        hashed, counting = self.hash_calls()
+        with patch("ww_manager.game.hashes.safe_file_md5", counting):
+            self.manager.sync_files()
+        self.assertEqual(hashed, [], "清单与大小未变时不应再算哈希")
+
+    def test_sync_rechecks_when_a_file_size_changes(self):
+        self.prepare_full_download("hd")
+        self.manager.sync_files()
+        self.drop_md5_cache()
+        self.put("Client/Content/Paks/common.pak", GOOD + b"x")
+        hashed, counting = self.hash_calls()
+        with patch("ww_manager.game.hashes.safe_file_md5", counting):
+            self.manager.sync_files()
+        self.assertTrue(hashed, "大小变了就应重新校验")
+        self.assertEqual((self.root / "Client/Content/Paks/common.pak").read_bytes(), GOOD)
+
+    def test_sync_recheck_flag_bypasses_verification_gate(self):
+        with (
+            patch("ww_manager.cli.WGameManager") as manager,
+            patch("ww_manager.cli.get_game_path", return_value=self.root),
+        ):
+            result = CliRunner().invoke(app, ["sync"])
+            self.assertEqual(result.exit_code, 0, result.output)
+            manager.return_value.sync_files.assert_called_once_with(force_check_md5=False, force_space=False)
+            result = CliRunner().invoke(app, ["sync", "--recheck"])
+            self.assertEqual(result.exit_code, 0, result.output)
+            manager.return_value.sync_files.assert_called_with(force_check_md5=True, force_space=False)
+
     def checkout_contexts(self):
         self.put(DEST, b"old")
         self.put("launcherDownloadConfig.json", b'{"appId":"10003","version":"3.8.0"}')
@@ -1233,7 +1456,7 @@ class ResourceTierTests(unittest.TestCase):
         contexts = self.checkout_contexts()
         before = (self.root / "launcherDownloadConfig.json").read_bytes()
         with (
-            patch.object(self.manager, "_fetch_server_context", side_effect=contexts.__getitem__),
+            patch.object(self.manager, "_fetch_server_context", side_effect=lambda server, *_: contexts[server]),
             patch.object(self.manager, "available_disk_space", return_value=0),
         ):
             result = self.invoke("checkout", "bilibili")
@@ -1247,7 +1470,7 @@ class ResourceTierTests(unittest.TestCase):
     def test_checkout_force_downloads_diff_and_verifies(self):
         contexts = self.checkout_contexts()
         with (
-            patch.object(self.manager, "_fetch_server_context", side_effect=contexts.__getitem__),
+            patch.object(self.manager, "_fetch_server_context", side_effect=lambda server, *_: contexts[server]),
             patch.object(self.manager, "available_disk_space", return_value=0),
         ):
             result = self.invoke("checkout", "bilibili", "--force")
@@ -1261,7 +1484,7 @@ class ResourceTierTests(unittest.TestCase):
         cached.parent.mkdir(parents=True)
         cached.write_bytes(GOOD)
         with (
-            patch.object(self.manager, "_fetch_server_context", side_effect=contexts.__getitem__),
+            patch.object(self.manager, "_fetch_server_context", side_effect=lambda server, *_: contexts[server]),
             patch.object(self.manager, "available_disk_space", return_value=0),
         ):
             self.manager.checkout("bilibili")
@@ -1275,11 +1498,11 @@ class ResourceTierTests(unittest.TestCase):
         cached.write_bytes(GOOD)
         self.manager._save_cache_manifest({"major_minor": [3, 7]})
         with (
-            patch.object(self.manager, "_fetch_server_context", side_effect=contexts.__getitem__),
+            patch.object(self.manager, "_fetch_server_context", side_effect=lambda server, *_: contexts[server]),
             patch.object(self.manager, "available_disk_space", return_value=0),
+            self.assertRaises(DiskSpaceError),
         ):
-            with self.assertRaises(DiskSpaceError):
-                self.manager.checkout("bilibili")
+            self.manager.checkout("bilibili")
         self.assertEqual(cached.read_bytes(), GOOD)
         self.assertEqual(self.manager._load_cache_manifest()["major_minor"], [3, 7])
         self.assertEqual((self.root / DEST).read_bytes(), b"old")
@@ -1287,7 +1510,7 @@ class ResourceTierTests(unittest.TestCase):
     def test_checkout_force_sync_propagates_space_bypass(self):
         contexts = self.checkout_contexts()
         with (
-            patch.object(self.manager, "_fetch_server_context", side_effect=contexts.__getitem__),
+            patch.object(self.manager, "_fetch_server_context", side_effect=lambda server, *_: contexts[server]),
             patch.object(self.manager, "sync_files") as sync,
         ):
             result = self.invoke("checkout", "bilibili", "--force-sync", "--force")
