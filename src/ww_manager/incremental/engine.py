@@ -65,7 +65,7 @@ from ww_manager.incremental.protocol import (
     resource_base_for_item,
 )
 from ww_manager.incremental.run import ApplyRun, ApplyStats
-from ww_manager.incremental.scheduler import APPLY_MAX_WORKERS, DownloadBatch, run_apply_jobs
+from ww_manager.incremental.scheduler import DownloadBatch, apply_workers, run_apply_jobs
 from ww_manager.ui.console import console as shared_console
 from ww_manager.ui.progress import (
     GroupActivityTracker,
@@ -921,7 +921,7 @@ class IncrementalManager:
         if group_infos is None:
             return False
 
-        max_workers = max(1, min(APPLY_MAX_WORKERS, len(group_infos)))
+        max_workers = max(1, min(apply_workers(), len(group_infos)))
         logger.info(
             f"{tag}开始合并 {len(group_infos)} 个增量包，并发 {max_workers} 个；"
             "部分大文件可能耗时数分钟，请勿中断进程。"

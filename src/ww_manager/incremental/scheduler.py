@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
 from rich.progress import Progress, TaskID
 
+from ww_manager.base import settings
 from ww_manager.base.download import cancel_downloads
 from ww_manager.ui.progress import (
     GroupActivityTracker,
@@ -23,9 +24,10 @@ if TYPE_CHECKING:  # 只用于类型标注，避免和 engine 互相导入。
 
 logger = logging.getLogger("WW_Manager")
 
-# 应用阶段同时运行的增量包数量：取 4 是因为单组已经是多线程读写，
-# 再高只会让 md5 与写盘抢同一批带宽。
-APPLY_MAX_WORKERS = 4
+
+def apply_workers() -> int:
+    """应用阶段的并行度，取设置项 apply.workers，小于 1 按 1 处理。"""
+    return max(1, int(settings.get("apply.workers")))
 
 
 def run_apply_jobs(
@@ -42,7 +44,7 @@ def run_apply_jobs(
     results: Dict[str, Dict[str, str]] = {}
     if not jobs:
         return results
-    max_workers = max(1, min(APPLY_MAX_WORKERS, len(jobs)))
+    max_workers = max(1, min(apply_workers(), len(jobs)))
     own_task = overall_task is None
     task = overall_task or progress.add_task(f"{tag}[bold cyan]应用增量包", total=len(jobs), kind="overall")
 

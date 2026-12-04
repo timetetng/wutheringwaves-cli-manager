@@ -11,6 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+from settings_stub import stub_settings
+
 from ww_manager.base import download
 from ww_manager.base.download import download_single_file
 
@@ -128,13 +130,16 @@ class DownloadSegmentTests(unittest.TestCase):
         self.server.requests = []
         self.server.allow_range = True
         self.server.fail_ranges = set()
-        for name, value in (
-            ("SEGMENT_THRESHOLD", BLOCK),
-            ("SEGMENTS", 4),
-            ("MAX_CONNECTIONS", 8),
-            ("SEGMENT_BLOCK_SIZE", BLOCK),
+        for patcher in (
+            stub_settings(
+                **{
+                    "download.segment_threshold": BLOCK,
+                    "download.segments": 4,
+                    "download.connections": 8,
+                }
+            ),
+            patch.object(download, "SEGMENT_BLOCK_SIZE", BLOCK),
         ):
-            patcher = patch.object(download, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         download.default_session.reset_connection_budget()
@@ -171,7 +176,7 @@ class DownloadSegmentTests(unittest.TestCase):
         temp = dest.with_suffix(dest.suffix + ".temp")
         temp.write_bytes(PAYLOAD[:resume_from])
         self.server.allow_range = False
-        with patch.object(download, "SEGMENT_THRESHOLD", len(PAYLOAD) * 2):
+        with stub_settings(**{"download.segment_threshold": len(PAYLOAD) * 2}):
             self.assertTrue(
                 download_single_file(
                     self.url,
@@ -423,13 +428,14 @@ class CancellationTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="ww-cancel-test-")
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        for name, value in (("SEGMENTS", 4), ("MAX_CONNECTIONS", 4), ("SEGMENT_BLOCK_SIZE", 256 * 1024)):
-            patcher = patch.object(download, name, value)
+        for patcher in (
+            stub_settings(
+                **{"download.segments": 4, "download.connections": 4, "download.segment_threshold": 256 * 1024}
+            ),
+            patch.object(download, "SEGMENT_BLOCK_SIZE", 256 * 1024),
+        ):
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = patch.object(download, "SEGMENT_THRESHOLD", 256 * 1024)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         download.default_session.reset_connection_budget()
         self.addCleanup(download.default_session.reset_connection_budget)
 

@@ -1131,7 +1131,7 @@ class ResourceUpdateTests(unittest.TestCase):
             self.assertEqual(engine._hpatchz_timeout(big), 9000)
 
     def test_incremental_cli_force_download_and_apply_dispatch(self):
-        for name in ("_auto_install_completion", "setup_logging", "check_pypi_version_silent", "save_app_config"):
+        for name in ("_auto_install_completion", "setup_logging", "check_pypi_version_silent", "update_app_config"):
             mocked = patch(f"ww_manager.cli.{name}")
             mocked.start()
             self.addCleanup(mocked.stop)
@@ -1151,7 +1151,7 @@ class ResourceUpdateTests(unittest.TestCase):
                 apply.assert_called_with(force_space=True)
 
     def test_incremental_cli_routes_config_and_does_not_request_resource_after_apply(self):
-        for name in ("_auto_install_completion", "setup_logging", "check_pypi_version_silent", "save_app_config"):
+        for name in ("_auto_install_completion", "setup_logging", "check_pypi_version_silent", "update_app_config"):
             mocked = patch(f"ww_manager.cli.{name}")
             mocked.start()
             self.addCleanup(mocked.stop)

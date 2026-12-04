@@ -25,7 +25,7 @@ class CommandTestBase(unittest.TestCase):
             patch("ww_manager.cli.setup_logging"),
             patch("ww_manager.cli.threading.Thread"),
             patch("ww_manager.cli.load_app_config", return_value={}),
-            patch("ww_manager.cli.save_app_config"),
+            patch("ww_manager.base.settings.set_value"),
         ):
             mock.start()
             self.addCleanup(mock.stop)

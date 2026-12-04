@@ -34,12 +34,11 @@ from ww_manager.incremental.engine import (
     _resource_rel_path as _resource_rel_path,
 )
 from ww_manager.incremental.run import ApplyRun, ApplyStats
-from ww_manager.incremental.scheduler import APPLY_MAX_WORKERS, DownloadBatch
+from ww_manager.incremental.scheduler import DownloadBatch, apply_workers
 from ww_manager.ui.progress import create_apply_progress
 from ww_manager.ui.report import report_apply
 
 __all__ = [
-    "APPLY_MAX_WORKERS",
     # 补丁器
     "HPATCHZ_FILENAME",
     "HPATCHZ_REPO",
@@ -53,6 +52,7 @@ __all__ = [
     "DownloadBatch",
     # 引擎
     "IncrementalManager",
+    "apply_workers",
     "check_hpatchz_requirements",
     "check_patch_applier",
     "check_wine_available",

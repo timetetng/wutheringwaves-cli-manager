@@ -13,7 +13,8 @@ from typing import Optional
 import typer
 from typing_extensions import Annotated
 
-from ww_manager.base.appconfig import load_app_config, save_app_config
+from ww_manager.base import settings
+from ww_manager.base.appconfig import load_app_config, update_app_config
 from ww_manager.base.http import request_json
 from ww_manager.base.versions import parse_version
 from ww_manager.commands import clean as clean_commands
@@ -26,26 +27,10 @@ from ww_manager.commands.checkout.policy import CACHE_MODES
 from ww_manager.config import APPID_TO_SERVER
 from ww_manager.core import WGameManager, WWError
 from ww_manager.game.launcher import detect_server, parse_launcher_config
+from ww_manager.ui import config as config_ui
 from ww_manager.ui.logging import setup_logging
 
 __version__ = metadata.version("ww-manager")
-
-_CONFIG_LOCK = threading.Lock()
-
-
-def _update_app_config(**changes: object) -> None:
-    """在一把锁内读-改-写用户配置；值为 None 表示删除该键。
-
-    后台版本检查与主线程都会写这个文件，读改写统一走这里。
-    """
-    with _CONFIG_LOCK:
-        config = load_app_config()
-        for key, value in changes.items():
-            if value is None:
-                config.pop(key, None)
-            else:
-                config[key] = value
-        save_app_config(config)
 
 
 def check_pypi_version_silent():
@@ -61,9 +46,9 @@ def check_pypi_version_silent():
 
         config = load_app_config()
         if latest_v > current_v:
-            _update_app_config(latest_available_version=latest_version)
+            update_app_config(latest_available_version=latest_version)
         elif "latest_available_version" in config:
-            _update_app_config(latest_available_version=None)
+            update_app_config(latest_available_version=None)
     except Exception:
         pass
 
@@ -168,11 +153,14 @@ def main(
     if should_check:
         threading.Thread(target=check_pypi_version_silent, daemon=True).start()
 
-    default_path = config.get("default_path")
+    default_path = settings.get("default_path")
     final_path = path if path else (Path(default_path) if default_path else None)
 
     if path and str(path.resolve()) != default_path:
-        _update_app_config(default_path=str(path.resolve()))
+        try:
+            settings.set_value("default_path", str(path.resolve()))
+        except WWError as e:
+            logger.warning(f"默认路径未保存: {e}")
         logger.info(f"默认路径已更新为: {path.resolve()}")
 
     ctx.ensure_object(dict)
@@ -180,6 +168,47 @@ def main(
 
 
 # --- Commands ---
+
+
+@app.command()
+def config(
+    key: Annotated[Optional[str], typer.Argument(help="配置项名；省略时列出全部")] = None,
+    value: Annotated[Optional[str], typer.Argument(help="要写入的取值；省略时只显示取值")] = None,
+    unset: Annotated[bool, typer.Option("--unset", "-u", help="删除该项，回到默认值或环境变量")] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="用 JSON 输出列表或单项，便于脚本解析")] = False,
+):
+    """查看和修改用户级设置
+
+    不带参数列出全部配置项、生效取值与来源；只给键名时显示单项；
+    给出取值即写入配置文件，--unset 删除该项。
+    取值按环境变量、配置文件、默认值的顺序确定，环境变量以 WWM_ 开头。
+    输出为表格；标准输出不是终端时退为制表符分隔的纯文本，--json 输出结构化数据。
+    示例：ww config lang en、ww config download.workers 12、ww config --unset lang。
+    """
+    output = "json" if as_json else ("table" if sys.stdout.isatty() else "plain")
+    try:
+        if key is None:
+            if value is not None or unset:
+                raise typer.BadParameter("写入或删除时须给出配置项名")
+            config_ui.render_rows(settings.rows(), output=output)
+            return
+        option = settings.option(key)
+        if unset:
+            settings.unset_value(key)
+            typer.secho(
+                f"已删除 {option.key}，当前取值 {config_ui.format_value(option, settings.get(key))}", fg="green"
+            )
+            return
+        if value is None:
+            config_ui.render_rows([(option, settings.get(key), settings.source(key))], output=output)
+            return
+        resolved = settings.set_value(key, value)
+        typer.secho(f"{option.key} = {config_ui.format_value(option, resolved)}", fg="green")
+        if settings.source(key) == "env":
+            typer.secho(f"环境变量 {option.env} 会覆盖该值", fg="yellow")
+    except WWError as e:
+        typer.secho(f"操作失败: {e}", fg="red")
+        raise typer.Exit(1) from None
 
 
 @app.command()

@@ -24,12 +24,12 @@ from ww_manager.base.paths import (
 from ww_manager.base.paths import game_path as _game_path
 from ww_manager.base.verify import check_files
 from ww_manager.incremental import (
-    APPLY_MAX_WORKERS,
     ApplyStats,
     DownloadBatch,
     IncrementalManager,
     _is_diff_resource,
     _resource_rel_path,
+    apply_workers,
 )
 from ww_manager.ui.progress import GroupActivityTracker, create_apply_progress
 from ww_manager.ui.report import report_apply
@@ -485,7 +485,7 @@ class ResourceUpdater:
                     with progress:
                         logger.info(
                             f"开始应用 {len(jobs)} 个增量包（{len(prepared)} 个分包），"
-                            f"并发 {max(1, min(APPLY_MAX_WORKERS, len(jobs)))} 个；"
+                            f"并发 {max(1, min(apply_workers(), len(jobs)))} 个；"
                             "部分大文件可能耗时数分钟，请勿中断进程。"
                         )
                         tracker = GroupActivityTracker(progress)

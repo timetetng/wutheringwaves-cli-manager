@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from typer.testing import CliRunner
 
+from ww_manager.base import settings
 from ww_manager.cli import app
 from ww_manager.config import SERVER_CONFIGS
 from ww_manager.core import WGameManager
@@ -35,7 +36,12 @@ class CommandMenuTests(unittest.TestCase):
                 "latest_available_version": "999.0",
             },
         )
-        self.save_config = self.start_patch("ww_manager.cli.save_app_config")
+        self.save_config = self.start_patch("ww_manager.base.settings.set_value")
+        real_get = settings.get
+        self.start_patch(
+            "ww_manager.base.settings.get",
+            side_effect=lambda key: str(self.root) if key == "default_path" else real_get(key),
+        )
 
     def start_patch(self, target, **kwargs):
         patcher = patch(target, **kwargs)

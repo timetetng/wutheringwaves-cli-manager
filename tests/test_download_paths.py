@@ -15,6 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+from settings_stub import stub_settings
+
 from ww_manager.base import download
 from ww_manager.base.errors import NetworkError
 from ww_manager.core import WGameManager
@@ -85,13 +87,16 @@ class DownloadPathTests(unittest.TestCase):
         self.game.mkdir()
         self.server.files = {}
         self.server.requests = []
-        for name, value in (
-            ("SEGMENT_THRESHOLD", BLOCK),
-            ("SEGMENTS", 4),
-            ("MAX_CONNECTIONS", 8),
-            ("SEGMENT_BLOCK_SIZE", BLOCK),
+        for patcher in (
+            stub_settings(
+                **{
+                    "download.segment_threshold": BLOCK,
+                    "download.segments": 4,
+                    "download.connections": 8,
+                }
+            ),
+            patch.object(download, "SEGMENT_BLOCK_SIZE", BLOCK),
         ):
-            patcher = patch.object(download, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         download.default_session.reset_connection_budget()

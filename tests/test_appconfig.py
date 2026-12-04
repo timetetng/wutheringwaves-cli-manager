@@ -73,6 +73,25 @@ class LoadSaveTests(unittest.TestCase):
         # 原子替换：写失败时旧文件原封不动，而不是半截 JSON 或空文件。
         self.assertEqual(appconfig.load_app_config(), {"default_path": "/tmp/game"})
 
+    def test_update_merges_instead_of_overwriting(self):
+        """后台线程写版本号、主线程写 default_path，两边都不该把对方覆盖掉。"""
+        appconfig.save_app_config({"latest_available_version": "9.9.9"})
+        appconfig.update_app_config(default_path="/games/ww")
+        self.assertEqual(
+            appconfig.load_app_config(),
+            {"latest_available_version": "9.9.9", "default_path": "/games/ww"},
+        )
+
+    def test_update_removes_key_with_none(self):
+        appconfig.save_app_config({"latest_available_version": "9.9.9", "default_path": "/games/ww"})
+        appconfig.update_app_config(latest_available_version=None)
+        self.assertEqual(appconfig.load_app_config(), {"default_path": "/games/ww"})
+
+    def test_update_removes_listed_keys(self):
+        appconfig.save_app_config({"a": 1, "b": 2, "c": 3})
+        appconfig.update_app_config(remove=("a", "missing"), c=4)
+        self.assertEqual(appconfig.load_app_config(), {"b": 2, "c": 4})
+
 
 if __name__ == "__main__":
     unittest.main()

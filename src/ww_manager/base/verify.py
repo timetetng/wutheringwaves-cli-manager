@@ -15,12 +15,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
 
+from ww_manager.base import settings
+
 # 顺序读块大小。
 BLOCK_SIZE = 4 * 1024 * 1024
-# 默认并行度；可用 WWM_VERIFY_WORKERS 覆盖，上限 MAX_WORKERS。
+# 默认并行度与上限见 settings.OPTIONS 的 verify.workers。
 DEFAULT_WORKERS = 8
 MAX_WORKERS = 32
-WORKERS_ENV = "WWM_VERIFY_WORKERS"
 # 块级进度至少挣够这么多字节才动一次进度条：rich 的刷新率是 10 次/秒，更密只是白抢锁。
 _PROGRESS_FLUSH = 32 * 1024 * 1024
 
@@ -43,19 +44,14 @@ class DigestCacheLike(Protocol):
 
 
 def worker_count(workers: Optional[int] = None, pending: Optional[int] = None) -> int:
-    """解析并行度：显式参数 > 环境变量 > 默认值，且不超过上限与待办数。"""
-    if workers is None:
-        raw = os.environ.get(WORKERS_ENV, "").strip()
-        try:
-            workers = int(raw) if raw else DEFAULT_WORKERS
-        except ValueError:
-            workers = DEFAULT_WORKERS
-    if workers <= 0:
-        workers = DEFAULT_WORKERS
-    workers = min(MAX_WORKERS, int(workers))
+    """解析并行度：显式参数 > 设置项 > 默认值，且不超过上限与待办数。"""
+    count = int(settings.get("verify.workers")) if workers is None else int(workers)
+    if count <= 0:
+        count = DEFAULT_WORKERS
+    count = min(MAX_WORKERS, count)
     if pending is not None:
-        workers = min(workers, max(1, int(pending)))
-    return max(1, workers)
+        count = min(count, max(1, int(pending)))
+    return max(1, count)
 
 
 def new_digest():

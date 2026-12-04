@@ -14,57 +14,28 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, List, Optional
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 if TYPE_CHECKING:  # 进度条由 ui/ 渲染，这里只借用类型名
     from rich.progress import Progress, TaskID
 
-from ww_manager.base import verify
+from ww_manager.base import settings, verify
 from ww_manager.base.errors import DownloadSpaceError, DownloadStalled, NetworkError
-from ww_manager.base.http import USER_AGENT
+from ww_manager.base.http import USER_AGENT, open_url
 
 logger = logging.getLogger("WW_Manager")
 
 
-# 大文件分段下载参数，与 aria2 默认习惯对齐（-x16 -s16）；可用环境变量覆盖。
-DEFAULT_SEGMENTS = 16
-DEFAULT_MAX_CONNECTIONS = 16
-DEFAULT_SEGMENT_THRESHOLD = 32 * 1024 * 1024
+# 分段与停滞参数见 settings.OPTIONS 的 download.* 项。
 SEGMENT_BLOCK_SIZE = 16 * 1024 * 1024
 READ_SIZE = 1024 * 1024
 # 对端不断连接、只把数据拖成细流时，socket 超时（单次 recv 上限）不会触发，整块会一直
 # 等下去并占住连接预算。这里按窗口统计速率：低于 max(下限, 峰值 2%) 即判停滞并重开连接。
-DEFAULT_STALL_SECONDS = 20
-DEFAULT_STALL_RATE = 8 * 1024
-DEFAULT_GLOBAL_STALL_SECONDS = 60
 
 TEMP_SUFFIX = ".temp"
 SEGMENT_SUFFIX = ".segments"
 # 中间文件修改时间在这个秒数内的不清理：可能是别的进程正在写的下载。
 STALE_TEMP_AGE = 3600.0
-
-
-def _env_int(name: str, default: int) -> int:
-    raw = os.environ.get(name)
-    if raw is None or raw == "":
-        return default
-    try:
-        value = int(raw)
-    except ValueError:
-        logger.warning(f"环境变量 {name}={raw!r} 不是整数，使用默认值 {default}")
-        return default
-    if value <= 0:
-        logger.warning(f"环境变量 {name}={value} 必须为正整数，使用默认值 {default}")
-        return default
-    return value
-
-
-SEGMENTS = _env_int("WW_DL_SEGMENTS", DEFAULT_SEGMENTS)
-MAX_CONNECTIONS = _env_int("WW_DL_MAX_CONNECTIONS", DEFAULT_MAX_CONNECTIONS)
-SEGMENT_THRESHOLD = _env_int("WW_DL_SEGMENT_THRESHOLD", DEFAULT_SEGMENT_THRESHOLD)
-STALL_SECONDS = _env_int("WW_DL_STALL_SECONDS", DEFAULT_STALL_SECONDS)
-STALL_RATE = _env_int("WW_DL_STALL_RATE_KB", DEFAULT_STALL_RATE // 1024) * 1024
-GLOBAL_STALL_SECONDS = _env_int("WW_DL_GLOBAL_STALL_SECONDS", DEFAULT_GLOBAL_STALL_SECONDS)
 
 
 class DownloadSession:
@@ -86,8 +57,7 @@ class DownloadSession:
         stall_rate: Optional[int] = None,
         global_stall_seconds: Optional[float] = None,
     ) -> None:
-        # None 表示跟随模块级常量：环境变量在 import 时读取，调用方（包括测试）
-        # 仍可以改模块常量来调参，不必重建 session。
+        # None 表示跟随用户设置，取值在每次访问时解析，改配置不必重建 session。
         self._segments = segments
         self._max_connections = max_connections
         self._segment_threshold = segment_threshold
@@ -105,15 +75,17 @@ class DownloadSession:
 
     @property
     def segments(self) -> int:
-        return SEGMENTS if self._segments is None else self._segments
+        return settings.get("download.segments") if self._segments is None else self._segments
 
     @property
     def max_connections(self) -> int:
-        return MAX_CONNECTIONS if self._max_connections is None else self._max_connections
+        return settings.get("download.connections") if self._max_connections is None else self._max_connections
 
     @property
     def segment_threshold(self) -> int:
-        return SEGMENT_THRESHOLD if self._segment_threshold is None else self._segment_threshold
+        if self._segment_threshold is None:
+            return int(settings.get("download.segment_threshold"))
+        return self._segment_threshold
 
     @property
     def block_size(self) -> int:
@@ -125,15 +97,17 @@ class DownloadSession:
 
     @property
     def stall_seconds(self) -> float:
-        return STALL_SECONDS if self._stall_seconds is None else self._stall_seconds
+        return settings.get("download.stall_seconds") if self._stall_seconds is None else self._stall_seconds
 
     @property
     def stall_rate(self) -> int:
-        return STALL_RATE if self._stall_rate is None else self._stall_rate
+        return settings.get("download.stall_rate") if self._stall_rate is None else self._stall_rate
 
     @property
     def global_stall_seconds(self) -> float:
-        return GLOBAL_STALL_SECONDS if self._global_stall_seconds is None else self._global_stall_seconds
+        if self._global_stall_seconds is None:
+            return float(settings.get("download.global_stall_seconds"))
+        return self._global_stall_seconds
 
     def note_bytes(self, count: int) -> None:
         """累计本 session 收到的字节，供全局停滞看门狗判断整批有没有进展。"""
@@ -243,7 +217,7 @@ def probe_range_support(url: str, timeout: float = 15) -> Optional[int]:
     """探测 CDN 是否返回 206 与总大小；不支持分段时返回 None。"""
     request = Request(url, headers={"User-Agent": USER_AGENT, "Range": "bytes=0-0"})
     try:
-        with urlopen(request, timeout=timeout) as response:
+        with open_url(request, timeout=timeout) as response:
             if response.status != 206:
                 return None
             match = re.match(r"bytes 0-0/(\d+)", response.headers.get("Content-Range", "") or "")
@@ -432,7 +406,7 @@ def _download_block(
     request = Request(url, headers=headers)
     # 读超时短于停滞窗口，卡住的 recv 才能及时回到循环里做速率判定。
     read_timeout = timeout if guard is None else max(3.0, min(timeout, guard.window / 2))
-    with urlopen(request, timeout=read_timeout) as response:
+    with open_url(request, timeout=read_timeout) as response:
         if response.status != 206:
             raise NetworkError(f"分段请求未返回 206: HTTP {response.status}")
         content_range = response.headers.get("Content-Range", "")
@@ -761,7 +735,7 @@ def download_single_file(
                 update_progress(resume_byte)
 
                 req = Request(url, headers=headers)
-                with urlopen(req, timeout=max(3.0, min(15.0, session.stall_seconds / 2))) as rsp:
+                with open_url(req, timeout=max(3.0, min(15.0, session.stall_seconds / 2))) as rsp:
                     if rsp.status not in (200, 206):
                         raise NetworkError(f"HTTP {rsp.status}")
                     if rsp.status == 206:
@@ -856,7 +830,7 @@ def _watch_stalls(session: DownloadSession, stop: threading.Event, interval: Opt
 def batch_download(
     tasks: List[dict],
     progress: Optional[Progress] = None,
-    max_workers: int = 8,
+    max_workers: Optional[int] = None,
     on_verified: Optional[Callable[[Path, str], None]] = None,
     session: Optional[DownloadSession] = None,
 ) -> tuple:
@@ -866,7 +840,7 @@ def batch_download(
     Args:
         tasks: [{"url": ..., "path": ..., "size": ..., "md5": ..., "chunkInfos": ...}, ...]
         progress: 可选的Progress实例
-        max_workers: 最大线程数
+        max_workers: 最大线程数；省略时取 download.workers
         on_verified: 每个文件落盘后回调 (dest, md5)，供调用方复用刚算出的摘要
         session: 下载会话；默认使用全局 session
 
@@ -878,6 +852,8 @@ def batch_download(
         return 0, []
 
     session = session or default_session
+    if max_workers is None:
+        max_workers = settings.get("download.workers")
     # 大小未知的任务（只在探测阶段）按 0 计。
     total_size = sum(int(t.get("size") or 0) for t in tasks)
 

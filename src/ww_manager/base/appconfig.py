@@ -8,8 +8,9 @@ import logging
 import os
 import platform
 import tempfile
+import threading
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Callable, Dict
 
 
 def get_config_dir() -> Path:
@@ -35,6 +36,33 @@ def load_app_config() -> Dict[str, Any]:
     except Exception as e:
         logging.getLogger("WW_Manager").warning(f"无法加载配置文件 {CONFIG_FILE}: {e}")
         return {}
+
+
+# 主线程与后台版本检查都会写配置文件，读改写统一在这把锁内完成。
+CONFIG_LOCK = threading.Lock()
+
+
+def mutate_config(mutate: Callable[[Dict[str, Any]], None]) -> None:
+    """锁内读-改-写配置文件；mutate 就地修改传入的字典。"""
+    with CONFIG_LOCK:
+        config = load_app_config()
+        mutate(config)
+        save_app_config(config)
+
+
+def update_app_config(*, remove: tuple = (), **changes: Any) -> None:
+    """锁内更新顶层键；remove 中的键与值为 None 的键被删除。"""
+
+    def mutate(config: Dict[str, Any]) -> None:
+        for key in remove:
+            config.pop(key, None)
+        for key, value in changes.items():
+            if value is None:
+                config.pop(key, None)
+            else:
+                config[key] = value
+
+    mutate_config(mutate)
 
 
 def save_app_config(config: Dict[str, Any]) -> None:

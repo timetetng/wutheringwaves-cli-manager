@@ -7,7 +7,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from ww_manager import cli
 
@@ -16,17 +16,24 @@ class PyPiCheckTests(unittest.TestCase):
     def setUp(self):
         self.config: dict = {}
         load = patch("ww_manager.cli.load_app_config", return_value=self.config)
-        save = patch("ww_manager.cli.save_app_config")
+        updater = patch("ww_manager.cli.update_app_config", side_effect=self._apply)
         load.start()
-        self.save = save.start()
+        self.update: MagicMock = updater.start()
         self.addCleanup(load.stop)
-        self.addCleanup(save.stop)
+        self.addCleanup(updater.stop)
+
+    def _apply(self, **changes: object) -> None:
+        for key, value in changes.items():
+            if value is None:
+                self.config.pop(key, None)
+            else:
+                self.config[key] = value
 
     def test_newer_version_is_cached(self):
         with patch("ww_manager.cli.request_json", return_value={"info": {"version": "9.9.9"}}):
             cli.check_pypi_version_silent()
         self.assertEqual(self.config["latest_available_version"], "9.9.9")
-        self.save.assert_called_once()
+        self.update.assert_called_once_with(latest_available_version="9.9.9")
 
     def test_same_or_older_version_clears_the_marker(self):
         self.config["latest_available_version"] = "0.0.1"
@@ -37,43 +44,17 @@ class PyPiCheckTests(unittest.TestCase):
     def test_nothing_cached_when_already_current(self):
         with patch("ww_manager.cli.request_json", return_value={"info": {"version": "0.0.1"}}):
             cli.check_pypi_version_silent()
-        self.save.assert_not_called()
-
-    def _store(self, initial: dict) -> dict:
-        stored = dict(initial)
-
-        def save(config):
-            stored.clear()
-            stored.update(config)
-
-        patcher_load = patch("ww_manager.cli.load_app_config", side_effect=lambda: dict(stored))
-        patcher_save = patch("ww_manager.cli.save_app_config", side_effect=save)
-        patcher_load.start()
-        patcher_save.start()
-        self.addCleanup(patcher_load.stop)
-        self.addCleanup(patcher_save.stop)
-        return stored
-
-    def test_update_merges_instead_of_overwriting(self):
-        """后台线程写版本号、主线程写 default_path，两边都不该把对方覆盖掉。"""
-        stored = self._store({"latest_available_version": "9.9.9"})
-        cli._update_app_config(default_path="/games/ww")
-        self.assertEqual(stored, {"latest_available_version": "9.9.9", "default_path": "/games/ww"})
-
-    def test_update_removes_key_with_none(self):
-        stored = self._store({"latest_available_version": "9.9.9", "default_path": "/games/ww"})
-        cli._update_app_config(latest_available_version=None)
-        self.assertEqual(stored, {"default_path": "/games/ww"})
+        self.update.assert_not_called()
 
     def test_empty_response_is_ignored(self):
         with patch("ww_manager.cli.request_json", return_value=None):
             cli.check_pypi_version_silent()
-        self.save.assert_not_called()
+        self.update.assert_not_called()
 
     def test_network_failure_is_silent(self):
         with patch("ww_manager.cli.request_json", side_effect=OSError("断网")):
             cli.check_pypi_version_silent()
-        self.save.assert_not_called()
+        self.update.assert_not_called()
 
 
 class AutoCompletionTests(unittest.TestCase):

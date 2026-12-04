@@ -121,7 +121,7 @@ class BlockStallTests(unittest.TestCase):
             with temp.open("wb") as stream:
                 stream.truncate(size)
             response = FakeResponse(0, size - 1, size, 1024, clock, advance=1.0)
-            with patch.object(download, "urlopen", return_value=response):
+            with patch.object(download, "open_url", return_value=response):
                 with self.assertRaises(DownloadStalled):
                     _download_block("http://cdn/x", temp, 0, size - 1, lambda count: None, guard=guard)
 

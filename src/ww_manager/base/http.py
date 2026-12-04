@@ -16,7 +16,9 @@ import urllib.request
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Callable, Optional, TypeVar
+from urllib.request import OpenerDirector, ProxyHandler, build_opener
 
+from ww_manager.base import settings
 from ww_manager.base.errors import NetworkError
 
 logger = logging.getLogger("WW_Manager")
@@ -25,10 +27,10 @@ logger = logging.getLogger("WW_Manager")
 def _tool_version() -> str:
     """包里声明的版本号；取不到就退到 unknown（UA 不该让模块 import 失败）。"""
     try:
-        from importlib.metadata import PackageNotFoundError, version
+        from importlib.metadata import version
 
         return version("ww-manager")
-    except (PackageNotFoundError, ValueError):
+    except Exception:
         return "unknown"
 
 
@@ -42,6 +44,25 @@ BACKOFF = 0.5  # 第 1 次重试等 0.5s，第 2 次等 1s
 
 _T = TypeVar("_T")
 _RETRYABLE_HTTP = frozenset({429, 500, 502, 503, 504})
+# 代理取自设置项 proxy；换值时重建 opener，其余时候复用。
+_opener_cache: Optional[tuple[str, OpenerDirector]] = None
+
+
+def _opener() -> OpenerDirector:
+    """返回带代理配置的 opener；proxy 为空时沿用 http_proxy 等环境变量。"""
+    global _opener_cache
+    proxy = settings.get("proxy")
+    if _opener_cache is not None and _opener_cache[0] == proxy:
+        return _opener_cache[1]
+    handler = ProxyHandler({"http": proxy, "https": proxy}) if proxy else ProxyHandler()
+    opener = build_opener(handler)
+    _opener_cache = (proxy, opener)
+    return opener
+
+
+def open_url(req: urllib.request.Request, *, timeout: float) -> Any:
+    """打开请求并返回响应对象，调用方用 with 关闭。"""
+    return _opener().open(req, timeout=timeout)
 
 
 def _build_request(
@@ -54,6 +75,10 @@ def _build_request(
     if headers:
         merged.update(headers)
     return urllib.request.Request(url, headers=merged, method=method)
+
+
+def _retries(retries: Optional[int]) -> int:
+    return settings.get("http.retries") if retries is None else retries
 
 
 def _with_retries(fn: Callable[[], _T], *, retries: int, backoff: float = BACKOFF) -> _T:
@@ -78,23 +103,24 @@ def _with_retries(fn: Callable[[], _T], *, retries: int, backoff: float = BACKOF
 def request_json(
     url: str,
     *,
-    timeout: float = JSON_TIMEOUT,
-    retries: int = RETRIES,
+    timeout: Optional[float] = None,
+    retries: Optional[int] = None,
     log_errors: bool = True,
 ) -> Optional[Any]:
-    """下载并解析 JSON；失败返回 None。"""
+    """下载并解析 JSON；失败返回 None。省略 timeout 与 retries 时取 http.* 设置。"""
+    wait: float = settings.get("http.timeout") if timeout is None else timeout
 
     def once() -> Any:
         # 索引文件动辄数 MB，显式要 gzip 省带宽；urllib 不像 requests 那样自动解压。
         req = _build_request(url, headers={"Accept-Encoding": "gzip"})
-        with urllib.request.urlopen(req, timeout=timeout) as rsp:
+        with open_url(req, timeout=wait) as rsp:
             data = rsp.read()
             if "gzip" in rsp.headers.get("Content-Encoding", "").lower():
                 data = gzip.decompress(data)
             return json.loads(data)
 
     try:
-        return _with_retries(once, retries=retries)
+        return _with_retries(once, retries=_retries(retries))
     except Exception as e:
         if log_errors:
             logger.error(f"HTTP 请求失败 {url}: {e}")
@@ -106,17 +132,18 @@ def request_json(
 def request_bytes(
     url: str,
     *,
-    timeout: float = JSON_TIMEOUT,
-    retries: int = RETRIES,
+    timeout: Optional[float] = None,
+    retries: Optional[int] = None,
 ) -> bytes:
     """下载小文件到内存；失败抛 NetworkError。"""
+    wait: float = settings.get("http.timeout") if timeout is None else timeout
 
     def once() -> bytes:
-        with urllib.request.urlopen(_build_request(url), timeout=timeout) as rsp:
+        with open_url(_build_request(url), timeout=wait) as rsp:
             return rsp.read()
 
     try:
-        return _with_retries(once, retries=retries)
+        return _with_retries(once, retries=_retries(retries))
     except Exception as e:
         raise NetworkError(f"下载失败 {url}: {e}") from e
 
@@ -125,7 +152,7 @@ def stream_to_file(
     url: str,
     dest: Path,
     *,
-    timeout: float = TOOL_TIMEOUT,
+    timeout: Optional[float] = None,
     chunk_size: int = 64 * 1024,
     hasher: Any = None,
 ) -> int:
@@ -136,8 +163,9 @@ def stream_to_file(
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     written = 0
+    wait: float = TOOL_TIMEOUT if timeout is None else timeout
     try:
-        with urllib.request.urlopen(_build_request(url), timeout=timeout) as rsp, open(dest, "wb") as f:
+        with open_url(_build_request(url), timeout=wait) as rsp, open(dest, "wb") as f:
             while True:
                 chunk = rsp.read(chunk_size)
                 if not chunk:
@@ -156,8 +184,8 @@ def request_range(
     start: int,
     end: Optional[int] = None,
     *,
-    timeout: float = TOOL_TIMEOUT,
-    retries: int = RETRIES,
+    timeout: Optional[float] = None,
+    retries: Optional[int] = None,
 ) -> bytes:
     """按字节区间下载（含 start、含 end）。
 
@@ -165,17 +193,18 @@ def request_range(
     """
     if start < 0 or (end is not None and end < start):
         raise ValueError(f"非法字节区间: {start}-{end}")
+    wait: float = TOOL_TIMEOUT if timeout is None else timeout
 
     def once() -> bytes:
         headers = {"Range": f"bytes={start}-{'' if end is None else end}"}
         req = _build_request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as rsp:
+        with open_url(req, timeout=wait) as rsp:
             if rsp.status != 206:
                 raise NetworkError(f"服务器未按 Range 返回 206: {url} (status={rsp.status})")
             return rsp.read()
 
     try:
-        return _with_retries(once, retries=retries)
+        return _with_retries(once, retries=_retries(retries))
     except NetworkError:
         raise
     except Exception as e:
@@ -186,7 +215,7 @@ def content_length(url: str, *, timeout: float = 10.0) -> Optional[int]:
     """HEAD 取 Content-Length；拿不到返回 None（不少 CDN 对 HEAD 直接 403）。"""
     try:
         req = _build_request(url, method="HEAD")
-        with urllib.request.urlopen(req, timeout=timeout) as rsp:
+        with open_url(req, timeout=timeout) as rsp:
             cl = rsp.headers.get("Content-Length")
             if cl:
                 return int(cl)

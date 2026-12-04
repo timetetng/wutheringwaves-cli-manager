@@ -149,7 +149,7 @@ class ResourceTierTests(unittest.TestCase):
         sleeper.start()
         self.addCleanup(sleeper.stop)
         # CLI 回调的补全安装、版本检查和用户配置必须隔离，避免离线测试产生全局副作用。
-        for name in ("_auto_install_completion", "setup_logging", "check_pypi_version_silent", "save_app_config"):
+        for name in ("_auto_install_completion", "setup_logging", "check_pypi_version_silent", "update_app_config"):
             mocked = patch(f"ww_manager.cli.{name}")
             mocked.start()
             self.addCleanup(mocked.stop)
