@@ -1228,10 +1228,14 @@ class ResourceTierTests(unittest.TestCase):
         self.server.requests.clear()
         prepared = self.manager._prepare_resource_tier("uhd")
         self.server.requests.clear()
-        with patch.object(MD5Cache, "get", side_effect=AssertionError("不得重复校验")):
+        with (
+            patch.object(MD5Cache, "get", side_effect=AssertionError("不得重复校验")),
+            self.assertLogs("WW_Manager", level="INFO") as logs,
+        ):
             self.manager.select_resource_tier("uhd", prepared)
         self.assertEqual(self.manager.current_resource_tier(), "uhd")
         self.assertEqual(self.server.requests, [])
+        self.assertTrue(any("-krqlv=uhd" in line and "-krqlv=UHD" not in line for line in logs.output))
 
     def test_menu_outdated_tier_is_not_treated_as_ready(self):
         self.manager.download_resource_tier("uhd")
@@ -1262,10 +1266,12 @@ class ResourceTierTests(unittest.TestCase):
             patch("ww_manager.commands.interactive.build_selection_menu") as menu,
         ):
             menu.return_value.run.return_value = MenuOption("uhd", "UHD")
-            result = self.invoke("resource")
+            with self.assertLogs("WW_Manager", level="INFO") as logs:
+                result = self.invoke("resource")
         self.assertEqual(result.exit_code, 0, result.output)
         self.registered()
         self.assertEqual(self.manager.current_resource_tier(), "uhd")
+        self.assertTrue(any("-krqlv=uhd" in line and "-krqlv=UHD" not in line for line in logs.output))
 
     def test_menu_force_unblocks_space_but_not_unavailable_tiers(self):
         with (

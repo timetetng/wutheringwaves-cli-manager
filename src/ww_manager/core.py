@@ -28,7 +28,6 @@ from ww_manager.base.fs import Workspace
 from ww_manager.base.http import request_json
 from ww_manager.base.i18n import t
 from ww_manager.base.paths import (
-    CHECKOUT_CACHE_MODE,
     LAUNCHER_CONFIG,
     MD5_CACHE,
     SERVER_DIFF_CACHE_DIR,
@@ -41,7 +40,7 @@ from ww_manager.commands import incremental as incremental_cmd
 from ww_manager.commands import resource as resource_cmd
 from ww_manager.commands import sync as sync_cmd
 from ww_manager.commands.checkout import api as checkout_api
-from ww_manager.commands.checkout.policy import CACHE_MODES
+from ww_manager.commands.checkout.policy import DEFAULT_CACHE_MODE
 from ww_manager.config import (
     SERVER_CONFIGS,
     resource_config_urls,
@@ -407,26 +406,12 @@ class WGameManager:
 
     # --- ww checkout：服务器切换（实现在 commands/checkout/）---
 
-    def checkout_cache_mode(self) -> Optional[str]:
-        """已保存的国际服缓存策略；没有选择过或文件损坏时返回 None。"""
-        try:
-            data = self.workspace.read_json(CHECKOUT_CACHE_MODE) or {}
-        except ConfigError:
-            return None
-        mode = data.get("mode") if isinstance(data, dict) else None
-        return mode if mode in CACHE_MODES else None
-
-    def save_checkout_cache_mode(self, mode: str) -> None:
-        if mode not in CACHE_MODES:
-            raise ConfigError(t("无效的缓存策略: {mode}", mode=mode))
-        self._write_local_json(CHECKOUT_CACHE_MODE, {"mode": mode})
-
     def checkout(
         self,
         target_server: str,
         force_sync: bool = False,
         force_space: bool = False,
-        cache_mode: str = "auto",
+        cache_mode: str = DEFAULT_CACHE_MODE,
     ) -> None:
         checkout_api.checkout(
             self, target_server, force_sync=force_sync, force_space=force_space, cache_mode=cache_mode

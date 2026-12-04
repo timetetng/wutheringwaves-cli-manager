@@ -86,7 +86,7 @@ def select_cache_mode(*, current: str = DEFAULT_CACHE_MODE) -> Optional[str]:
             options,
             current,
             title=t("国际服缓存策略（首次选择）"),
-            subtitle=t("之后直接 checkout 沿用这个选择；--cache-mode 可修改默认"),
+            subtitle=t("选择会写入 ww config checkout.cache_mode；--cache-mode 只对本次生效"),
             current_label=t("当前默认"),
         )
     )

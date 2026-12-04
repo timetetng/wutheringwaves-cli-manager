@@ -8,9 +8,7 @@ MESSAGES: dict[str, str] = {
     "非差异缓存适用(国际服)": "diff cache not applicable (global)",
     "强制同步": "force sync",
     "{src} -> {dst}: {label}，执行全量校验同步...": "{src} -> {dst}: {label}; running a full verified sync...",
-    "--cache-mode 仅在国际服切换时生效，本次不修改默认": (
-        "--cache-mode only applies when switching to or from global; the saved default is unchanged"
-    ),
+    "缓存策略未保存: {err}": "Cache mode not saved: {err}",
     "无法下载 {tier} 档位清单": "Unable to download the {tier} tier manifest",
     "无法获取 {server} 服启动器配置信息": "Unable to read the {server} launcher config",
     "无法下载 {server} 服文件清单": "Unable to download the {server} file index",

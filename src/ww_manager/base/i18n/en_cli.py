@@ -2,7 +2,7 @@
 
 MESSAGES: dict[str, str] = {
     # --- 入口与路径 ---
-    "鸣潮 (Wuthering Waves) CLI 管理器": "Wuthering Waves CLI manager",
+    "鸣潮命令行管理器 v{version}": "WutheringWaves CLI Manager v{version}",
     " [bold yellow](最新版本 {version} 可用！)[/bold yellow]": (
         " [bold yellow](version {version} is available!)[/bold yellow]"
     ),
@@ -120,17 +120,17 @@ MESSAGES: dict[str, str] = {
     # --- checkout ---
     "切换服务器\n\n"
     "不带参数时选择目标服务器；也可直接指定，如 ww checkout bilibili。\n"
-    "官服与 B 服优先复用差异缓存；国际服首次切换用增量缓存，\n"
-    "--cache-mode 决定之后使用完整缓存还是补丁缓存。": (
+    "官服与 B 服优先复用差异缓存；国际服的缓存策略取自 ww config checkout.cache_mode，\n"
+    "--cache-mode 只覆盖本次。": (
         "Switch server\n\n"
         "Without arguments, pick the target server interactively; or specify it, e.g. ww checkout bilibili.\n"
-        "CN and Bilibili reuse the diff cache; the global server uses an incremental cache on the first switch,\n"
-        "and --cache-mode decides whether later switches use the full or the patch cache."
+        "CN and Bilibili reuse the diff cache; the global-server cache mode comes from ww config checkout.cache_mode,\n"
+        "and --cache-mode overrides this run only."
     ),
     "目标服务器；省略进入选择菜单": "Target server; omit to open the selection menu",
     "切换后强制同步": "Force a sync after switching",
-    "国际服缓存策略：{modes}；省略时沿用已保存选择": (
-        "Global-server cache mode: {modes}; omit to reuse the saved choice"
+    "国际服缓存策略：{modes}；省略时用 ww config 的值，指定时只对本次生效": (
+        "Global-server cache mode: {modes}; omit to use the ww config value, specify to override this run only"
     ),
     "非交互环境请指定服务器，例如 ww checkout bilibili": (
         "Non-interactive shell; specify a server, e.g. ww checkout bilibili"

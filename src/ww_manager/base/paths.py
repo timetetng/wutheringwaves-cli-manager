@@ -22,7 +22,6 @@ LAUNCHER_CONFIG = "launcherDownloadConfig.json"
 STATE = f"{TOOL_DIR}/state.json"
 MD5_CACHE = f"{TOOL_DIR}/md5_cache.json"
 # 玩家选择的国际服缓存策略；独立于 state，避免档位状态损坏影响切换。
-CHECKOUT_CACHE_MODE = f"{TOOL_DIR}/checkout_cache_mode.json"
 
 # --- 子目录 ---
 CACHE_DIR = f"{TOOL_DIR}/cache"

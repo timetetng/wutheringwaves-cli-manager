@@ -57,8 +57,8 @@ def check_pypi_version_silent():
 
 
 def get_help_text_with_version():
-    """生成帮助文本"""
-    help_text = f"WutheringWaves CLI Manager (v{__version__})"
+    """命令组说明：名称、版本号与可用的更新提示。"""
+    help_text = t("鸣潮命令行管理器 v{version}", version=__version__)
     config = load_app_config()
     latest = config.get("latest_available_version")
     if latest:
@@ -130,7 +130,7 @@ def _auto_install_completion() -> None:
         pass
 
 
-@app.callback(help=t("鸣潮 (Wuthering Waves) CLI 管理器"))
+@app.callback(help=get_help_text_with_version())
 def main(
     ctx: typer.Context,
     path: Annotated[Optional[Path], typer.Option("--path", "-p", help=t("游戏安装目录"))] = None,
@@ -396,8 +396,8 @@ def resource(
         """切换服务器
 
 不带参数时选择目标服务器；也可直接指定，如 ww checkout bilibili。
-官服与 B 服优先复用差异缓存；国际服首次切换用增量缓存，
---cache-mode 决定之后使用完整缓存还是补丁缓存。"""
+官服与 B 服优先复用差异缓存；国际服的缓存策略取自 ww config checkout.cache_mode，
+--cache-mode 只覆盖本次。"""
     )
 )
 def checkout(
@@ -409,7 +409,10 @@ def checkout(
         Optional[str],
         typer.Option(
             "--cache-mode",
-            help=t("国际服缓存策略：{modes}；省略时沿用已保存选择", modes=" / ".join(CACHE_MODES)),
+            help=t(
+                "国际服缓存策略：{modes}；省略时用 ww config 的值，指定时只对本次生效",
+                modes=" / ".join(CACHE_MODES),
+            ),
         ),
     ] = None,
 ):

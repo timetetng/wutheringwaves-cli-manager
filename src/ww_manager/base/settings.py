@@ -114,6 +114,13 @@ OPTIONS: Tuple[Option, ...] = (
     ),
     Option("verify.workers", INT, 8, env="WWM_VERIFY_WORKERS", minimum=1, maximum=32, description="校验文件的并行度"),
     Option("apply.workers", INT, 4, env="WWM_APPLY_WORKERS", minimum=1, maximum=16, description="应用增量包的并行度"),
+    Option(
+        "checkout.cache_mode",
+        ENUM,
+        "full",
+        choices=("full", "patch", "auto"),
+        description="国际服切换的缓存策略：full 完整缓存，patch 补丁缓存，auto 按文件系统选择",
+    ),
 )
 
 _BY_KEY: Dict[str, Option] = {opt.key: opt for opt in OPTIONS}

@@ -33,7 +33,7 @@ from ww_manager.base.i18n import t
 from ww_manager.base.paths import SERVER_DIFF_CACHE_VERSION, game_path, resource_rel_path
 from ww_manager.base.verify import check_files, safe_file_md5
 from ww_manager.commands.checkout.cache import server_cache_path
-from ww_manager.commands.checkout.policy import CACHE_MODES
+from ww_manager.commands.checkout.policy import CACHE_MODES, DEFAULT_CACHE_MODE
 from ww_manager.config import SERVER_NAMES
 from ww_manager.game.manifests import compute_diff_sets
 from ww_manager.game.servers import index_sources
@@ -814,7 +814,7 @@ def checkout_delta(
     dst_ctx: Dict[str, Any],
     *,
     force_space: bool = False,
-    cache_mode: str = "auto",
+    cache_mode: str = DEFAULT_CACHE_MODE,
 ) -> None:
     """用尾部差分完成一次切换；无法差分的文件在内部退回整文件下载。
 

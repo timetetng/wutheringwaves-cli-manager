@@ -77,8 +77,8 @@ MESSAGES: dict[str, str] = {
     "正在读取各档位清单与本地文件，首次可能需要一些时间...": (
         "Reading each tier's manifest and local files; the first run can take a while..."
     ),
-    "已选定 {tier} 为默认档位（没有重新校验）；启动游戏时用 -krqlv={tier}": (
-        "Selected {tier} as the default tier without re-verifying; the game still needs -krqlv={tier}"
+    "已选定 {tier} 为默认档位（没有重新校验）；启动游戏时用 -krqlv={tier_arg}": (
+        "Selected {tier} as the default tier without re-verifying; the game still needs -krqlv={tier_arg}"
     ),
     "资源档位配置必须为 JSON 对象": "The resource tier config must be a JSON object",
     "resourcePacks 必须为 JSON 对象": "resourcePacks must be a JSON object",
@@ -98,8 +98,8 @@ MESSAGES: dict[str, str] = {
     ),
     "复核 {tier} 档位": "Re-checking the {tier} tier",
     "档位文件校验失败: {dest}": "Tier file verification failed: {dest}",
-    "{tier} 档位已校验，设为工具当前档位。启动游戏时用 -krqlv={tier}。": (
-        "The {tier} tier is verified and set as the tool's current tier. The game still needs -krqlv={tier}."
+    "{tier} 档位已校验，设为工具当前档位。启动游戏时用 -krqlv={tier_arg}。": (
+        "The {tier} tier is verified and set as the tool's current tier. The game still needs -krqlv={tier_arg}."
     ),
     "已清理档位旧文件: {path}": "Removed a stale tier file: {path}",
     "清理档位旧文件失败 {path}: {err}": "Failed to remove the stale tier file {path}: {err}",

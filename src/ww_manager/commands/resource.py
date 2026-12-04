@@ -213,7 +213,13 @@ def select_resource_tier(deps: ResourceDeps, tier: str, prepared: dict, force_sp
         state = deps._read_resource_state()
         state["active_tier"] = tier
         deps._write_local_json(STATE, state)
-        logger.info(t("已选定 {tier} 为默认档位（没有重新校验）；启动游戏时用 -krqlv={tier}", tier=tier.upper()))
+        logger.info(
+            t(
+                "已选定 {tier} 为默认档位（没有重新校验）；启动游戏时用 -krqlv={tier_arg}",
+                tier=tier.upper(),
+                tier_arg=tier,
+            )
+        )
     else:
         deps._install_resource_tier(tier, prepared, force_space=force_space)
 
@@ -321,7 +327,13 @@ def _install_resource_tier(
     state = deps._read_resource_state()
     state["active_tier"] = tier
     deps._write_local_json(STATE, state)
-    logger.info(t("{tier} 档位已校验，设为工具当前档位。启动游戏时用 -krqlv={tier}。", tier=tier.upper()))
+    logger.info(
+        t(
+            "{tier} 档位已校验，设为工具当前档位。启动游戏时用 -krqlv={tier_arg}。",
+            tier=tier.upper(),
+            tier_arg=tier,
+        )
+    )
 
 
 def _cleanup_tier_stale_files(deps: ResourceDeps, tier: str, resources: List[dict], cache: MD5Cache) -> None:

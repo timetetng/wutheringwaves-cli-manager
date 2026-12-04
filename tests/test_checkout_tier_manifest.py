@@ -121,12 +121,6 @@ class FakeDeps(_BaseFakeDeps):
     def current_server(self) -> str:
         return "cn"
 
-    def checkout_cache_mode(self):
-        return None
-
-    def save_checkout_cache_mode(self, mode: str) -> None:
-        pass
-
     def _detect_current_server(self) -> str:
         return "cn"
 

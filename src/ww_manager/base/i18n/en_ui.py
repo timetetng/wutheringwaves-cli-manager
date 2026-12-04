@@ -38,7 +38,9 @@ MESSAGES: dict[str, str] = {
     "不建立源服完整缓存；切换时应用补丁，通常比完整缓存慢": "No full copy of the source server; patches apply on switch, usually slower",
     "支持 reflink 时用完整缓存，否则用补丁缓存": "Full cache where reflink is supported, patch cache otherwise",
     "国际服缓存策略（首次选择）": "Global cache strategy (first choice)",
-    "之后直接 checkout 沿用这个选择；--cache-mode 可修改默认": "Later checkouts reuse this choice; --cache-mode changes the default",
+    "选择会写入 ww config checkout.cache_mode；--cache-mode 只对本次生效": (
+        "The choice is saved to ww config checkout.cache_mode; --cache-mode applies to this run only"
+    ),
     "默认下载": "Default download",
     "× 暂不可用": "× Unavailable",
     "大小未知（无法获取有效清单）": "Size unknown (no valid manifest)",

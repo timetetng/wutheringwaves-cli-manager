@@ -77,6 +77,10 @@ MESSAGES: dict[str, str] = {
     "所有连接都没有进展多久判定为卡住（秒）": "Seconds with no progress on any connection before it counts as stalled",
     "校验文件的并行度": "Parallelism for file verification",
     "应用增量包的并行度": "Parallelism for applying incremental packages",
+    "国际服切换的缓存策略：full 完整缓存，patch 补丁缓存，auto 按文件系统选择": (
+        "Cache mode for global-server switches: full keeps complete caches, "
+        "patch keeps patches only, auto picks from the filesystem"
+    ),
     "未知配置项 {key}": "Unknown setting {key}",
     "写入 {path} 失败": "Failed to write {path}",
     "环境变量 {env}={raw} 不是整数，忽略": "Env var {env}={raw} is not an integer; ignored",

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Protocol
 from urllib.parse import quote, urljoin
 
+from ww_manager.base import settings
 from ww_manager.base.download import sweep_stale_temp
 from ww_manager.base.errors import ConfigError, NetworkError, WWError, as_context
 from ww_manager.base.fs import replace_with_file
@@ -20,7 +21,7 @@ from ww_manager.base.paths import SERVER_DIFF_CACHE_VERSION
 from ww_manager.base.paths import game_path as _game_path
 from ww_manager.commands.checkout.cache import server_cache_path
 from ww_manager.commands.checkout.delta import DeltaContext, DeltaServices, checkout_delta
-from ww_manager.commands.checkout.policy import resolve_cache_mode
+from ww_manager.commands.checkout.policy import DEFAULT_CACHE_MODE, resolve_cache_mode
 from ww_manager.config import DIFF_CACHE_SERVERS, SERVER_CONFIGS, parse_major_minor
 from ww_manager.game.launcher import detect_server
 from ww_manager.game.manifests import compute_diff_sets
@@ -48,8 +49,6 @@ class CheckoutDeps(Protocol):
 
     def _http_get_json(self, url: str) -> Optional[Any]: ...
     def current_server(self) -> str: ...
-    def checkout_cache_mode(self) -> Optional[str]: ...
-    def save_checkout_cache_mode(self, mode: str) -> None: ...
     def _detect_current_server(self) -> str: ...
     def _fetch_server_context(self, server: str, tier: Optional[str] = None) -> Dict[str, Any]: ...
     def _checkout_via_cache(
@@ -121,7 +120,7 @@ def checkout(
     target_server: str,
     force_sync: bool = False,
     force_space: bool = False,
-    cache_mode: str = "auto",
+    cache_mode: str = DEFAULT_CACHE_MODE,
 ):
     """切换服务器。
 
@@ -136,7 +135,7 @@ def checkout(
     涉及国际服(global) 的切换先尝试尾部差分：大 pak 的数据区通常相同，只按
     Range 取目标服的索引/哈希/尾部，存成可逆字节区间补丁；失败的文件退回整文件下载。
     --force-sync 强制走全量 md5 校验同步兜底。
-    --cache-mode 控制国际服本地缓存策略：auto / patch / full，见 delta。
+    cache_mode 控制国际服本地缓存策略：full / patch / auto，见 delta。
     """
     if target_server not in SERVER_CONFIGS:
         raise ConfigError(t("无效的服务器类型: {server}", server=target_server))
@@ -205,19 +204,21 @@ def resolve_checkout_cache_mode(
     ask: Callable[[], Optional[str]],
     interactive: bool,
 ) -> Optional[str]:
-    """决定本次缓存策略并按需保存默认；ask 由交互层提供。"""
+    """决定本次缓存策略；ask 由交互层提供，询问得到的选择写入用户配置。"""
+    configured = settings.get("checkout.cache_mode") if settings.source("checkout.cache_mode") != "default" else None
     decision = resolve_cache_mode(
         current=deps.current_server(),
         target=target,
         explicit=explicit,
-        saved=deps.checkout_cache_mode(),
+        configured=configured,
         interactive=interactive,
         ask=ask,
     )
-    if decision.explicit_ignored:
-        logger.warning(t("--cache-mode 仅在国际服切换时生效，本次不修改默认"))
     if decision.mode is not None and decision.save:
-        deps.save_checkout_cache_mode(decision.mode)
+        try:
+            settings.set_value("checkout.cache_mode", decision.mode)
+        except ConfigError as e:
+            logger.warning(t("缓存策略未保存: {err}", err=e))
     return decision.mode
 
 

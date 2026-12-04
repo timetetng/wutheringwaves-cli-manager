@@ -311,7 +311,7 @@ class DeltaSwitchTests(unittest.TestCase):
         dest = "Client/Content/HD/data.pak"
         a = self.asset(dest, b"A" * 4096 + b"B" * 2048, b"A" * 4096 + b"C" * 2048)
         src_ctx, dst_ctx = self.ctx([a["src"]]), self.ctx([a["dst"]])
-        checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx)
+        checkout_delta(self.deps.services, "bilibili", "global", src_ctx, dst_ctx, cache_mode="patch")
 
         calls = []
         original = delta_module.safe_file_md5
@@ -321,7 +321,7 @@ class DeltaSwitchTests(unittest.TestCase):
             return original(path)
 
         with patch("ww_manager.commands.checkout.delta.safe_file_md5", side_effect=spy):
-            checkout_delta(self.deps.services, "global", "bilibili", dst_ctx, src_ctx)
+            checkout_delta(self.deps.services, "global", "bilibili", dst_ctx, src_ctx, cache_mode="patch")
 
         # 只允许对补丁输出校验一次；本地源文件的摘要应沿用探测阶段算好的那份
         self.assertEqual(len(calls), 1)
