@@ -16,7 +16,8 @@
 - uv sync 装依赖（uv 项目，不用 pip）
 - uv run ww status 不带 -p 时从游戏目录推断根路径
 - uv run ww checkout bilibili 服务器切换
-- uv run ww download hd、ww resource hd、ww predownload [--apply] 全量下载、单档位安装、增量更新
+- uv run ww download bilibili HD、ww resource hd、ww predownload [--apply] 全量下载、单档位安装、增量更新
+  （download 第一个位置参数是服务器，档位默认 hd）
 - make lint 与 CI 同一套门禁
 - make format 自动修复并格式化
 
@@ -32,7 +33,7 @@ tests/test_layers.py 用 ast 检查 import，越界即失败。config.py 是纯�
 - core.py — WGameManager：状态所有权与对 commands 的一行委托
 - config.py — 三服入口 URL、CDN、资源路径
 - base/errors.py — 异常层级与 as_context
-- base/paths.py — 托管路径常量、清单路径规范化、旧布局迁移表
+- base/paths.py — 托管路径常量、清单路径规范化、游戏目录内路径解析、旧布局迁移表
 - base/fs.py — 游戏目录受限视图、原子写入、reflink 复制
 - base/http.py — 控制面请求、UA、重试
 - base/download.py — 单文件分段下载、批量并行、断点续传、进度
@@ -54,7 +55,7 @@ tests/test_layers.py 用 ast 检查 import，越界即失败。config.py 是纯�
 - incremental/scheduler.py — 应用线程池与多包下载批
 - incremental/run.py — 一次 apply 的运行状态与统计
 - commands/checkout/use_case.py — 换服编排：官/B 走差异缓存，国际服走尾部差分
-- commands/checkout/delta.py — 国际服尾部差分的取区间、可逆补丁与应用
+- commands/checkout/delta.py — 国际服尾部差分：取区间、可逆补丁、区间与编码上限、staging 快照
 - commands/checkout/cache.py — 跨服差异缓存的路径规则
 - commands/checkout/policy.py — 国际服缓存策略的常量与纯决策
 - commands/checkout/api.py — checkout 对装配层暴露的接口
@@ -91,13 +92,15 @@ tests/test_layers.py 用 ast 检查 import，越界即失败。config.py 是纯�
 - `.ww_manager/tiers/<pack>.json` — 档位安装标记
 - `.ww_manager/cache/packs/plan.json` — 已应用的更新历史
 - `.ww_manager/download/packs/` — 待应用的计划与分包传输缓存
-- `.ww_manager/diff_cache/` — 跨服差异缓存
+- `.ww_manager/diff_cache/` — 跨服差异缓存；`staging/` 是 patch 模式覆盖前的源服文件快照
 
 ## 数据约束
 
 - 计划文件由 schema 字段标识；_read_plan 校验 server、tier、{common, tier} 与索引 sha256。
 - 应用成功后基础版本取 common 包的目标版本；目标版本低于本地版本时报错。
 - 三服各有独立的 common 与档位清单，cn 与 bilibili 的 common 同名文件也有 md5 不一致的。
+- checkout 只刷新本次真正覆盖的档位版本，其它档位沿用源服记录；没切换过的档位不能报成已安装。
+- 摘要缓存按 mtime/ctime/size 加首尾各 4 KiB 指纹判新鲜，指纹对不上就重算。
 - docs/ 不参与 ruff。
 
 ## 换服缓存
@@ -105,6 +108,7 @@ tests/test_layers.py 用 ast 检查 import，越界即失败。config.py 是纯�
 - cn↔bilibili 复用 diff_cache 中对方服的完整文件。
 - 涉及 global 时按尾部字节区间差分：.pak 窗口上限 64 MiB，其它文件 8 MiB；无法对齐的文件整文件下载并写入 diff_cache。
 - cache_mode：full 保存完整目标文件（reflink 恢复），patch 只保存区间补丁，auto 按 reflink 支持选择。
+- patch 模式先把待覆盖的源服文件复制到 diff_cache/staging 再下载；快照大小计入磁盘检查，下载结束或失败后清理。
 
 ## 找代码
 
@@ -150,7 +154,8 @@ tests/test_layers.py 用 ast 检查 import，越界即失败。config.py 是纯�
 ### 分支与 PR
 
 - main 只收稳定版本，日常开发在 dev；功能分支从 dev 切出（有时 main 更新则从 main 切，需要 PR 时提醒我快进 dev，最后推 dev 即可），命名 `feat/<主题>` 或 `fix/<主题>`。
-- PR 目标为 dev，CI 通过后才合并；不 force push main。
+- 日常功能 PR 目标为 dev，CI 通过后才合并；不 force push main。
+- 发版走 release/<版本> 分支，PR 目标为 main，合并后推 `v*` 标签；发版 PR 合并前先在本地验证 PyPI 与 AUR 包能构建并安装。
 - dev 只在发布折叠后重置到 main 时使用 push --force-with-lease，重置前保留 backup 分支并确认 git diff 为空。
 - PR 描述包含改动内容、验证命令与结果、影响面与风险、关联 issue。
 - 版本号在 pyproject.toml，PyPI/AUR 包发布由推送 `v*` 标签触发。

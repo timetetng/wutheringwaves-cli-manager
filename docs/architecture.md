@@ -135,6 +135,7 @@ WGameManager 为每个用例保留同名的一行委托，因此方法级测试�
         cache/packs/plan.json                   已应用的更新历史
         download/packs/                         待应用的计划与分包传输缓存
         diff_cache/                             跨服差异缓存
+            staging/                            patch 模式覆盖前的源服文件快照
 
 旧布局（散在游戏根目录的 wwm_* 文件与目录）由 Workspace.migrate() 在管理器初始化时迁移一次：
 
