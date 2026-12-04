@@ -24,6 +24,18 @@ sources = { "ww_manager" = "src/ww_manager" }
 [tool.hatch.build.targets.wheel]
 packages = ["src/ww_manager"]
 
+# sdist 只带构建安装需要的东西；默认按 git 全量收集会把 AGENTS.md、.github、
+# uv.lock 和测试一起打包。仓库 tar 包（AUR 用）不受这里影响。
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/ww_manager",
+    "pyproject.toml",
+    "README.md",
+    "LICENSE",
+]
+# hatchling 会把 native/ 里的 README 当构建相关文件带上，这里明确排掉。
+exclude = ["native"]
+
 [tool.ruff]
 line-length = 120
 target-version = "py313"
