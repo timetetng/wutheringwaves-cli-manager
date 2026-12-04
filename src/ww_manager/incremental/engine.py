@@ -626,7 +626,7 @@ class IncrementalManager:
         progress: Optional[Progress] = None,
         overall_task_id: Optional[TaskID] = None,
     ) -> bool:
-        """复用通用下载器；expected_size <= 0 表示大小未知。"""
+        """复用通用下载器；expected_size <= 0 时只能靠 expected_md5 校验完整性。"""
         self.check_download_space([{"path": dest, "size": expected_size or None}])
         return download_single_file(url, dest, expected_size, progress, overall_task_id, expected_md5=expected_md5)
 

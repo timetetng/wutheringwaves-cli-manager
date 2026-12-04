@@ -263,6 +263,20 @@ class DownloadSegmentTests(unittest.TestCase):
         self.assertFalse(dest.exists())
         self.assertFalse(Path(str(dest) + ".temp").exists())
 
+    def test_unknown_size_without_digest_is_rejected(self):
+        """大小和摘要都没有时无法判断完整性，不能把「文件存在」当成成功。"""
+        dest = self.root / "unverified.pak"
+        self.assertFalse(download_single_file(self.url, dest, 0, expected_md5=None))
+        self.assertFalse(dest.exists())
+
+    def test_unknown_size_still_checks_digest(self):
+        good = self.root / "unknown-good.pak"
+        self.assertTrue(download_single_file(self.url, good, 0, expected_md5=md5(PAYLOAD)))
+        self.assertEqual(good.read_bytes(), PAYLOAD)
+        bad = self.root / "unknown-bad.pak"
+        self.assertFalse(download_single_file(self.url, bad, 0, expected_md5="0" * 32))
+        self.assertFalse(bad.exists())
+
     def test_small_file_skips_segmentation(self):
         dest = self.root / "small.pak"
         data = PAYLOAD[: BLOCK // 2]

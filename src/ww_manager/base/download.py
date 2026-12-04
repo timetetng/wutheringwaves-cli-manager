@@ -684,16 +684,18 @@ def download_single_file(
     def verified() -> bool:
         if not temp_file.is_file():
             return False
-        # expected_size <= 0 表示大小未知：下载完即视为成功。
-        if expected_size <= 0:
-            return True
         try:
-            if temp_file.stat().st_size != expected_size:
-                return False
+            size = temp_file.stat().st_size
         except OSError:
             return False
+        if expected_size > 0 and size != expected_size:
+            return False
         if expected_md5 is None:
-            return True
+            if expected_size > 0:
+                return True
+            # 大小与摘要都不知道时无法判断完整性，不能拿存在当成功。
+            logger.error(f"{dest.name} 下载大小与摘要均未知，拒绝使用无法校验的文件")
+            return False
         digest = verify.safe_file_md5(temp_file)
         if digest is None:
             return False
