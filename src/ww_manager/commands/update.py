@@ -4,18 +4,45 @@ import logging
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
+from urllib.parse import urlsplit
 
 logger = logging.getLogger("WW_Manager")
 
 REPO_SLUG = "wutheringwaves-cli-manager"
 
 
+def remote_repo(url: str) -> Optional[Tuple[str, str]]:
+    """把 remote URL 归一化成 (host, 仓库名)；认不出时返回 None。
+
+    支持 ssh 的 host:owner/repo、ssh://git@host/owner/repo、https://host/owner/repo
+    与本地路径。仓库名去掉 .git 后缀，只取最后一段。
+    """
+    text = url.strip()
+    if not text:
+        return None
+    host = ""
+    if "://" in text:
+        parsed = urlsplit(text)
+        host = parsed.hostname or ""
+        path = parsed.path
+    elif "@" in text.split("/")[0] and ":" in text.split("/")[0]:
+        # git@github.com:owner/repo.git
+        head, _, path = text.partition(":")
+        host = head.partition("@")[2]
+    else:
+        path = text
+    name = path.rstrip("/").rsplit("/", 1)[-1]
+    if name.endswith(".git"):
+        name = name[: -len(".git")]
+    return (host.lower(), name) if name else None
+
+
 def is_ww_manager_repo(path: Path) -> bool:
     """检查目录是否为 ww-manager 源码仓库，避免在其它 git 仓库误拉代码。
 
-    认 remote URL 里的仓库名，而不是「长得像不像本仓库」——用户同时开着别的
-    git 项目时，按目录名猜会拉错仓。
+    只认 remote URL 里的仓库名完全相同；fork 或自建镜像换个 host 又换了仓库名时
+    不再升级源码，改走其它安装方式的判断。
     """
     try:
         result = subprocess.run(
@@ -24,9 +51,12 @@ def is_ww_manager_repo(path: Path) -> bool:
             text=True,
             timeout=10,
         )
-        return REPO_SLUG in result.stdout
     except Exception:
         return False
+    if result.returncode != 0:
+        return False
+    repo = remote_repo(result.stdout)
+    return repo is not None and repo[1] == REPO_SLUG
 
 
 def find_source_repo() -> Optional[Path]:

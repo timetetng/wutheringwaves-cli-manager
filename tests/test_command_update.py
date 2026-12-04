@@ -24,6 +24,21 @@ class RepoDetectionTests(unittest.TestCase):
         with patch.object(update.subprocess, "run", return_value=done):
             self.assertFalse(update.is_ww_manager_repo(Path("/tmp/x")))
 
+    def test_repo_name_substring_is_not_enough(self):
+        done = subprocess.CompletedProcess([], 0, stdout="git@github.com:x/wutheringwaves-cli-manager-docs.git\n")
+        with patch.object(update.subprocess, "run", return_value=done):
+            self.assertFalse(update.is_ww_manager_repo(Path("/tmp/x")))
+
+    def test_https_remote_with_suffix_is_recognised(self):
+        done = subprocess.CompletedProcess([], 0, stdout="https://github.com/x/wutheringwaves-cli-manager.git\n")
+        with patch.object(update.subprocess, "run", return_value=done):
+            self.assertTrue(update.is_ww_manager_repo(Path("/tmp/x")))
+
+    def test_failed_git_call_is_rejected(self):
+        done = subprocess.CompletedProcess([], 2, stdout="", stderr="not a git repository")
+        with patch.object(update.subprocess, "run", return_value=done):
+            self.assertFalse(update.is_ww_manager_repo(Path("/tmp/x")))
+
     def test_git_failure_is_not_an_error(self):
         with patch.object(update.subprocess, "run", side_effect=OSError("no git")):
             self.assertFalse(update.is_ww_manager_repo(Path("/tmp/x")))
