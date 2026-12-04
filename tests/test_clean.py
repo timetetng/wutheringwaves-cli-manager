@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
 from typer.testing import CliRunner
 
+from ww_manager.base import settings
 from ww_manager.base.errors import ConfigError
 from ww_manager.cli import app
 from ww_manager.commands import clean, interactive
@@ -314,6 +315,11 @@ class CleanCommandTests(unittest.TestCase):
         self.start_patch(
             "ww_manager.cli.load_app_config",
             return_value={"default_path": str(self.root)},
+        )
+        real_get = settings.get
+        self.start_patch(
+            "ww_manager.base.settings.get",
+            side_effect=lambda key: str(self.root) if key == "default_path" else real_get(key),
         )
 
     def start_patch(self, target, **kwargs):
