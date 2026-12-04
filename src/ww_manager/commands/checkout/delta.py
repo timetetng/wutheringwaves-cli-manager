@@ -24,7 +24,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol, Tuple
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, urljoin, urlsplit
 
 from ww_manager.base.errors import ConfigError, NetworkError
 from ww_manager.base.fs import reflink_or_copy, supports_reflink
@@ -654,19 +654,41 @@ def _restore_from_cache(
     return kept or "cache"
 
 
-def _patch_available(services: DeltaServices, src: str, dst: str, dest: str) -> bool:
-    """两个方向任一份补丁文件存在（不校内容）。"""
-    return _patch_path(services, src, dst, dest).is_file() or _patch_path(services, dst, src, dest).is_file()
+def _patch_covers(services: DeltaServices, dest: str, src: str, dst: str, src_map: dict, dst_map: dict) -> bool:
+    """补丁文件存在且记录的两个摘要分别对应现版本才算可用。
+
+    只校验结构、摘要与区间列表，不解码区间：补丁真的坏了，应用阶段会回退
+    整文件下载，这里只避免把明显对不上的旧补丁算进「切回不用下载」。
+    """
+    wanted = {src: (src_map.get(dest) or {}).get("md5"), dst: (dst_map.get(dest) or {}).get("md5")}
+    for a, b in ((src, dst), (dst, src)):
+        path = _patch_path(services, a, b, dest)
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("schema") != PATCH_SCHEMA:
+            continue
+        if not isinstance(data.get("ranges"), list):
+            continue
+        if data.get("src_md5") != wanted[a] or data.get("dst_md5") != wanted[b]:
+            continue
+        return True
+    return False
 
 
-def _reverse_estimate(services: DeltaServices, src: str, dst: str, src_map: dict, diff: List[str]) -> Tuple[int, int]:
-    """切回源服要重新下载的文件数与字节数：既无本地副本也无补丁，且本地已不是源服版本。"""
+def _reverse_estimate(
+    services: DeltaServices, src: str, dst: str, src_map: dict, dst_map: dict, diff: List[str]
+) -> Tuple[int, int]:
+    """切回源服要重新下载的文件数与字节数：既无本地副本也无有效补丁，且本地已不是源服版本。"""
     count = 0
     total = 0
     for dest in diff:
         if _full_cache_path(services, src, dest).is_file():
             continue
-        if _patch_available(services, src, dst, dest):
+        if _patch_covers(services, dest, src, dst, src_map, dst_map):
             continue
         source = src_map.get(dest)
         if not source:
@@ -730,11 +752,16 @@ def _select_resource_cdn(dst_ctx: Dict[str, Any]) -> None:
     if not isinstance(dest, str) or not dest:
         return
     size = int(sample["size"])
-    res_base = dst_ctx.get("res_base") or ""
     candidates = [cdn for cdn, _url in index_sources(info)]
     if len(candidates) <= 1:
         return
-    urls = [(cdn, quote(urljoin(cdn, f"{res_base}/{dest}"), safe=":/")) for cdn in candidates]
+    # 档位包在自己的 baseUrl 下，只能取清单给的路径；公共资源没有 url，按资源根拼。
+    sample_url = sample.get("url")
+    if isinstance(sample_url, str) and sample_url:
+        target_path = urlsplit(sample_url).path
+    else:
+        target_path = f"{dst_ctx.get('res_base') or ''}/{dest}"
+    urls = [(cdn, quote(urljoin(cdn, target_path), safe=":/")) for cdn in candidates]
     want = min(CDN_SAMPLE_BYTES, size) - 1
 
     def measure(url: str) -> float:
@@ -806,7 +833,7 @@ def checkout_delta(
         if use_full:
             if _full_cache_path(services, dst, dest).is_file():
                 target_cached += 1
-        elif _patch_path(services, src, dst, dest).is_file() or _patch_path(services, dst, src, dest).is_file():
+        elif _patch_covers(services, dest, src, dst, src_map, dst_map):
             target_cached += 1
     if target_cached:
         logger.info(f"{src} -> {dst}: 应用缓存中...（{target_cached}/{len(diff_or_new)} 个差异文件已有缓存）")
@@ -816,7 +843,8 @@ def checkout_delta(
         pending_reverse = [
             dest
             for dest in diff_or_new
-            if not _full_cache_path(services, src, dest).is_file() and not _patch_available(services, src, dst, dest)
+            if not _full_cache_path(services, src, dest).is_file()
+            and not _patch_covers(services, dest, src, dst, src_map, dst_map)
         ]
         if pending_reverse:
             logger.info(
@@ -1073,7 +1101,7 @@ def checkout_delta(
     if not use_full:
         if kept_patch or kept_full:
             logger.info(f"已为{SERVER_NAMES.get(src, src)}保存 {kept_patch} 个差异补丁、{kept_full} 个完整文件")
-        count, total = _reverse_estimate(services, src, dst, src_map, diff_or_new)
+        count, total = _reverse_estimate(services, src, dst, src_map, dst_map, diff_or_new)
         if count:
             logger.info(f"切回{SERVER_NAMES.get(src, src)}时仍需重新下载 {count} 个文件（约 {total / 2**30:.1f} GiB）")
     # 先落 launcher 配置，再写纯书签型的 manifest；磁盘满时不能让 manifest

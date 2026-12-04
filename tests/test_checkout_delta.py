@@ -14,12 +14,16 @@ from ww_manager.commands.checkout import delta as delta_module
 from ww_manager.commands.checkout.delta import (
     MAX_PATCH_ENCODED,
     MAX_PATCH_RANGES,
+    PATCH_SCHEMA,
     DeltaContext,
     DeltaServices,
     _apply_patch,
     _diff_ranges,
     _encode_ranges,
+    _patch_covers,
+    _patch_path,
     _patch_worth_it,
+    _save_patch,
     checkout_delta,
 )
 
@@ -154,6 +158,108 @@ class PatchBudgetTests(unittest.TestCase):
         ranges = [(index * 4096, b"a" * 64, b"b" * 64) for index in range(8)]
 
         self.assertTrue(_patch_worth_it(ranges, 512, 1 << 30))
+
+
+class PatchCoverageTests(unittest.TestCase):
+    """回程估算只认摘要对得上现版本的补丁，旧补丁不能算成「切回不用下载」。"""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="ww-delta-cover-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.services = DeltaServices(
+            context=DeltaContext(self.root / "game", self.root / "cache", None),
+            transfer=None,  # type: ignore[arg-type]
+            source=None,  # type: ignore[arg-type]
+            config=None,  # type: ignore[arg-type]
+        )
+        self.src_map = {"a.pak": {"dest": "a.pak", "size": 4, "md5": "1111"}}
+        self.dst_map = {"a.pak": {"dest": "a.pak", "size": 4, "md5": "2222"}}
+
+    def save(self, a: str, b: str, src_md5: str, dst_md5: str) -> None:
+        _save_patch(
+            self.services,
+            a,
+            b,
+            "a.pak",
+            {
+                "schema": PATCH_SCHEMA,
+                "size": 4,
+                "md5": dst_md5,
+                "src_md5": src_md5,
+                "dst_md5": dst_md5,
+                "ranges": [],
+            },
+        )
+
+    def covers(self) -> bool:
+        return _patch_covers(self.services, "a.pak", "bilibili", "global", self.src_map, self.dst_map)
+
+    def test_matching_patch_counts_as_cached(self):
+        self.save("bilibili", "global", "1111", "2222")
+
+        self.assertTrue(self.covers())
+
+    def test_reverse_direction_patch_also_counts(self):
+        self.save("global", "bilibili", "2222", "1111")
+
+        self.assertTrue(self.covers())
+
+    def test_stale_patch_is_ignored(self):
+        self.save("bilibili", "global", "old", "new")
+
+        self.assertFalse(self.covers())
+
+    def test_corrupt_patch_is_ignored(self):
+        path = _patch_path(self.services, "bilibili", "global", "a.pak")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{not json", encoding="utf-8")
+
+        self.assertFalse(self.covers())
+
+
+class CdnSelectionTests(unittest.TestCase):
+    """资源 CDN 采样必须按清单给的路径走，档位包不在公共资源根下。"""
+
+    def sample(self, item: dict) -> list:
+        ctx = {"info": {"cdnList": []}, "res_base": "files", "resource": [item]}
+        seen: list = []
+
+        def fake_range(url, start, end, **_kwargs):
+            seen.append(url)
+            return b"\0" * (end - start + 1)
+
+        with (
+            patch.object(
+                delta_module,
+                "index_sources",
+                return_value=[("https://a.example/", ""), ("https://b.example/", "")],
+            ),
+            patch.object(delta_module, "request_range", side_effect=fake_range),
+        ):
+            delta_module._select_resource_cdn(ctx)
+        return seen
+
+    def test_tier_pack_uses_its_own_base_path(self):
+        seen = self.sample(
+            {
+                "dest": "Client/Content/HD/pak.pak",
+                "size": delta_module.CDN_SAMPLE_BYTES,
+                "url": "https://cdn.example/zip/Client/Content/HD/pak.pak",
+            }
+        )
+
+        self.assertTrue(seen)
+        for url in seen:
+            self.assertIn("/zip/Client/Content/HD/pak.pak", url)
+            self.assertNotIn("/files/Client/Content/HD/pak.pak", url)
+
+    def test_common_resource_falls_back_to_resource_root(self):
+        seen = self.sample({"dest": "Client/Content/Paks/base.pak", "size": delta_module.CDN_SAMPLE_BYTES})
+
+        self.assertTrue(seen)
+        for url in seen:
+            self.assertIn("/files/Client/Content/Paks/base.pak", url)
 
 
 class DeltaSwitchTests(unittest.TestCase):
