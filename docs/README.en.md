@@ -154,6 +154,7 @@ ww resource --help
 ```bash
 ww config lang en            # switch the UI to English; values are zh and en
 ww config download.workers 12
+ww config checkout.cache_mode patch   # global cache mode: full, patch or auto
 ww config --unset lang
 ```
 
@@ -167,12 +168,12 @@ On Linux x86_64 incremental updates use a native applier, [krpatch](native/krpat
 
 ## Server switching and cache modes
 
-All three servers share most of the game body, and a cached switch takes seconds. The first switch between the Chinese servers and `global` (`checkout` to `global`, or back to `cn` / `bilibili`) opens a cache-mode menu:
+All three servers share most of the game body, and a cached switch takes seconds. The global cache mode comes from `ww config checkout.cache_mode` and defaults to `full`; the first switch between the Chinese servers and `global` (`checkout` to `global`, or back to `cn` / `bilibili`) opens a menu to choose it and saves the choice, unless it is already configured:
 
 - `full` keeps both servers' complete caches, fastest to switch, **seconds**, using little extra space on filesystems with reflink support (such as btrfs) and close to a full copy otherwise;
 - `patch` (experimental) keeps only patches and necessary whole files, uses less disk after the switch, and is slower, **minutes**; the files it overwrites are copied into a staging directory first, so on filesystems without reflink `full` is the better choice;
-- `auto` chooses by filesystem. The choice is saved in the game directory and reused;
-- pass `--cache-mode` on switches involving the global server to override and update the default.
+- `auto` chooses by filesystem;
+- pass `--cache-mode` to override this run only; later switches use `ww config checkout.cache_mode`.
 
 ## Further documentation
 

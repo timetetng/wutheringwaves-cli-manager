@@ -154,6 +154,7 @@ ww resource --help
 ```bash
 ww config lang en            # 切换英文界面，取值 zh 或 en
 ww config download.workers 12
+ww config checkout.cache_mode patch   # 国际服缓存策略，取值 full、patch、auto
 ww config --unset lang
 ```
 
@@ -167,12 +168,12 @@ Linux x86_64 上的增量更新默认使用原生应用器 [krpatch](native/krpa
 
 ## 换服与缓存策略
 
-三服共用大部分游戏本体，命中缓存时切换为秒级。国服与国际服之间第一次切换（`checkout` 到 `global`，或从 `global` 切回官/B 服）会弹出缓存策略菜单：
+三服共用大部分游戏本体，命中缓存时切换为秒级。国际服的缓存策略由 `ww config checkout.cache_mode` 决定，默认 `full`；国服与国际服之间第一次切换（`checkout` 到 `global`，或从 `global` 切回官/B 服）且没有显式配置过时，会弹出菜单选择并写入配置：
 
 - `full` 保留两服完整缓存，切换最快，**秒级**，在支持 reflink 的文件系统（如 btrfs）上额外占用较小，其他文件系统会接近完整文件大小；
 - `patch`（实验性）只保留补丁和必要整文件，切换完成后磁盘占用较小，切换较慢，**分钟级**；切换过程中会把待覆盖的源服文件整份复制到暂存目录，非 reflink 文件系统不如直接使用 `full`；
 - `auto` 按文件系统自动选择；
-- 切换时传 `--cache-mode` 可覆盖并修改默认。
+- 切换时传 `--cache-mode` 只覆盖本次，之后用 `ww config checkout.cache_mode` 修改默认。
 
 ## 详细文档
 

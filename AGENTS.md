@@ -91,7 +91,6 @@ tests/test_layers.py 用 ast 检查 import，越界即失败。config.py 是纯�
 游戏根目录下只有 .ww_manager/ 属于本工具；launcherDownloadConfig.json 是游戏原生文件，工具读写但不拥有。
 
 - `.ww_manager/state.json` — 各包版本、active_tier、incomplete 标记
-- `.ww_manager/checkout_cache_mode.json` — 国际服缓存策略
 - `.ww_manager/md5_cache.json`、`md5_cache_resource_<tier>.json` — 文件摘要缓存
 - `.ww_manager/tiers/<pack>.json` — 档位安装标记
 - `.ww_manager/cache/packs/plan.json` — 已应用的更新历史
@@ -112,7 +111,7 @@ tests/test_layers.py 用 ast 检查 import，越界即失败。config.py 是纯�
 
 - cn↔bilibili 复用 diff_cache 中对方服的完整文件。
 - 涉及 global 时按尾部字节区间差分：.pak 窗口上限 64 MiB，其它文件 8 MiB；无法对齐的文件整文件下载并写入 diff_cache。
-- cache_mode：full 保存完整目标文件（reflink 恢复），patch 只保存区间补丁，auto 按 reflink 支持选择。
+- cache_mode 由 ww config checkout.cache_mode 设置，默认 full：full 保存完整目标文件（reflink 恢复），patch 只保存区间补丁，auto 按 reflink 支持选择。
 - patch 模式先把待覆盖的源服文件复制到 diff_cache/staging 再下载；快照大小计入磁盘检查，下载结束或失败后清理。
 
 ## 找代码

@@ -137,7 +137,6 @@ WGameManager 为每个用例保留同名的一行委托，因此方法级测试�
 
     <game>/.ww_manager/
         state.json                              档位、分包版本、incomplete 标记
-        checkout_cache_mode.json                 国际服缓存策略
         md5_cache.json                          全量校验摘要缓存
         md5_cache_resource_{sd,hd,uhd}.json     按档位的摘要缓存
         tiers/{common,sd,hd,uhd}.json            档位安装标记
