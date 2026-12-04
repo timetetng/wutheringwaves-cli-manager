@@ -16,7 +16,7 @@ from ww_manager.base.download import sweep_stale_temp
 from ww_manager.base.errors import ConfigError, NetworkError, WWError, as_context
 from ww_manager.base.fs import replace_with_file
 from ww_manager.base.paths import SERVER_DIFF_CACHE_VERSION
-from ww_manager.base.paths import resource_rel_path as _resource_rel_path
+from ww_manager.base.paths import game_path as _game_path
 from ww_manager.commands.checkout.cache import server_cache_path
 from ww_manager.commands.checkout.delta import DeltaContext, DeltaServices, checkout_delta
 from ww_manager.commands.checkout.policy import resolve_cache_mode
@@ -320,7 +320,7 @@ def _checkout_via_cache(deps: CheckoutDeps, src: str, dst: str, src_ctx, dst_ctx
         item = dst_map[dest]
         cache = deps._server_cache_path(dst, dest)
         if reset_cache or deps._safe_md5(cache) != item["md5"]:
-            pending.append({"path": deps.game_folder / _resource_rel_path(dest), "size": int(item["size"])})
+            pending.append({"path": _game_path(deps.game_folder, dest), "size": int(item["size"])})
     # 在清缓存、备份或恢复第一个游戏文件之前拒绝明显不足的下载。
     deps._check_download_space(pending, force_space)
     if reset_cache and major is not None:
@@ -342,7 +342,7 @@ def _checkout_via_cache(deps: CheckoutDeps, src: str, dst: str, src_ctx, dst_ctx
         dst_cache = deps._server_cache_path(dst, d)
         if dst_cache.exists() and deps._safe_md5(dst_cache) == item["md5"]:
             # 缓存命中：本地恢复。用临时文件 + 原子替换，中断时不会留半截游戏文件。
-            dest_path = deps.game_folder / _resource_rel_path(d)
+            dest_path = _game_path(deps.game_folder, d)
             replace_with_file(dst_cache, dest_path)
             deps.md5_cache.set(dest_path, item["md5"])
             restored += 1
@@ -418,7 +418,7 @@ def _backup_src_to_cache(deps: CheckoutDeps, src: str, dest: str, item: Optional
 
     缓存存在时按清单 md5 判断是否有效；重建前确认游戏目录里的文件确实是源服版本。
     """
-    game_path = deps.game_folder / _resource_rel_path(dest)
+    game_path = _game_path(deps.game_folder, dest)
     if not game_path.is_file():
         return
     cache_path = deps._server_cache_path(src, dest)
@@ -433,7 +433,7 @@ def _backup_src_to_cache(deps: CheckoutDeps, src: str, dest: str, item: Optional
 
 def _isolate_src_only(deps: CheckoutDeps, src: str, dest: str) -> None:
     """仅源服存在的文件：切到目标服后不再需要，备份进缓存并从游戏目录移除。"""
-    game_path = deps.game_folder / _resource_rel_path(dest)
+    game_path = _game_path(deps.game_folder, dest)
     if not game_path.is_file():
         return
     cache_path = deps._server_cache_path(src, dest)
@@ -462,7 +462,7 @@ def _download_diff_dst(deps: CheckoutDeps, dst: str, to_download, dst_ctx, *, fo
         tasks.append(
             {
                 "url": url,
-                "path": deps.game_folder / _resource_rel_path(d),
+                "path": _game_path(deps.game_folder, d),
                 "size": size,
                 "md5": _md5,
                 "_dest": d,

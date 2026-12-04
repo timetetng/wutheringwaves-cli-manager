@@ -21,6 +21,7 @@ from rich.progress import BarColumn, Progress, TextColumn, TimeRemainingColumn
 
 from ww_manager.base.errors import ConfigError, IncrementalError, NetworkError, WWError
 from ww_manager.base.paths import STATE
+from ww_manager.base.paths import game_path as _game_path
 from ww_manager.base.paths import resource_rel_path as _resource_rel_path
 from ww_manager.base.verify import check_files
 from ww_manager.game.hashes import MD5Cache
@@ -214,7 +215,7 @@ def sync_files(
 
         def _base_path(item):
             try:
-                return deps.game_folder / _resource_rel_path(item["dest"])
+                return _game_path(deps.game_folder, item["dest"])
             except IncrementalError as e:
                 raise ConfigError(f"非法基础资源路径: {item['dest']}") from e
 

@@ -28,7 +28,7 @@ from urllib.parse import quote, urljoin
 from ww_manager.base.errors import ConfigError, NetworkError
 from ww_manager.base.fs import reflink_or_copy, supports_reflink
 from ww_manager.base.http import request_range
-from ww_manager.base.paths import SERVER_DIFF_CACHE_VERSION, resource_rel_path
+from ww_manager.base.paths import SERVER_DIFF_CACHE_VERSION, game_path, resource_rel_path
 from ww_manager.base.verify import check_files, safe_file_md5
 from ww_manager.commands.checkout.cache import server_cache_path
 from ww_manager.commands.checkout.policy import CACHE_MODES
@@ -97,7 +97,7 @@ def _safe_md5(context: DeltaContext, path: Path) -> Optional[str]:
 
 
 def _resource_path(game_folder: Path, dest: str) -> Path:
-    return game_folder / resource_rel_path(dest)
+    return game_path(game_folder, dest)
 
 
 def _md5_prefix(path: Path, length: int) -> str:

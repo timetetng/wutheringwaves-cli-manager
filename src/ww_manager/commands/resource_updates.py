@@ -21,6 +21,7 @@ from ww_manager.base.paths import (
     TIER_CONTENT_DIRS,
     VERSION_INFO,
 )
+from ww_manager.base.paths import game_path as _game_path
 from ww_manager.base.verify import check_files
 from ww_manager.incremental import (
     APPLY_MAX_WORKERS,
@@ -204,7 +205,7 @@ class PackIncrementalManager(IncrementalManager):
                 candidates = [self.download_dir / _resource_rel_path(dest)]
             else:
                 candidates = [
-                    self.game_folder / _resource_rel_path(dest),
+                    _game_path(self.game_folder, dest),
                     self._get_staged_complete_path(self.download_dir, dest),
                 ]
             entries += [(f"{index}-{slot}", path, item["size"], item["md5"]) for slot, path in enumerate(candidates)]
@@ -245,7 +246,7 @@ class PackIncrementalManager(IncrementalManager):
     def _apply_delete_files(self, delete_files):
         # 只数普通文件：父类会跳过目录与非法路径，用 exists() 计数会把目录算成
         # 「该删却没删」，整次 apply 因此被判定失败。
-        existing = sum((self.game_folder / _resource_rel_path(dest)).is_file() for dest in delete_files)
+        existing = sum(_game_path(self.game_folder, dest).is_file() for dest in delete_files)
         removed = super()._apply_delete_files(delete_files)
         if removed != existing:
             raise IncrementalError(f"{self.pack_name} 废弃资源未能全部删除，未登记新版本")

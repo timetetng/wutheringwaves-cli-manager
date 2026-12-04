@@ -166,7 +166,7 @@ class CheckoutTierMergeTests(unittest.TestCase):
         self.deps = FakeDeps(self.root)
 
     def game(self, dest: str) -> Path:
-        return self.deps.game_folder / use_case._resource_rel_path(dest)
+        return use_case._game_path(self.deps.game_folder, dest)
 
     def test_tier_pack_enters_diff_set_with_pack_url(self):
         common = "Client/Saved/Config/Engine.ini"

@@ -102,7 +102,7 @@ class CheckoutCacheTestCase(unittest.TestCase):
         self.deps = FakeDeps(self.root)
 
     def game(self, dest: str) -> Path:
-        return self.deps.game_folder / use_case._resource_rel_path(dest)
+        return use_case._game_path(self.deps.game_folder, dest)
 
     def cache(self, server: str, dest: str) -> Path:
         return self.deps._server_cache_path(server, dest)

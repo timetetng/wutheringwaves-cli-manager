@@ -45,6 +45,7 @@ from ww_manager.base.paths import (
     TIER_CONTENT_DIRS,
     VERSION_INFO,
 )
+from ww_manager.base.paths import game_path as _game_path
 from ww_manager.base.paths import is_diff_resource as _is_diff_resource
 from ww_manager.base.paths import resource_rel_path as _resource_rel_path
 from ww_manager.base.verify import check_files, file_matches, file_md5
@@ -399,7 +400,7 @@ class IncrementalManager:
                 (
                     item["dest"],
                     [
-                        self.game_folder / _resource_rel_path(item["dest"]),
+                        _game_path(self.game_folder, item["dest"]),
                         self._get_staged_complete_path(self.download_dir, item["dest"]),
                     ],
                     int(item["size"]),
@@ -557,7 +558,7 @@ class IncrementalManager:
             for item in complete_files:
                 expected_size = int(item["size"])
                 expected_md5 = item["md5"]
-                game_path = self.game_folder / _resource_rel_path(item["dest"])
+                game_path = _game_path(self.game_folder, item["dest"])
                 staged_path = self._get_staged_complete_path(download_dir, item["dest"])
 
                 # 同上：两处校验结论都来自预检那一遍。
@@ -678,7 +679,7 @@ class IncrementalManager:
                 dest = item["dest"]
                 expected_size = int(item["size"])
                 expected_md5 = item["md5"]
-                game_path = self.game_folder / _resource_rel_path(dest)
+                game_path = _game_path(self.game_folder, dest)
                 staged_path = resolve_staged(dest)
                 progress.update(task_id, description=f"[bold cyan]{tag}{noun}: {Path(dest).name[:60]}")
 
@@ -973,14 +974,14 @@ class IncrementalManager:
         dst_by_md5 = {d["md5"]: d for d in dst_files}
         all_dst_done = True
         for dst_info in dst_files:
-            dst_full = self.game_folder / _resource_rel_path(dst_info["dest"])
+            dst_full = _game_path(self.game_folder, dst_info["dest"])
             if not dst_full.exists() or dst_full.stat().st_size != int(dst_info["size"]):
                 all_dst_done = False
                 break
         if all_dst_done:
             # 大小匹配，抽样第一个文件做 MD5 确认，避免在跳过路径上重复校验所有 dstFiles。
             set_status("校验目标文件")
-            first_dst_full = self.game_folder / _resource_rel_path(dst_files[0]["dest"])
+            first_dst_full = _game_path(self.game_folder, dst_files[0]["dest"])
             if _calculate_file_md5(first_dst_full) == dst_files[0]["md5"]:
                 log_info(f"所有文件已为目标版本，跳过 {len(dst_files)} 个文件")
                 return krpdiff_name, "skipped"
@@ -1000,7 +1001,7 @@ class IncrementalManager:
         first_src = src_files[0]
         first_src_path = first_src["dest"]
         first_src_md5 = first_src["md5"]
-        first_src_full = self.game_folder / _resource_rel_path(first_src_path)
+        first_src_full = _game_path(self.game_folder, first_src_path)
         backup_path = _backup_path(first_src_full)
 
         # 只计算一次 MD5，缓存复用
@@ -1625,7 +1626,7 @@ class IncrementalManager:
                 [
                     (
                         item["dest"],
-                        self.game_folder / _resource_rel_path(item["dest"]),
+                        _game_path(self.game_folder, item["dest"]),
                         int(item["size"]),
                         item["md5"],
                     )
@@ -1692,7 +1693,7 @@ class IncrementalManager:
                 item = game_res_map.get(dest)
                 if not item:
                     return False, dest, 0
-                final_path = self.game_folder / _resource_rel_path(dest)
+                final_path = _game_path(self.game_folder, dest)
                 staged_path = self._get_repair_download_path(dest)
                 expected_md5 = item["md5"]
                 expected_size = int(item["size"])

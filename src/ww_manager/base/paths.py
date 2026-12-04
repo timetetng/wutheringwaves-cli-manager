@@ -3,13 +3,13 @@
 除游戏原生的 launcherDownloadConfig.json 外，本工具的文件都在 TOOL_DIR 下；
 旧布局的迁移表也在本模块，执行见 ww_manager.base.fs.Workspace.migrate。
 
-清单路径的规范化（拒绝绝对路径、..、Windows 盘符）在这里；软链接检查属于
-ww_manager.base.fs。
+清单路径的规范化（拒绝绝对路径、..、Windows 盘符）与落到游戏目录的入口在
+这里；工具托管文件的软链接检查属于 ww_manager.base.fs。
 """
 
 from pathlib import Path, PurePosixPath
 
-from ww_manager.base.errors import IncrementalError
+from ww_manager.base.errors import ConfigError, IncrementalError
 
 # 工具私有目录：游戏根目录下唯一属于本工具的条目。
 TOOL_DIR = ".ww_manager"
@@ -102,6 +102,20 @@ def resource_rel_path(dest: str) -> Path:
     if not normalized or ".." in rel_path.parts or (rel_path.parts and rel_path.parts[0].endswith(":")):
         raise IncrementalError(f"非法资源路径: {dest}")
     return Path(*rel_path.parts)
+
+
+def game_path(root: Path, dest: str) -> Path:
+    """把清单里的 dest 落到游戏目录，解析后跑出游戏目录的路径一律拒绝。
+
+    游戏目录内部的软链接照常可用（把整包目录链到其它磁盘是常见做法），
+    这里只挡住解析结果落在游戏目录之外的路径。
+    """
+    base = Path(root).resolve()
+    path = base / resource_rel_path(dest)
+    resolved = path.resolve()
+    if resolved != base and base not in resolved.parents:
+        raise ConfigError(f"拒绝操作游戏目录之外的路径: {path} -> {resolved}")
+    return path
 
 
 # 旧版散落在游戏根目录的托管文件 → 新位置。迁移只做一次，见 Workspace.migrate()。
