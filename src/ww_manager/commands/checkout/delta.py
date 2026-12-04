@@ -29,6 +29,7 @@ from urllib.parse import quote, urljoin, urlsplit
 from ww_manager.base.errors import ConfigError, NetworkError
 from ww_manager.base.fs import reflink_or_copy, supports_reflink
 from ww_manager.base.http import request_range
+from ww_manager.base.i18n import t
 from ww_manager.base.paths import SERVER_DIFF_CACHE_VERSION, game_path, resource_rel_path
 from ww_manager.base.verify import check_files, safe_file_md5
 from ww_manager.commands.checkout.cache import server_cache_path
@@ -111,7 +112,7 @@ def _md5_prefix(path: Path, length: int) -> str:
         while left:
             block = f.read(min(8 << 20, left))
             if not block:
-                raise ConfigError(f"读取本地文件失败: {path}")
+                raise ConfigError(t("读取本地文件失败: {path}", path=path))
             h.update(block)
             left -= len(block)
     return h.hexdigest()
@@ -124,7 +125,7 @@ def _md5_prefix_plus(path: Path, prefix: int, tail: bytes) -> str:
         while left:
             block = f.read(min(8 << 20, left))
             if not block:
-                raise ConfigError(f"读取本地文件失败: {path}")
+                raise ConfigError(t("读取本地文件失败: {path}", path=path))
             h.update(block)
             left -= len(block)
     h.update(tail)
@@ -136,7 +137,7 @@ def _probe_range(url: str, start: int, end: int, deadline: Optional[float] = Non
     if deadline is not None:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise NetworkError("目标服探测超时")
+            raise NetworkError(t("目标服探测超时"))
         timeout = min(timeout, remaining)
     return request_range(url, start, end, timeout=timeout, retries=PROBE_RETRIES)
 
@@ -205,7 +206,7 @@ def _diff_ranges(local: Path, offset: int, target_tail: bytes) -> Optional[List[
         f.seek(offset)
         local_tail = f.read(len(target_tail))
     if len(local_tail) != len(target_tail):
-        raise ConfigError("本地文件尾部长度与目标不一致")
+        raise ConfigError(t("本地文件尾部长度与目标不一致"))
     for base in range(0, len(target_tail), CHUNK):
         src_chunk = local_tail[base : base + CHUNK]
         dst_chunk = target_tail[base : base + CHUNK]
@@ -263,15 +264,15 @@ def _encode_ranges(ranges: List[Tuple[int, bytes, bytes]]) -> List[dict]:
 
 def _decode_ranges(items: Any) -> List[Tuple[int, bytes, bytes]]:
     if not isinstance(items, list):
-        raise ConfigError("补丁区间格式损坏")
+        raise ConfigError(t("补丁区间格式损坏"))
     out = []
     for item in items:
         if not isinstance(item, dict) or not isinstance(item.get("o"), int):
-            raise ConfigError("补丁区间格式损坏")
+            raise ConfigError(t("补丁区间格式损坏"))
         try:
             out.append((item["o"], base64.b64decode(item["s"]), base64.b64decode(item["d"])))
         except Exception as e:
-            raise ConfigError(f"补丁区间编码损坏: {e}") from e
+            raise ConfigError(t("补丁区间编码损坏: {e}", e=e)) from e
     return out
 
 
@@ -332,19 +333,19 @@ def _apply_patch(path: Path, patch: dict, forward: bool, current_md5: Optional[s
         ranges = patch.get("_ranges") or _decode_ranges(patch["ranges"])
         source_md5, target_md5 = (src_md5, dst_md5) if forward else (dst_md5, src_md5)
         if any(len(old) != len(new) for _offset, old, new in ranges):
-            logger.debug(f"补丁改写了文件长度，放弃补丁 {path}")
+            logger.debug(t("补丁改写了文件长度，放弃补丁 {path}", path=path))
             return False
         current = current_md5 or safe_file_md5(path)
         if current == target_md5:
             return True
         if current != source_md5:
-            logger.debug(f"本地摘要与补丁源不符，放弃补丁 {path}")
+            logger.debug(t("本地摘要与补丁源不符，放弃补丁 {path}", path=path))
             return False
         if not path.is_file() or path.stat().st_size != size:
-            logger.debug(f"本地文件不是补丁写成时的版本，放弃补丁 {path}")
+            logger.debug(t("本地文件不是补丁写成时的版本，放弃补丁 {path}", path=path))
             return False
     except (KeyError, TypeError, ValueError, OSError, ConfigError) as e:
-        logger.warning(f"补丁结构损坏，改整文件下载 {path}: {e}")
+        logger.warning(t("补丁结构损坏，改整文件下载 {path}: {e}", path=path, e=e))
         return False
 
     tmp = path.with_name(path.name + ".wwdelta.tmp")
@@ -355,16 +356,16 @@ def _apply_patch(path: Path, patch: dict, forward: bool, current_md5: Optional[s
                 old, new = (source, target) if forward else (target, source)
                 f.seek(offset)
                 if f.read(len(old)) != old:
-                    raise ConfigError("补丁源字节与本地文件不符")
+                    raise ConfigError(t("补丁源字节与本地文件不符"))
                 f.seek(offset)
                 f.write(new)
         if safe_file_md5(tmp) != target_md5:
-            logger.debug(f"补丁写入后摘要不符，放弃补丁 {path}")
+            logger.debug(t("补丁写入后摘要不符，放弃补丁 {path}", path=path))
             return False
         os.replace(tmp, path)
         return True
     except (OSError, ConfigError, ValueError) as e:
-        logger.warning(f"补丁应用失败，改整文件下载 {path}: {e}")
+        logger.warning(t("补丁应用失败，改整文件下载 {path}: {e}", path=path, e=e))
         return False
     finally:
         try:
@@ -444,11 +445,18 @@ def _discover(
     _start, ranges = found
     if not ranges:
         return None
-    changed = sum(len(t) for _o, _s, t in ranges)
+    changed = sum(len(new) for _o, _s, new in ranges)
     # 逐字节交替差异会生成几十万条区间，JSON/base64 反而放大几十倍；
     # 大段不同也不值得存补丁，直接整文件下载更省内存和空间。
     if not _patch_worth_it(ranges, changed, size):
-        logger.debug(f"差异过大，放弃补丁: {dest} 差异 {changed / 2**20:.1f} MiB / 文件 {size / 2**20:.1f} MiB")
+        logger.debug(
+            t(
+                "差异过大，放弃补丁: {dest} 差异 {diff} MiB / 文件 {size} MiB",
+                dest=dest,
+                diff=f"{changed / 2**20:.1f}",
+                size=f"{size / 2**20:.1f}",
+            )
+        )
         return None
     payload = {
         "schema": PATCH_SCHEMA,
@@ -456,7 +464,7 @@ def _discover(
         "md5": item["md5"],
         "ranges": _encode_ranges(ranges),
     }
-    logger.debug(f"分析差异: {dest} 仅 {changed} 字节不同")
+    logger.debug(t("分析差异: {dest} 仅 {bytes} 字节不同", dest=dest, bytes=changed))
     return payload
 
 
@@ -483,7 +491,7 @@ def _snapshot_before_download(
                 snap.unlink()
             reflink_or_copy(local, snap)
         except OSError as e:
-            logger.debug(f"快照失败，无法本地差分 {dest}: {e}")
+            logger.debug(t("快照失败，无法本地差分 {dest}: {e}", dest=dest, e=e))
             with suppress(OSError):
                 snap.unlink()
             _store_full_cache(services, src, dest, source["md5"], local)
@@ -540,12 +548,12 @@ def _patch_after_download(
                 if full.is_file():
                     full.unlink()
                 stored += 1
-                logger.debug(f"本地差分已缓存: {dest} 仅 {changed} 字节不同")
+                logger.debug(t("本地差分已缓存: {dest} 仅 {bytes} 字节不同", dest=dest, bytes=changed))
             else:
                 # 差不出补丁：留下源服整份，反向切换才不用重新下载。
                 _store_full_cache(services, src, dest, source["md5"], snap)
         except (OSError, KeyError, TypeError, ValueError) as e:
-            logger.debug(f"下载后本地差分失败 {dest}: {e}")
+            logger.debug(t("下载后本地差分失败 {dest}: {e}", dest=dest, e=e))
         finally:
             if snap.exists():
                 snap.unlink()
@@ -580,7 +588,7 @@ def _restore_cached_file(services: DeltaServices, cached: Path, local: Path, exp
         services.context.md5_cache.set(local, expected_md5)
         return True
     except OSError as e:
-        logger.warning(f"完整缓存恢复失败，改整文件下载 {local}: {e}")
+        logger.warning(t("完整缓存恢复失败，改整文件下载 {path}: {e}", path=local, e=e))
         with suppress(OSError):
             tmp.unlink()
         return False
@@ -719,7 +727,7 @@ def _store_full_cache(services: DeltaServices, server: str, dest: str, expected_
         os.replace(tmp, cache)
         services.context.md5_cache.set(cache, expected_md5)
     except OSError as e:
-        logger.warning(f"完整缓存写入失败，保留补丁模式 {dest}: {e}")
+        logger.warning(t("完整缓存写入失败，保留补丁模式 {dest}: {e}", dest=dest, e=e))
         with suppress(OSError):
             tmp.unlink()
 
@@ -733,7 +741,7 @@ def _copy_twin(services: DeltaServices, twin: Path, local: Path) -> bool:
         os.replace(tmp, local)
         return True
     except OSError as e:
-        logger.debug(f"本地复用失败，改为下载 {local.name}: {e}")
+        logger.debug(t("本地复用失败，改为下载 {name}: {e}", name=local.name, e=e))
         with suppress(OSError):
             tmp.unlink()
         return False
@@ -789,7 +797,13 @@ def _select_resource_cdn(dst_ctx: Dict[str, Any]) -> None:
     if best_speed <= 0 or not best_cdn:
         return
     dst_ctx["cdn"] = best_cdn
-    logger.info(f"资源 CDN: {best_cdn.split('//')[-1].split('/')[0]}（{best_speed / 2**20:.1f} MiB/s）")
+    logger.info(
+        t(
+            "资源 CDN: {host}（{speed} MiB/s）",
+            host=best_cdn.split("//")[-1].split("/")[0],
+            speed=f"{best_speed / 2**20:.1f}",
+        )
+    )
 
 
 def checkout_delta(
@@ -812,7 +826,7 @@ def checkout_delta(
     - auto：reflink 可用时用 full，否则用 patch。
     """
     if cache_mode not in CACHE_MODES:
-        raise ConfigError(f"无效的缓存策略: {cache_mode}")
+        raise ConfigError(t("无效的缓存策略: {mode}", mode=cache_mode))
     use_full = cache_mode == "full" or (cache_mode == "auto" and supports_reflink(services.context.game_folder))
     _select_resource_cdn(dst_ctx)
     _same, diff_or_new, only_src = compute_diff_sets(src_ctx["resource"], dst_ctx["resource"])
@@ -836,9 +850,17 @@ def checkout_delta(
         elif _patch_covers(services, dest, src, dst, src_map, dst_map):
             target_cached += 1
     if target_cached:
-        logger.info(f"{src} -> {dst}: 应用缓存中...（{target_cached}/{len(diff_or_new)} 个差异文件已有缓存）")
+        logger.info(
+            t(
+                "{src} -> {dst}: 应用缓存中...（{cached}/{count} 个差异文件已有缓存）",
+                src=src,
+                dst=dst,
+                cached=target_cached,
+                count=len(diff_or_new),
+            )
+        )
     else:
-        logger.info(f"{src} -> {dst}: 首次切换，正在校验本地文件并建立缓存...")
+        logger.info(t("{src} -> {dst}: 首次切换，正在校验本地文件并建立缓存...", src=src, dst=dst))
     if not use_full:
         pending_reverse = [
             dest
@@ -848,8 +870,11 @@ def checkout_delta(
         ]
         if pending_reverse:
             logger.info(
-                f"{len(pending_reverse)} 个文件还没有{SERVER_NAMES.get(src, src)}的本地副本，"
-                "本次会存一份，切回来时不用重新下载"
+                t(
+                    "{count} 个文件还没有{server}的本地副本，本次会存一份，切回来时不用重新下载",
+                    count=len(pending_reverse),
+                    server=t(SERVER_NAMES.get(src, src)),
+                )
             )
 
     progress = create_download_progress()
@@ -862,7 +887,7 @@ def checkout_delta(
         ],
         cache=services.context.md5_cache,
         progress=progress,
-        description="校验本地文件",
+        description=t("校验本地文件"),
     )
 
     progress.stop()
@@ -870,14 +895,18 @@ def checkout_delta(
     save_cache = getattr(services.context.md5_cache, "save", None)
     if callable(save_cache):
         save_cache()
-    logger.info(f"校验完成: 本地摘要已就绪，开始处理 {len(diff_or_new)} 个差异文件...")
+    logger.info(t("校验完成: 本地摘要已就绪，开始处理 {count} 个差异文件...", count=len(diff_or_new)))
     phase = create_apply_progress()
     phase.disable = not sys.stderr.isatty()
-    phase_task = phase.add_task("处理差异", total=len(diff_or_new), kind="overall")
+    phase_task = phase.add_task(t("处理差异"), total=len(diff_or_new), kind="overall")
     phase.start()
 
     for index, dest in enumerate(diff_or_new, 1):
-        phase.update(phase_task, advance=1, description=f"处理差异 {index}/{len(diff_or_new)}: {dest}")
+        phase.update(
+            phase_task,
+            advance=1,
+            description=t("处理差异 {index}/{count}: {dest}", index=index, count=len(diff_or_new), dest=dest),
+        )
         item = dst_map[dest]
         local = _resource_path(services.context.game_folder, dest)
         source = src_map.get(dest)
@@ -952,11 +981,11 @@ def checkout_delta(
     # 目标服尾部探测是网络请求，逐个做会把首次切换拖成几分钟；并发探测，
     # 主线程只负责收集结果和写补丁文件。
     if probe_jobs:
-        logger.info(f"开始探测目标服差异: {len(probe_jobs)} 个文件...")
+        logger.info(t("开始探测目标服差异: {count} 个文件...", count=len(probe_jobs)))
         probe_budget_deadline = time.monotonic() + PROBE_BUDGET
         probe_progress = create_apply_progress()
         probe_progress.disable = not sys.stderr.isatty()
-        probe_task = probe_progress.add_task("探测目标服差异", total=len(probe_jobs), kind="overall")
+        probe_task = probe_progress.add_task(t("探测目标服差异"), total=len(probe_jobs), kind="overall")
         probe_progress.start()
 
         def probe_one(entry: Tuple[str, dict, Path, str, dict, Optional[str]]):
@@ -974,7 +1003,7 @@ def checkout_delta(
             futures = [pool.submit(probe_one, entry) for entry in probe_jobs]
             for future in as_completed(futures):
                 dest, item, source, local_md5, patch, error = future.result()
-                probe_progress.update(probe_task, advance=1, description=f"探测目标服差异: {dest}")
+                probe_progress.update(probe_task, advance=1, description=t("探测目标服差异: {dest}", dest=dest))
                 if error is not None:
                     failures.append((dest, error))
                 if not patch:
@@ -986,20 +1015,31 @@ def checkout_delta(
                 try:
                     _save_patch(services, src, dst, dest, patch)
                 except OSError as e:
-                    logger.warning(f"补丁缓存写入失败，直接应用 {dest}: {e}")
+                    logger.warning(t("补丁缓存写入失败，直接应用 {dest}: {e}", dest=dest, e=e))
                 patch["_current_md5"] = local_md5
                 patches[dest] = patch
         probe_progress.stop()
         if failures:
             logger.warning(
-                f"目标服探测失败 {len(failures)} 个，已转整文件下载（首个: {failures[0][0]}: {failures[0][1]}）"
+                t(
+                    "目标服探测失败 {count} 个，已转整文件下载（首个: {dest}: {error}）",
+                    count=len(failures),
+                    dest=failures[0][0],
+                    error=failures[0][1],
+                )
             )
             for failed_dest, failed_error in failures[1:]:
-                logger.debug(f"目标服探测失败 {failed_dest}: {failed_error}")
+                logger.debug(t("目标服探测失败 {dest}: {error}", dest=failed_dest, error=failed_error))
 
     logger.info(
-        f"处理完成: 已就绪 {already}，缓存可用 {restored + len(patches)}"
-        f"（完整 {restored}，补丁 {len(patches)}），待下载 {len(download)}"
+        t(
+            "处理完成: 已就绪 {ready}，缓存可用 {cached}（完整 {full}，补丁 {patch}），待下载 {pending}",
+            ready=already,
+            cached=restored + len(patches),
+            full=restored,
+            patch=len(patches),
+            pending=len(download),
+        )
     )
 
     # 先应用差分，再下载无法差分的文件；每个文件都是原子替换。
@@ -1018,7 +1058,7 @@ def checkout_delta(
                     _store_full_cache(services, dst, dest, target_md5, local)
             return dest, ok
         except (OSError, KeyError, TypeError, ValueError) as e:
-            logger.warning(f"补丁应用异常，改整文件下载 {dest}: {e}")
+            logger.warning(t("补丁应用异常，改整文件下载 {dest}: {e}", dest=dest, e=e))
             return dest, False
 
     if patches:
@@ -1032,7 +1072,7 @@ def checkout_delta(
         # 每个补丁都要整份重算目标文件的摘要，几十 GiB 的包会让这一段安静几十秒。
         apply_progress = create_apply_progress()
         apply_progress.disable = not sys.stderr.isatty()
-        apply_task = apply_progress.add_task("应用差分", total=len(patches), kind="overall")
+        apply_task = apply_progress.add_task(t("应用差分"), total=len(patches), kind="overall")
         apply_progress.start()
         results = []
         try:
@@ -1041,14 +1081,14 @@ def checkout_delta(
                 for future in as_completed(futures):
                     dest, ok = future.result()
                     results.append((dest, ok))
-                    apply_progress.update(apply_task, advance=1, description=f"应用差分: {dest}")
+                    apply_progress.update(apply_task, advance=1, description=t("应用差分: {dest}", dest=dest))
         finally:
             apply_progress.stop()
     else:
         results = []
     failed = [dest for dest, ok in results if not ok]
     if failed:
-        logger.warning(f"补丁应用失败 {len(failed)} 个，改整文件下载（首个: {failed[0]}）")
+        logger.warning(t("补丁应用失败 {count} 个，改整文件下载（首个: {dest}）", count=len(failed), dest=failed[0]))
     for dest in failed:
         item = dst_map[dest]
         source = src_map.get(dest)
@@ -1076,7 +1116,7 @@ def checkout_delta(
             if snapshots:
                 stored = _patch_after_download(services, src, dst, snapshots, src_map, dst_map)
                 if stored:
-                    logger.info(f"下载后本地差分: {stored} 个文件改存补丁")
+                    logger.info(t("下载后本地差分: {count} 个文件改存补丁", count=stored))
         finally:
             _drop_snapshots(services, snapshots)
     if use_full:
@@ -1097,13 +1137,34 @@ def checkout_delta(
         services.source.isolate_source_only(src, dest)
 
     cache_hits = restored + sum(1 for _dest, ok in results if ok)
-    logger.info(f"切换完成: 缓存恢复 {cache_hits}，下载 {len(download)}，隔离 {len(only_src)}")
+    logger.info(
+        t(
+            "切换完成: 缓存恢复 {restored}，下载 {downloaded}，隔离 {isolated}",
+            restored=cache_hits,
+            downloaded=len(download),
+            isolated=len(only_src),
+        )
+    )
     if not use_full:
         if kept_patch or kept_full:
-            logger.info(f"已为{SERVER_NAMES.get(src, src)}保存 {kept_patch} 个差异补丁、{kept_full} 个完整文件")
+            logger.info(
+                t(
+                    "已为{server}保存 {patch} 个差异补丁、{full} 个完整文件",
+                    server=t(SERVER_NAMES.get(src, src)),
+                    patch=kept_patch,
+                    full=kept_full,
+                )
+            )
         count, total = _reverse_estimate(services, src, dst, src_map, dst_map, diff_or_new)
         if count:
-            logger.info(f"切回{SERVER_NAMES.get(src, src)}时仍需重新下载 {count} 个文件（约 {total / 2**30:.1f} GiB）")
+            logger.info(
+                t(
+                    "切回{server}时仍需重新下载 {count} 个文件（约 {size} GiB）",
+                    server=t(SERVER_NAMES.get(src, src)),
+                    count=count,
+                    size=f"{total / 2**30:.1f}",
+                )
+            )
     # 先落 launcher 配置，再写纯书签型的 manifest；磁盘满时不能让 manifest
     # 把已经完成的切换变成 traceback，更不能让配置与游戏目录状态相反。
     services.config.update_local_config(tier_switched=dst_ctx.get("tier_ok", True))
@@ -1124,4 +1185,4 @@ def checkout_delta(
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
     except OSError as e:
-        logger.warning(f"缓存 manifest 写入失败，不影响已完成的切换: {e}")
+        logger.warning(t("缓存 manifest 写入失败，不影响已完成的切换: {e}", e=e))

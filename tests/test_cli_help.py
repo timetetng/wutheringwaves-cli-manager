@@ -3,6 +3,7 @@
 import unittest
 from unittest.mock import patch
 
+import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
 from typer.testing import CliRunner
 
 from ww_manager.cli import app
@@ -46,7 +47,7 @@ class CliHelpTests(unittest.TestCase):
             "resource": ("按 d", "删除", "确认", "--force-md5", "--remove"),
             "checkout": ("不带参数", "差异缓存", "--force-sync"),
             "predownload": ("--apply", "维护", "--force"),
-            "clean": ("服务器", "画质", "确认", "--yes"),
+            "clean": ("服务器", "ww checkout", "卸载游戏本体", "--yes"),
         }
         for command, expected in examples.items():
             with self.subTest(command=command):

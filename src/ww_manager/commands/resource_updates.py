@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Protocol
 from ww_manager.base.chunk_repair import repair_file as _repair_file
 from ww_manager.base.download import download_cancelled
 from ww_manager.base.errors import ConfigError, IncrementalError, NetworkError, WWError, as_context
+from ww_manager.base.i18n import t
 from ww_manager.base.paths import (
     CACHE_DIR,
     INCREMENTAL_DIR,
@@ -108,29 +109,29 @@ class PackIncrementalManager(IncrementalManager):
     def validate_index(self, index: Any) -> None:
         """先整单验证，安装目标必须归属本包；传输用 krpdiff 仅存隔离缓存。"""
         if not isinstance(index, dict) or not any(k in index for k in ("resource", "groupInfos", "deleteFiles")):
-            raise ConfigError(f"{self.pack_name} 补丁索引格式尚不支持，未修改游戏文件")
+            raise ConfigError(t("{pack} 的补丁索引格式还不支持", pack=self.pack_name))
         outputs = set()
 
         def path(dest, installed=True):
             if not isinstance(dest, str) or dest.startswith(("/", "\\")):
-                raise ConfigError(f"非法补丁路径: {dest!r}")
+                raise ConfigError(t("非法补丁路径: {dest}", dest=repr(dest)))
             rel = _resource_rel_path(dest)
             if not rel.parts or any(":" in p or "\x00" in p for p in rel.parts):
-                raise ConfigError(f"非法补丁路径: {dest!r}")
+                raise ConfigError(t("非法补丁路径: {dest}", dest=repr(dest)))
             if installed:
                 prefix = tuple(p.lower() for p in rel.parts[:3])
                 if self.pack_name == "common":
                     if prefix[:2] == ("client", "content") and len(prefix) > 2 and prefix[2] in TIER_CONTENT_DIRS:
-                        raise ConfigError(f"common 清单越界到档位目录: {dest}")
+                        raise ConfigError(t("common 清单越界到档位目录: {dest}", dest=dest))
                     if rel.parts[0].startswith((".", "wwm_", "launcherDownloadConfig")):
-                        raise ConfigError(f"common 清单试图覆盖管理记录: {dest}")
+                        raise ConfigError(t("common 清单试图覆盖管理记录: {dest}", dest=dest))
                 elif prefix == ("client", "saved", "resources"):
                     # 3.7.0+ 官方把版本化可选包放 Client/Saved/Resources/<版本>/；档位包仅可写本包目标版本目录。
                     # 前缀统一按小写比较。
                     if len(rel.parts) < 4 or rel.parts[3] != self.entry["to_version"]:
-                        raise ConfigError(f"{self.pack_name} 清单越界: {dest}")
+                        raise ConfigError(t("{pack} 清单越界: {dest}", pack=self.pack_name, dest=dest))
                 elif len(rel.parts) < 4 or prefix != ("client", "content", self.pack_name):
-                    raise ConfigError(f"{self.pack_name} 清单越界: {dest}")
+                    raise ConfigError(t("{pack} 清单越界: {dest}", pack=self.pack_name, dest=dest))
                 self.owner._managed_path(rel.as_posix())
                 self.owner._managed_path(rel.as_posix() + ".bak")
             # 下载、迁移、修复三个阶段的临时路径也不得经过软链接。
@@ -143,52 +144,52 @@ class PackIncrementalManager(IncrementalManager):
             if installed:
                 target = self.game_folder / rel
                 if target.exists() and not target.is_file():
-                    raise ConfigError(f"补丁目标不是普通文件: {dest}")
+                    raise ConfigError(t("补丁目标不是普通文件: {dest}", dest=dest))
             return rel.as_posix().lower()
 
         def file(item, installed=True, output=False):
             if not isinstance(item, dict):
-                raise ConfigError("补丁文件记录不是对象")
+                raise ConfigError(t("补丁文件记录不是对象"))
             dest = path(item.get("dest"), installed)
             size, md5 = item.get("size"), item.get("md5")
             if not isinstance(size, int) or isinstance(size, bool) or size < 0:
-                raise ConfigError(f"补丁文件大小非法: {item}")
+                raise ConfigError(t("补丁文件大小非法: {item}", item=item))
             if not isinstance(md5, str) or not re.fullmatch(r"[0-9a-fA-F]{32}", md5):
-                raise ConfigError(f"补丁文件 MD5 非法: {item}")
+                raise ConfigError(t("补丁文件 MD5 非法: {item}", item=item))
             if output:
                 if dest in outputs:
-                    raise ConfigError(f"补丁输出路径重复: {item['dest']}")
+                    raise ConfigError(t("补丁输出路径重复: {dest}", dest=item["dest"]))
                 outputs.add(dest)
 
         for key in ("resource", "groupInfos", "deleteFiles"):
             if not isinstance(index.get(key, []), list):
-                raise ConfigError(f"补丁索引 {key} 必须为数组")
+                raise ConfigError(t("补丁索引 {key} 必须为数组", key=key))
         for item in index.get("resource", []):
             diff = isinstance(item, dict) and isinstance(item.get("dest"), str) and _is_diff_resource(item["dest"])
             file(item, installed=not diff, output=not diff)
         transfers = {item["dest"] for item in index.get("resource", []) if _is_diff_resource(item["dest"])}
         for group in index.get("groupInfos", []):
             if not isinstance(group, dict):
-                raise ConfigError("补丁组必须为对象")
+                raise ConfigError(t("补丁组必须为对象"))
             path(group.get("dest"), installed=False)
             for key in ("srcFiles", "dstFiles"):
                 if not isinstance(group.get(key), list) or not group[key]:
-                    raise ConfigError(f"补丁组 {key} 为空或格式尚不支持")
+                    raise ConfigError(t("补丁组 {key} 为空或格式尚不支持", key=key))
                 for item in group[key]:
                     # 完整资源可覆盖同一 dst 的差分输出，原引擎已定义此优先级。
                     file(item)
             if group["dest"] not in transfers:
-                raise ConfigError(f"差分组缺少带大小和 MD5 的传输记录: {group['dest']}")
+                raise ConfigError(t("差分组缺少带大小和 MD5 的传输记录: {dest}", dest=group["dest"]))
         group_outputs = {}
         for group in index.get("groupInfos", []):
             for item in group["dstFiles"]:
                 dest = path(item["dest"])
                 if dest in group_outputs:
-                    raise ConfigError(f"差分组输出路径重复: {item['dest']}")
+                    raise ConfigError(t("差分组输出路径重复: {dest}", dest=item["dest"]))
                 group_outputs[dest] = item
         for dest in index.get("deleteFiles", []):
             if path(dest) in outputs or path(dest) in group_outputs:
-                raise ConfigError(f"补丁同时写入并删除同一路径: {dest}")
+                raise ConfigError(t("补丁同时写入并删除同一路径: {dest}", dest=dest))
 
     def get_group_infos(self):
         self.validate_index(self.index_file)
@@ -212,7 +213,7 @@ class PackIncrementalManager(IncrementalManager):
             plan.append((item, candidates))
 
         # 整批并发校验：原本每个候选文件都在循环里单线程现算 MD5。
-        status = check_files(entries, description=f"校验 {self.pack_name} 缓存")
+        status = check_files(entries, description=t("校验 {pack} 缓存", pack=self.pack_name))
 
         def verified(index: int, candidates: list) -> bool:
             return any(status.get(f"{index}-{slot}") == "ok" for slot in range(len(candidates)))
@@ -235,7 +236,13 @@ class PackIncrementalManager(IncrementalManager):
                         status[f"{index}-{slot}"] = "ok"
                         break
             if not verified(index, candidates):
-                raise ConfigError(f"{self.pack_name} 下载缓存缺失或损坏: {item['dest']}；请重跑 ww incremental")
+                raise ConfigError(
+                    t(
+                        "{pack} 下载缓存缺失或损坏: {dest}；请重跑 ww incremental",
+                        pack=self.pack_name,
+                        dest=item["dest"],
+                    )
+                )
 
     def _update_local_version(self, version_or_data):
         version = self.entry["to_version"]
@@ -249,7 +256,7 @@ class PackIncrementalManager(IncrementalManager):
         existing = sum(_game_path(self.game_folder, dest).is_file() for dest in delete_files)
         removed = super()._apply_delete_files(delete_files)
         if removed != existing:
-            raise IncrementalError(f"{self.pack_name} 废弃资源未能全部删除，未登记新版本")
+            raise IncrementalError(t("{pack} 废弃资源未能全部删除，未登记新版本", pack=self.pack_name))
         return removed
 
 
@@ -268,31 +275,31 @@ class ResourceUpdater:
             plan = json.loads(path.read_text(encoding="utf-8"))
             tier = self.owner.current_resource_tier()
             if not isinstance(plan, dict) or plan.get("schema") != 1:
-                raise ValueError("不支持的更新计划格式")
+                raise ValueError(t("不支持的更新计划格式"))
             if plan.get("server") != self.owner.server_type or plan.get("tier") != tier:
-                raise ValueError("渠道或当前档位已经改变，请恢复下载时的渠道/档位，或重新下载更新计划")
+                raise ValueError(t("渠道或当前档位已经改变，请恢复下载时的渠道/档位，或重新下载更新计划"))
             if not isinstance(plan.get("packs"), dict) or set(plan["packs"]) != {"common", tier}:
-                raise ValueError("分包列表不匹配")
+                raise ValueError(t("分包列表不匹配"))
             if not isinstance(plan.get("bundle"), dict) or not isinstance(plan.get("cdn"), str):
-                raise ValueError("缺少资源配置")
+                raise ValueError(t("缺少资源配置"))
             for name, entry in plan["packs"].items():
                 if not isinstance(entry, dict) or not isinstance(entry.get("config"), dict):
-                    raise ValueError(f"{name} 配置损坏")
+                    raise ValueError(t("{name} 配置损坏", name=name))
                 if not all(isinstance(entry.get(k), str) and entry[k] for k in ("from_version", "to_version")):
-                    raise ValueError(f"{name} 版本损坏")
+                    raise ValueError(t("{name} 版本损坏", name=name))
                 index_changed = not isinstance(entry.get("index"), dict) or _digest(entry["index"]) != entry.get(
                     "index_sha256"
                 )
                 if entry["from_version"] != entry["to_version"] and index_changed:
-                    raise ValueError(f"{name} 索引与下载计划不一致")
+                    raise ValueError(t("{name} 索引与下载计划不一致", name=name))
             return plan
         except (OSError, ValueError, TypeError, KeyError) as e:
-            raise ConfigError(f"无法读取分包更新计划: {e}") from e
+            raise ConfigError(t("无法读取分包更新计划: {err}", err=e)) from e
 
     def _create_plan(self, config_url: Optional[str]) -> Dict:
         bundle = self.owner.get_bundle_config(config_url)
         if not isinstance(bundle, dict) or not isinstance(bundle.get("resourcePacks"), dict):
-            raise ConfigError("当前渠道未提供分包更新配置；不会改走其它档位或其它渠道")
+            raise ConfigError(t("当前渠道没有分包更新配置"))
         tier = self.owner.current_resource_tier()
         is_predownload = False
         pre = bundle.get("predownload")
@@ -318,21 +325,25 @@ class ResourceUpdater:
                         for name in ("common", tier)
                     )
                 ):
-                    raise ConfigError("分包预下载配置格式尚未适配验证；请更新工具后重试")
+                    raise ConfigError(
+                        t(
+                            "此预下载配置的格式可能未适配，请到 GitHub 提交 issue: https://github.com/timetetng/wutheringwaves-cli-manager/issues"
+                        )
+                    )
                 # 预下载结构与顶层 resourcePacks 同构：复用外层 cdnList，目标换成预下载通道。
                 bundle = {"cdnList": bundle.get("cdnList", []), **pre}
                 is_predownload = True
         bundles = bundle.get("bundles", {})
         if not isinstance(bundles, dict) or not isinstance(bundles.get(tier.upper(), {}), dict):
-            raise ConfigError("分包安装记录配置错误")
+            raise ConfigError(t("分包安装记录配置错误"))
         nodes = [n for n in bundle.get("cdnList", []) if n.get("K1") == 1 and n.get("K2") == 1]
         if not nodes:
-            raise ConfigError("分包配置中没有可用 CDN")
+            raise ConfigError(t("分包配置中没有可用 CDN"))
         try:
             cdn = max(nodes, key=lambda n: int(n["P"]))["url"]
         except (KeyError, TypeError, ValueError) as e:
             # 节点缺字段时报 ConfigError。
-            raise ConfigError(f"分包配置中的 CDN 节点缺少可用字段: {e}") from e
+            raise ConfigError(t("分包配置中的 CDN 节点缺少可用字段: {err}", err=e)) from e
         plan = {
             "schema": 1,
             "server": self.owner.server_type,
@@ -348,38 +359,56 @@ class ResourceUpdater:
             config = bundle["resourcePacks"].get(name)
             current = self.owner.resource_pack_version(name)
             if not current:
-                raise ConfigError(f"无法确定 {name} 的源版本；请先用 ww resource {tier} 安装/修复所选档位")
+                raise ConfigError(
+                    t(
+                        "无法确定 {name} 的源版本；请先用 ww resource {tier} 安装/修复所选档位",
+                        name=name,
+                        tier=tier,
+                    )
+                )
             if not isinstance(config, dict) or not isinstance(config.get("version"), str) or not config["version"]:
-                raise ConfigError(f"当前渠道的 {name} 更新配置尚未开放")
+                raise ConfigError(t("当前渠道的 {name} 更新配置尚未开放", name=name))
             target = config["version"]
             if all(re.fullmatch(r"\d+(?:\.\d+)*", v) for v in (current, target)) and tuple(
                 map(int, target.split("."))
             ) < tuple(map(int, current.split("."))):
-                raise ConfigError(f"{name} 线上目标 {target} 低于本地 {current}，拒绝降级")
+                raise ConfigError(
+                    t(
+                        "{name} 线上目标 {target} 低于本地 {current}，拒绝降级",
+                        name=name,
+                        target=target,
+                        current=current,
+                    )
+                )
             entry = {"from_version": current, "to_version": target, "config": config}
             plan["packs"][name] = entry
             if current == target:
                 if name in self.owner._read_resource_state().get("incomplete", []):
-                    raise ConfigError(f"{name} 上次更新未完成，不能按同版本直接跳过，请先修复")
+                    raise ConfigError(t("{name} 上次更新未完成，不能按同版本直接跳过，请先修复", name=name))
                 continue
             patches = config.get("patchConfig", [])
             if not isinstance(patches, list) or not any(
                 isinstance(p, dict) and p.get("version") == current and p.get("indexFile") for p in patches
             ):
                 raise ConfigError(
-                    f"{name} 暂无 {current} → {target} 的匹配补丁（未开放或源版本不支持）；"
-                    "请等待预下载渠道，或明确选择全量修复；不会自动下载 HD"
+                    t(
+                        "{name} 暂无 {current} → {target} 的匹配补丁（未开放或源版本不支持）；"
+                        "请等待预下载渠道，或明确选择全量修复；不会自动下载 HD",
+                        name=name,
+                        current=current,
+                        target=target,
+                    )
                 )
             engine = PackIncrementalManager(self.owner, name, entry, plan)
             url = engine.get_index_url()
             index = self.owner._http_get_json(url) if url else None
             if not isinstance(index, dict):
-                raise NetworkError(f"无法获取 {name} 补丁索引，未开始下载或修改游戏")
+                raise NetworkError(t("拿不到 {name} 的补丁索引，没有开始下载", name=name))
             engine.validate_index(index)
             entry["index"] = index
             entry["index_sha256"] = _digest(index)
         if all(entry["from_version"] == entry["to_version"] for entry in plan["packs"].values()):
-            raise ConfigError("没有可用分包更新：预下载尚未开放或当前版本已是最新，未创建更新计划")
+            raise ConfigError(t("没有可用的分包更新：预下载没开放，或者已经是最新版本"))
         return plan
 
     def download(self, config_url: Optional[str] = None, *, force_space: bool = False) -> bool:
@@ -402,26 +431,33 @@ class ResourceUpdater:
             batch_plans = []
             for engine in engines:
                 name, entry = engine.pack_name, engine.entry
-                logger.info(f"下载 {name}: {entry['from_version']} → {entry['to_version']}")
+                logger.info(
+                    t(
+                        "下载 {name}: {from_version} → {to_version}",
+                        name=name,
+                        from_version=entry["from_version"],
+                        to_version=entry["to_version"],
+                    )
+                )
                 batch_plan = engine.plan_download()
                 if batch_plan is None:
-                    raise NetworkError(f"{name} 增量包检查失败，游戏未更新；重跑 ww incremental 可续传")
+                    raise NetworkError(t("{name} 增量包检查失败，游戏未更新；重跑 ww incremental 可续传", name=name))
                 batch_plans.append(batch_plan)
             if not DownloadBatch(engines, batch_plans).run():
-                raise NetworkError("增量包下载失败，游戏未更新；重跑 ww incremental 可续传")
+                raise NetworkError(t("增量包下载失败，游戏未更新；重跑 ww incremental 可续传"))
             plan["ready"] = True
             self.owner._write_local_json(PLAN, plan)
             if plan.get("predownload"):
-                logger.info("预下载完成；版本正式开放（维护结束）前请勿 apply，也不要启动游戏")
+                logger.info(t("预下载完成；版本正式开放（维护结束）前请勿 apply"))
             return True
         except (OSError, WWError) as e:
-            raise as_context(e, f"分包增量下载失败: {e}") from e
+            raise as_context(e, t("分包增量下载失败: {err}", err=e)) from e
 
     def _validate_sources(self, plan: Dict) -> None:
         for name, entry in plan["packs"].items():
             current = self.owner.resource_pack_version(name)
             if current not in (entry["from_version"], entry["to_version"]):
-                raise ConfigError(f"{name} 源版本已改变，拒绝应用旧计划: {current}")
+                raise ConfigError(t("{name} 源版本已改变，拒绝应用旧计划: {current}", name=name, current=current))
             if entry["from_version"] != entry["to_version"]:
                 PackIncrementalManager(self.owner, name, entry, plan).validate_index(entry["index"])
 
@@ -429,7 +465,7 @@ class ResourceUpdater:
         try:
             plan = self._read_plan()
             if not plan.get("ready"):
-                raise ConfigError("分包资源尚未全部下载成功，请先重跑 ww incremental")
+                raise ConfigError(t("分包资源尚未全部下载成功，请先重跑 ww incremental"))
             self._validate_sources(plan)
             # 全部缓存预检通过，才能修改第一个包，避免 common 更新后才发现 UHD 缓存不符。
             for name, entry in plan["packs"].items():
@@ -442,7 +478,9 @@ class ResourceUpdater:
                     index = json.loads((directory / "indexFile.json").read_text(encoding="utf-8"))
                 except (OSError, ValueError) as e:
                     # 带上包名与文件名：否则只会得到一句「分包增量应用失败: ...」
-                    raise ConfigError(f"{name} 缓存元数据无法读取（{directory}）: {e}") from e
+                    raise ConfigError(
+                        t("{name} 缓存元数据无法读取（{directory}）: {err}", name=name, directory=directory, err=e)
+                    ) from e
                 if (
                     info
                     != {
@@ -452,7 +490,7 @@ class ResourceUpdater:
                     }
                     or _digest(index) != entry["index_sha256"]
                 ):
-                    raise ConfigError(f"{name} 缓存版本或索引与更新计划不匹配，未开始应用")
+                    raise ConfigError(t("{name} 缓存版本或索引与更新计划不匹配，未开始应用", name=name))
                 engine.check_downloaded_files()
             engines = []
             stats = ApplyStats()
@@ -463,7 +501,14 @@ class ResourceUpdater:
                 self.owner._record_resource_pack(name, entry["from_version"], incomplete=True)
                 if name != "common":
                     self.owner._unregister_installed_tier(name, self.owner._read_local_config())
-                logger.info(f"应用 {name}: {entry['from_version']} → {entry['to_version']}")
+                logger.info(
+                    t(
+                        "应用 {name}: {from_version} → {to_version}",
+                        name=name,
+                        from_version=entry["from_version"],
+                        to_version=entry["to_version"],
+                    )
+                )
                 engines.append((name, PackIncrementalManager(self.owner, name, entry, plan, force_space=force_space)))
             # 先把所有分包的缓存检查做完，再一次性应用：common 与画质包共用一条总进度条，
             # 大组跨包统一优先，不用等 common 全部跑完才启动画质包的最大文件。
@@ -484,12 +529,16 @@ class ResourceUpdater:
                     progress = create_apply_progress()
                     with progress:
                         logger.info(
-                            f"开始应用 {len(jobs)} 个增量包（{len(prepared)} 个分包），"
-                            f"并发 {max(1, min(apply_workers(), len(jobs)))} 个；"
-                            "部分大文件可能耗时数分钟，请勿中断进程。"
+                            t(
+                                "开始应用 {jobs} 个增量包（{packs} 个分包），并发 {workers} 个；"
+                                "部分大文件可能耗时数分钟，请勿中断进程。",
+                                jobs=len(jobs),
+                                packs=len(prepared),
+                                workers=max(1, min(apply_workers(), len(jobs))),
+                            )
                         )
                         tracker = GroupActivityTracker(progress)
-                        overall = progress.add_task("[bold cyan]应用增量包", total=len(jobs), kind="overall")
+                        overall = progress.add_task(t("[bold cyan]应用增量包"), total=len(jobs), kind="overall")
                         results = prepared[0][1].run_apply_jobs(jobs, progress, tracker, overall)
                         tracker.close()
                         progress.remove_task(overall)
@@ -512,7 +561,12 @@ class ResourceUpdater:
                             failed_pack = failed[0]
             if failed_pack:
                 report_apply(stats)
-                raise WWError(f"{failed_pack} 应用未完成；主版本未升级，请勿启动游戏，重跑 ww incremental --apply 续作")
+                raise WWError(
+                    t(
+                        "{pack} 应用未完成；主版本未升级，请勿启动游戏，重跑 ww incremental --apply 续作",
+                        pack=failed_pack,
+                    )
+                )
             cfg = self.owner._read_local_config()
             cfg.update(
                 {
@@ -529,23 +583,23 @@ class ResourceUpdater:
             report_apply(stats)
             return True
         except (OSError, ValueError, WWError) as e:
-            raise as_context(e, f"分包增量应用失败: {e}；请勿启动游戏，可重跑命令继续") from e
+            raise as_context(e, t("分包增量应用失败: {err}；请勿启动游戏，可重跑命令继续", err=e)) from e
 
     def verify(self, *, force_space: bool = False) -> bool:
         if self.has_pending_plan():
-            raise ConfigError("分包更新尚未应用完成；请先运行 ww incremental --apply，再校验新版本")
+            raise ConfigError(t("分包更新尚未应用完成；请先运行 ww incremental --apply，再校验新版本"))
         plan = self._read_plan(HISTORY)
         self._validate_sources(plan)
         if any(self.owner.resource_pack_version(name) != entry["to_version"] for name, entry in plan["packs"].items()):
-            raise ConfigError("当前版本与上次更新记录不符，拒绝使用旧记录修复或回退版本")
+            raise ConfigError(t("当前版本与上次更新记录不符，拒绝使用旧记录修复或回退版本"))
         for name, entry in plan["packs"].items():
             if entry["from_version"] == entry["to_version"]:
-                logger.info(f"{name} 此次无更新文件；不等同于全量校验")
+                logger.info(t("{name}: 无可更新文件", name=name))
                 continue
             engine = PackIncrementalManager(self.owner, name, entry, plan, force_space=force_space)
             engine.validate_index(entry["index"])
             if not entry["index"].get("groupInfos") and not entry["index"].get("resource"):
-                logger.info(f"{name} 此次没有可校验的新文件；不等同于全量校验")
+                logger.info(t("{name}: 无可校验新文件", name=name))
                 continue
             if not engine.verify_new_version():
                 return False

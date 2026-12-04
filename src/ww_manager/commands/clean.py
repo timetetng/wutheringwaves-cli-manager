@@ -16,6 +16,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 from ww_manager.base.disk_usage import human_size, subtree_sizes, subtree_usage
 from ww_manager.base.errors import ConfigError, as_context
 from ww_manager.base.fs import Workspace
+from ww_manager.base.i18n import t
 from ww_manager.base.paths import (
     CACHE_DIR,
     INCREMENTAL_DIR,
@@ -32,7 +33,7 @@ from ww_manager.base.paths import (
 )
 from ww_manager.commands import resource as resource_cmd
 from ww_manager.config import SERVER_NAMES
-from ww_manager.game.tiers import TIER_MENU_ORDER, TIER_NAMES
+from ww_manager.game.tiers import TIER_MENU_ORDER, tier_name
 
 # 清理类别：菜单一级项，也是 category_targets 的分支键。
 CATEGORY_SERVERS = "servers"
@@ -51,6 +52,17 @@ CATEGORY_LABELS: Dict[str, Tuple[str, str]] = {
     CATEGORY_DIGEST: ("摘要缓存", "文件 md5 记录，删除后下次校验重新计算"),
     CATEGORY_TEMPS: ("临时文件", "中断遗留的暂存文件"),
 }
+
+
+def category_label(category: str) -> str:
+    """类别的展示名，取 CATEGORY_LABELS 的第一项。"""
+    return t(CATEGORY_LABELS[category][0])
+
+
+def category_description(category: str) -> str:
+    """类别的一句说明，取 CATEGORY_LABELS 的第二项。"""
+    return t(CATEGORY_LABELS[category][1])
+
 
 # 删除后要跟着收尾的动作。
 CLEANUP_NONE = "none"
@@ -159,8 +171,8 @@ def describe_target(target: "CleanTarget", usage: Usage) -> str:
     if target.cleanup != CLEANUP_TIER:
         return describe_usage(usage)
     if usage.empty:
-        return "无可删除内容"
-    return f"{usage.files} 个文件 · 共 {human_size(usage.logical)}（含各服缓存副本）"
+        return t("无可删除内容")
+    return t("{files} 个文件 · 共 {size}（含各服缓存副本）", files=usage.files, size=human_size(usage.logical))
 
 
 def target_style(target: "CleanTarget", usage: Usage) -> str:
@@ -173,14 +185,18 @@ def target_style(target: "CleanTarget", usage: Usage) -> str:
 def describe_usage(usage: Usage) -> str:
     """菜单里的一行占用说明：只说删掉能腾出多少，共用部分用共用两个字带过。"""
     if usage.empty:
-        return "无可删除内容"
+        return t("无可删除内容")
     if usage.exclusive and usage.shared:
-        return f"释放 {human_size(usage.exclusive)} · 共用 {human_size(usage.shared)}"
+        return t(
+            "释放 {exclusive} · 共用 {shared}",
+            exclusive=human_size(usage.exclusive),
+            shared=human_size(usage.shared),
+        )
     if usage.exclusive:
-        return f"释放 {human_size(usage.exclusive)}"
+        return t("释放 {size}", size=human_size(usage.exclusive))
     if usage.shared:
-        return f"不释放 · 共用 {human_size(usage.shared)}"
-    return "无占用"
+        return t("不释放 · 共用 {size}", size=human_size(usage.shared))
+    return t("无占用")
 
 
 def usage_style(usage: Usage) -> str:
@@ -242,7 +258,10 @@ def server_targets(game_dir: Path, active_server: Optional[str] = None) -> List[
         targets.append(
             CleanTarget(
                 key=f"server:{active_server}",
-                label=f"{SERVER_NAMES.get(active_server, active_server)} · 卸载游戏本体",
+                label=t(
+                    "{server} · 卸载游戏本体",
+                    server=t(SERVER_NAMES.get(active_server, active_server)),
+                ),
                 paths=(*body, diff_cache / active_server),
                 cleanup=CLEANUP_UNINSTALL,
                 server=active_server,
@@ -255,7 +274,7 @@ def server_targets(game_dir: Path, active_server: Optional[str] = None) -> List[
         targets.append(
             CleanTarget(
                 key=f"server:{server}",
-                label=SERVER_NAMES.get(server, server),
+                label=t(SERVER_NAMES.get(server, server)),
                 paths=(diff_cache / server, *related),
                 cleanup=CLEANUP_DELTA,
                 server=server,
@@ -269,7 +288,7 @@ def server_targets(game_dir: Path, active_server: Optional[str] = None) -> List[
     )
     if orphans:
         targets.append(
-            CleanTarget(key="server:delta", label="无对应缓存的切换补丁", paths=orphans, cleanup=CLEANUP_DELTA)
+            CleanTarget(key="server:delta", label=t("无对应缓存的切换补丁"), paths=orphans, cleanup=CLEANUP_DELTA)
         )
     return targets
 
@@ -277,8 +296,8 @@ def server_targets(game_dir: Path, active_server: Optional[str] = None) -> List[
 def download_targets(game_dir: Path) -> List[CleanTarget]:
     """未应用的计划与分包、已应用的历史记录分两组。"""
     return [
-        CleanTarget("download:pending", "未应用的计划与分包", (game_dir / INCREMENTAL_DIR,)),
-        CleanTarget("download:history", "已应用的更新历史", (game_dir / CACHE_DIR / PACKS_SUBDIR,)),
+        CleanTarget("download:pending", t("未应用的计划与分包"), (game_dir / INCREMENTAL_DIR,)),
+        CleanTarget("download:history", t("已应用的更新历史"), (game_dir / CACHE_DIR / PACKS_SUBDIR,)),
     ]
 
 
@@ -290,7 +309,7 @@ def tier_target(game_dir: Path, tier: str) -> CleanTarget:
     owned = tuple(game_dir / relative for relative in resource_cmd.tier_owned_paths(game_dir, tier))
     return CleanTarget(
         key=f"tier:{tier}",
-        label=f"{tier.upper()} · {TIER_NAMES[tier]}",
+        label=t("{tier} · {name}", tier=tier.upper(), name=tier_name(tier)),
         paths=(*owned, game_dir / tier_marker(tier), game_dir / md5_cache_for_tier(tier)),
         cleanup=CLEANUP_TIER,
         tier=tier,
@@ -307,7 +326,7 @@ def digest_targets(game_dir: Path) -> List[CleanTarget]:
     paths = tuple(sorted((game_dir / TOOL_DIR).glob(f"{_DIGEST_PREFIX}*{_DIGEST_SUFFIX}")))
     if not paths:
         return []
-    return [CleanTarget("digest:md5", "md5 摘要缓存", paths, cleanup=CLEANUP_DIGEST)]
+    return [CleanTarget("digest:md5", t("md5 摘要缓存"), paths, cleanup=CLEANUP_DIGEST)]
 
 
 def temp_targets(game_dir: Path) -> List[CleanTarget]:
@@ -315,7 +334,7 @@ def temp_targets(game_dir: Path) -> List[CleanTarget]:
     staging = game_dir / SERVER_DIFF_CACHE_DIR / SERVER_DIFF_CACHE_STAGING
     if not staging.exists():
         return []
-    return [CleanTarget("temp:staging", "切换暂存目录", (staging,))]
+    return [CleanTarget("temp:staging", t("切换暂存目录"), (staging,))]
 
 
 def category_targets(
@@ -335,7 +354,7 @@ def category_targets(
         return digest_targets(game_dir)
     if category == CATEGORY_TEMPS:
         return temp_targets(game_dir)
-    raise ConfigError(f"未知的清理类别: {category}")
+    raise ConfigError(t("未知的清理类别: {category}", category=category))
 
 
 def guarded_path(game_dir: Path, path: Path, *, allow_game_body: bool = False) -> Path:
@@ -346,7 +365,7 @@ def guarded_path(game_dir: Path, path: Path, *, allow_game_body: bool = False) -
     root = Path(game_dir).resolve()
     target = Path(path).resolve()
     if target == root or root not in target.parents:
-        raise ConfigError(f"拒绝删除游戏目录之外的内容: {path}")
+        raise ConfigError(t("{path} 在游戏目录之外，跳过", path=path))
     relative = target.relative_to(root).as_posix()
     if allow_game_body and target.parent == root and target.name != TOOL_DIR:
         return target
@@ -358,7 +377,7 @@ def guarded_path(game_dir: Path, path: Path, *, allow_game_body: bool = False) -
     parent, _, name = relative.rpartition("/")
     if parent == TOOL_DIR and name.startswith(_DIGEST_PREFIX) and name.endswith(_DIGEST_SUFFIX):
         return target
-    raise ConfigError(f"拒绝删除未登记的资源: {path}")
+    raise ConfigError(t("{path} 不归工具管，跳过", path=path))
 
 
 def remove_target(game_dir: Path, target: CleanTarget) -> Usage:
@@ -367,9 +386,14 @@ def remove_target(game_dir: Path, target: CleanTarget) -> Usage:
     先校验所有路径再删第一个文件：任何一处越界都在动磁盘之前失败，不会删一半。
     """
     if target.cleanup == CLEANUP_TIER:
-        raise ConfigError("档位请用 ww resource <tier> --remove 删除")
+        raise ConfigError(t("档位请用 ww resource <tier> --remove 删除"))
     if target.active:
-        raise ConfigError(f"{target.label} 是当前正在使用的服务器，请先 ww checkout 到其它服务器再删除")
+        raise ConfigError(
+            t(
+                "{server} 是当前正在使用的服务器，请先 ww checkout 到其它服务器再删除",
+                server=target.label,
+            )
+        )
     uninstall = target.cleanup == CLEANUP_UNINSTALL
     paths = [guarded_path(game_dir, path, allow_game_body=uninstall) for path in target.paths]
     freed = measure(paths)
@@ -382,7 +406,7 @@ def remove_target(game_dir: Path, target: CleanTarget) -> Usage:
             else:
                 path.unlink()
         except OSError as e:
-            raise as_context(e, f"删除 {path} 失败: {e}") from e
+            raise as_context(e, t("删除 {path} 失败: {err}", path=path, err=e)) from e
     if target.cleanup == CLEANUP_DELTA:
         drop_delta_entries(game_dir)
     elif target.cleanup == CLEANUP_DIGEST:
@@ -457,16 +481,16 @@ def render_summary(
     """
     lines = []
     for category in CATEGORY_ORDER:
-        label = CATEGORY_LABELS[category][0]
+        label = category_label(category)
         targets = category_targets(game_dir, category, tiers, active_server)
         if not targets:
-            lines.append(f"{label}: 无可删除内容")
+            lines.append(t("{label}: 无可删除内容", label=label))
             continue
         for target in targets:
             detail = describe_target(target, target_usage(target))
             if target.active:
-                detail += "（当前服务器，需先 ww checkout 才能删除）"
-            lines.append(f"{label} · {target.label}: {detail}")
+                detail += t("（当前服务器，需先 ww checkout 才能删除）")
+            lines.append(t("{label} · {target}: {detail}", label=label, target=target.label, detail=detail))
     return lines
 
 

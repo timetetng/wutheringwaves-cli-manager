@@ -14,6 +14,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Optional
 
+from ww_manager.base.i18n import t
 from ww_manager.base.verify import safe_file_md5
 
 logger = logging.getLogger("WW_Manager")
@@ -100,9 +101,9 @@ class MD5Cache:
                 stream.write(payload)
             # 临时文件加 os.replace：进程中断不会留下半截 JSON 丢掉整本缓存。
             os.replace(temporary, self.cache_path)
-            logger.debug("MD5 缓存已保存")
+            logger.debug(t("MD5 缓存已保存"))
         except Exception as e:
-            logger.error(f"保存 MD5 缓存失败: {e}")
+            logger.error(t("保存 MD5 缓存失败: {e}", e=e))
             if temporary is not None:
                 with suppress(OSError):
                     temporary.unlink()
@@ -167,10 +168,10 @@ class MD5Cache:
             self._updated = True
 
     def _calculate_md5(self, file_path: Path, *, on_bytes: Optional[Callable[[int], None]] = None) -> Optional[str]:
-        logger.debug(f"计算 MD5: {file_path.name}")
+        logger.debug(t("计算 MD5: {name}", name=file_path.name))
         digest = safe_file_md5(file_path, on_bytes=on_bytes)
         if digest is None:
-            logger.error(f"计算 MD5 错误 {file_path}")
+            logger.error(t("计算 MD5 错误 {path}", path=file_path))
         return digest
 
     def set(self, file_path: Path, md5: str) -> None:

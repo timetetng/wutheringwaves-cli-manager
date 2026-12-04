@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from ww_manager.base.i18n import t
+
 
 @dataclass
 class ApplyRun:
@@ -68,10 +70,23 @@ class ApplyStats:
         return time.monotonic() - self._started
 
     def describe(self) -> str:
-        scope = " + ".join(self.packs) if self.packs else "增量包"
+        scope = " + ".join(self.packs) if self.packs else t("增量包")
         if self.groups:
-            merged = f"合并 成功={self.success} 跳过={self.skipped} 失败={self.failed}（{self.groups} 组）"
+            merged = t(
+                "合并 成功={ok} 跳过={skip} 失败={fail}（{groups} 组）",
+                ok=self.success,
+                skip=self.skipped,
+                fail=self.failed,
+                groups=self.groups,
+            )
         else:
-            merged = "无差分合并组"
-        migrated = f"迁移 更新={self.moved} 已是目标版本={self.reused}"
-        return f"{scope} 增量完成: {merged}；{migrated}（用时 {self.elapsed:.1f}s）"
+            merged = t("无差分合并组")
+        migrated = t("迁移 更新={moved} 已是目标版本={reused}", moved=self.moved, reused=self.reused)
+        elapsed = f"{self.elapsed:.1f}s"
+        return t(
+            "{scope} 增量完成: {merged}；{migrated}（{elapsed}）",
+            scope=scope,
+            merged=merged,
+            migrated=migrated,
+            elapsed=elapsed,
+        )

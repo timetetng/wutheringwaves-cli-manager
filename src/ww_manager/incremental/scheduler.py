@@ -13,6 +13,7 @@ from rich.progress import Progress, TaskID
 
 from ww_manager.base import settings
 from ww_manager.base.download import cancel_downloads
+from ww_manager.base.i18n import t
 from ww_manager.ui.progress import (
     GroupActivityTracker,
     create_download_progress,
@@ -46,7 +47,7 @@ def run_apply_jobs(
         return results
     max_workers = max(1, min(apply_workers(), len(jobs)))
     own_task = overall_task is None
-    task = overall_task or progress.add_task(f"{tag}[bold cyan]应用增量包", total=len(jobs), kind="overall")
+    task = overall_task or progress.add_task(t("{tag}[bold cyan]应用增量包", tag=tag), total=len(jobs), kind="overall")
 
     def apply_wrapper(engine: "IncrementalManager", group: Dict) -> tuple:
         dest = group.get("dest")
@@ -70,7 +71,7 @@ def run_apply_jobs(
         def log_error(msg):
             emit_log("ERROR", msg)
 
-        emit("start", "开始处理")
+        emit("start", t("开始处理"))
         try:
             group_dest, result = engine._apply_single_group(
                 group,
@@ -82,7 +83,7 @@ def run_apply_jobs(
             )
             return engine, group_dest, result
         except Exception as e:
-            log_error(f"应用增量包异常: {e}")
+            log_error(t("应用增量包异常: {e}", e=e))
             return engine, dest, "failed"
         finally:
             emit("finish")
@@ -113,7 +114,7 @@ class DownloadBatch:
 
     def __init__(self, engines: Sequence["IncrementalManager"], plans: Sequence[Dict[str, Any]]):
         if len(engines) != len(plans):
-            raise ValueError("engines 与 plans 数量不一致")
+            raise ValueError(t("engines 与 plans 数量不一致"))
         self.pairs = list(zip(engines, plans, strict=True))
         self.patch_total = sum(p["patch_total"] for p in plans)
         self.patch_done = sum(p["patch_skipped"] for p in plans)
@@ -127,10 +128,10 @@ class DownloadBatch:
         return any(p["patch_jobs"] or p["complete_jobs"] for _engine, p in self.pairs)
 
     def describe(self) -> str:
-        parts = [f"增量包 {self.patch_done}/{self.patch_total}"]
+        parts = [t("增量包 {done}/{total}", done=self.patch_done, total=self.patch_total)]
         if self.complete_total:
-            parts.append(f"完整文件 {self.complete_done}/{self.complete_total}")
-        return f"下载资源 ({'，'.join(parts)})"
+            parts.append(t("完整文件 {done}/{total}", done=self.complete_done, total=self.complete_total))
+        return t("下载资源 ({parts})", parts=t("，").join(parts))
 
     def _jobs(self) -> List[tuple]:
         jobs = []
@@ -145,17 +146,17 @@ class DownloadBatch:
 
     def run(self) -> bool:
         if not self.has_pending():
-            logger.info("无需下载，所有增量更新资源已在本地就绪")
+            logger.info(t("无需下载，所有增量更新资源已在本地就绪"))
             return True
 
         n_patch = sum(len(p["patch_jobs"]) for _engine, p in self.pairs)
         n_complete = sum(len(p["complete_jobs"]) for _engine, p in self.pairs)
         if n_patch:
             size = sum(p["pending_patch_bytes"] for _engine, p in self.pairs) / 1024 / 1024
-            logger.info(f"待下载: {n_patch} 个增量包 ({size:.2f} MB)")
+            logger.info(t("待下载: {count} 个增量包 ({size} MB)", count=n_patch, size=f"{size:.2f}"))
         if n_complete:
             size = sum(p["pending_complete_bytes"] for _engine, p in self.pairs) / 1024 / 1024
-            logger.info(f"待下载完整文件: {n_complete} 个 ({size:.2f} MB)")
+            logger.info(t("待下载完整文件: {count} 个 ({size} MB)", count=n_complete, size=f"{size:.2f}"))
 
         progress = create_download_progress()
         executor = ThreadPoolExecutor(max_workers=self.MAX_WORKERS)
@@ -187,7 +188,7 @@ class DownloadBatch:
                         try:
                             ok = bool(future.result())
                         except Exception as e:
-                            emit_progress_log(progress, "ERROR", f"下载任务异常 {dest}: {e}")
+                            emit_progress_log(progress, "ERROR", t("下载任务异常 {dest}: {e}", dest=dest, e=e))
                             ok = False
                         if ok:
                             if kind == "patch":
@@ -210,17 +211,22 @@ class DownloadBatch:
             executor.shutdown(wait=not interrupted, cancel_futures=interrupted)
 
         if self.failed_patches:
-            logger.error(f"增量包下载失败: {self.failed_patches}")
+            logger.error(t("增量包下载失败: {items}", items=self.failed_patches))
         if self.failed_complete_files:
-            logger.error(f"完整文件下载失败: {self.failed_complete_files}")
+            logger.error(t("完整文件下载失败: {items}", items=self.failed_complete_files))
         if self.failed_patches or self.failed_complete_files:
             return False
 
         if self.complete_total:
             logger.info(
-                f"下载完成: 增量包 {self.patch_done}/{self.patch_total}, "
-                f"完整文件 {self.complete_done}/{self.complete_total}"
+                t(
+                    "下载完成: 增量包 {patch_done}/{patch_total}, 完整文件 {file_done}/{file_total}",
+                    patch_done=self.patch_done,
+                    patch_total=self.patch_total,
+                    file_done=self.complete_done,
+                    file_total=self.complete_total,
+                )
             )
         else:
-            logger.info(f"增量包下载完成: {self.patch_done}/{self.patch_total}")
+            logger.info(t("增量包下载完成: {done}/{total}", done=self.patch_done, total=self.patch_total))
         return True

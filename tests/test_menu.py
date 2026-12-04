@@ -4,6 +4,7 @@ import asyncio
 import unittest
 from typing import Optional
 
+import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
 from prompt_toolkit.formatted_text import to_formatted_text
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.layout import Window
@@ -190,7 +191,7 @@ class ResourceMenuTests(unittest.TestCase):
             build_selection_menu([])
 
     def test_duplicate_keys_rejected(self):
-        with self.assertRaisesRegex(ValueError, "选项 key 不得重复"):
+        with self.assertRaisesRegex(ValueError, "选项 key 不能重复"):
             build_selection_menu([MenuOption("a", "A"), MenuOption("a", "B")])
 
 

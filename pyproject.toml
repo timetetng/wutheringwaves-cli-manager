@@ -52,6 +52,8 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 [tool.ruff.lint.per-file-ignores]
 # 测试里的嵌套 with 是「先准备 patch，再断言」两层意思，合并成一行反而难读。
 "tests/*" = ["SIM117"]
+# 文案表一行一条 msgid 与译文，行长由译文决定；断开字符串会改变内容。
+"src/ww_manager/base/i18n/*.py" = ["E501"]
 
 [tool.ruff.format]
 quote-style = "double"

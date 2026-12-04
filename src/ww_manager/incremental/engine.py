@@ -36,6 +36,7 @@ from ww_manager.base.download import (
 from ww_manager.base.errors import ConfigError, IncrementalError
 from ww_manager.base.fs import Workspace
 from ww_manager.base.http import content_length, request_json
+from ww_manager.base.i18n import t
 from ww_manager.base.paths import (
     CACHE_DIR,
     INCREMENTAL_DIR,
@@ -84,7 +85,7 @@ def _calculate_file_md5(file_path: Path) -> str:
     try:
         return file_md5(file_path)
     except OSError as e:
-        raise IncrementalError(f"无法校验文件 {file_path}: {e}") from e
+        raise IncrementalError(t("无法校验文件 {path}: {e}", path=file_path, e=e)) from e
 
 
 def _repair_transport(path: Path, url: str, md5: Optional[str], info: Dict[str, Any]) -> bool:
@@ -125,7 +126,7 @@ def _safe_replace_file(src: Path, dest: Path, error_callback: Optional[Callable[
             backup.unlink()
         return True
     except Exception as e:
-        message = f"替换文件失败: {dest} ({e})"
+        message = t("替换文件失败: {dest} ({e})", dest=dest, e=e)
         if error_callback:
             error_callback(message)
         else:
@@ -136,7 +137,7 @@ def _safe_replace_file(src: Path, dest: Path, error_callback: Optional[Callable[
             if backup.exists() and not dest.exists():
                 shutil.move(backup, dest)
         except Exception as restore_error:
-            message = f"恢复备份失败: {dest} ({restore_error})"
+            message = t("恢复备份失败: {dest} ({e})", dest=dest, e=restore_error)
             if error_callback:
                 error_callback(message)
             else:
@@ -171,7 +172,7 @@ class IncrementalManager:
         self.pack_name = pack_name
         if pack_name is not None:
             if pack_name not in ("common", *TIER_CONTENT_DIRS):
-                raise IncrementalError(f"非法资源包名称: {pack_name}")
+                raise IncrementalError(t("非法资源包名称: {pack}", pack=pack_name))
             self.cache_dir = self.cache_dir / PACKS_SUBDIR / pack_name
             self.download_dir = self.download_dir / PACKS_SUBDIR / pack_name
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -228,25 +229,33 @@ class IncrementalManager:
         """从 patchConfig 中找到匹配当前版本的增量配置。"""
         configs = self._get_all_patch_configs()
         if not configs:
-            logger.debug("patchConfig 为空（predownload 和 default 均无 patchConfig）")
+            logger.debug(t("patchConfig 为空（predownload 和 default 均无 patchConfig）"))
             return None
         current_version = self.get_current_version()
         if not current_version:
-            logger.debug("无法获取当前游戏版本（launcherDownloadConfig.json 不存在或无效）")
+            logger.debug(t("无法获取当前游戏版本（launcherDownloadConfig.json 不存在或无效）"))
             return None
         patch = pick_patch(configs, current_version)
         if patch is None:
             available = [p.get("version") for p in configs]
             logger.debug(
-                f"当前版本 {current_version} 不在 {len(available)} 个 patchConfig 中，"
-                f"可用版本范围: {available[0]} ~ {available[-1]}"
+                t(
+                    "当前版本 {current} 不在 {count} 个 patchConfig 中，可用版本范围: {first} ~ {last}",
+                    current=current_version,
+                    count=len(available),
+                    first=available[0],
+                    last=available[-1],
+                )
             )
             return None
         logger.debug(
-            f"匹配到增量配置: version={current_version}, "
-            f"indexFile={patch.get('indexFile', 'N/A')[:80]}, "
-            f"baseUrl={patch.get('baseUrl', 'N/A')}, "
-            f"size={patch.get('size', 0) / 1024 / 1024:.0f}MB"
+            t(
+                "匹配到增量配置: version={version}, indexFile={index}, baseUrl={base}, size={size}MB",
+                version=current_version,
+                index=str(patch.get("indexFile", "N/A"))[:80],
+                base=patch.get("baseUrl", "N/A"),
+                size=f"{patch.get('size', 0) / 1024 / 1024:.0f}",
+            )
         )
         return patch
 
@@ -254,7 +263,7 @@ class IncrementalManager:
         """构建 indexFile URL"""
         url = build_index_url(self.cdn_base, patch_info)
         if url is None:
-            logger.debug("patch_info 中缺少 indexFile 字段")
+            logger.debug(t("patch_info 中缺少 indexFile 字段"))
             return None
         logger.debug(f"indexFile URL: {url}")
         return url
@@ -378,7 +387,7 @@ class IncrementalManager:
             url = self.get_index_url()
             self._index_file = request_json(url) if url else None
         if not self._index_file:
-            raise IncrementalError("无法获取增量更新索引，未开始下载")
+            raise IncrementalError(t("无法获取增量更新索引，未开始下载"))
         resources = self._index_file.get("resource", [])
         by_dest = {item["dest"]: item for item in resources if item.get("dest")}
         transfers = []
@@ -413,7 +422,7 @@ class IncrementalManager:
         entries = [(f"t{index}", path, size or None, md5) for index, (_, path, size, md5) in enumerate(transfers)]
         for index, (_, paths, size, md5) in enumerate(targets):
             entries += [(f"f{index}-{slot}", path, size, md5) for slot, path in enumerate(paths)]
-        status = check_files(entries, description="预检增量文件")
+        status = check_files(entries, description=t("预检增量文件"))
 
         tasks = []
         transfer_state = {}
@@ -448,31 +457,33 @@ class IncrementalManager:
         """
         current_version = self.get_current_version()
         if not current_version:
-            logger.error("无法获取当前版本")
+            logger.error(t("无法获取当前版本"))
             return None
 
         index_url = self.get_index_url()
         if not index_url:
             logger.error(
-                "无法获取增量更新索引URL。可能原因：\n"
-                "  1. 当前版本不在 patchConfig 中（版本太旧或太新）\n"
-                "  2. 网络连接异常\n"
-                "  请先运行 'ww sync' 更新到最新版本后再试。"
+                t(
+                    "无法获取增量更新索引URL。可能原因：\n"
+                    "  1. 当前版本不在 patchConfig 中（版本太旧或太新）\n"
+                    "  2. 网络连接异常\n"
+                    "  请先运行 'ww sync' 更新到最新版本后再试。"
+                )
             )
             return None
 
-        logger.info(f"正在获取增量更新信息: {current_version}")
+        logger.info(t("正在获取增量更新信息: {version}", version=current_version))
 
         index_data = self._index_file if self._index_file is not None else request_json(index_url)
         if not index_data:
-            logger.error("获取增量更新索引失败")
+            logger.error(t("获取增量更新索引失败"))
             return None
 
         self._index_file = index_data
 
         group_infos = self.get_group_infos()
         # 分包热修复允许空清单，也允许只有完整文件或删除项而没有二进制差分组。
-        logger.debug(f"找到 {len(group_infos)} 个增量更新组")
+        logger.debug(t("找到 {count} 个增量更新组", count=len(group_infos)))
 
         # 在写下载记录、清理失效缓存或启动任意下载线程前检查整批资源。
         probe = self._probe_download_state()
@@ -489,7 +500,7 @@ class IncrementalManager:
             (download_dir / INDEX_FILE).write_text(json.dumps(index_data, indent=2), encoding="utf-8")
             (download_dir / VERSION_INFO).write_text(json.dumps(version_info, indent=4), encoding="utf-8")
         except OSError as e:
-            logger.error(f"无法保存增量下载记录: {e}")
+            logger.error(t("无法保存增量下载记录: {e}", e=e))
             return None
 
         resources = index_data.get("resource", [])
@@ -497,9 +508,9 @@ class IncrementalManager:
         complete_files = [r for r in resources if not _is_diff_resource(r["dest"])]
         res_base = self._full_resource_base()
         if not res_base:
-            logger.debug("无法确定全量资源目录，将逐个使用资源的 fromFolder")
+            logger.debug(t("无法确定全量资源目录，将逐个使用资源的 fromFolder"))
 
-        logger.debug("正在检查本地增量更新资源缓存...")
+        logger.debug(t("正在检查本地增量更新资源缓存..."))
 
         pending_groups = []
         skipped_groups = []
@@ -522,7 +533,7 @@ class IncrementalManager:
             # 只有真的比对过大小或 MD5 才算「已完成」——两个都未知时「ok」只代表文件在，
             # 不能当作已验证（旧代码在这种情况下会重下）。
             if probe["transfer"].get(krpdiff_name) == "ok" and (expected_size or expected_md5):
-                logger.debug(f"跳过已完成的增量包: {krpdiff_name}")
+                logger.debug(t("跳过已完成的增量包: {pack}", pack=krpdiff_name))
                 skipped_groups.append(krpdiff_name)
                 continue
             if krpdiff_path.exists():
@@ -530,7 +541,7 @@ class IncrementalManager:
                 if _repair_transport(krpdiff_path, krpdiff_url, expected_md5, krpdiff_info):
                     skipped_groups.append(krpdiff_name)
                     continue
-                logger.info(f"文件大小或 MD5 异常，重新下载: {krpdiff_name}")
+                logger.info(t("文件大小或 MD5 异常，重新下载: {pack}", pack=krpdiff_name))
                 krpdiff_path.unlink()
 
             pending_groups.append((group, krpdiff_path, krpdiff_url, expected_size, expected_md5))
@@ -545,7 +556,7 @@ class IncrementalManager:
                     ):
                         resume_size = temp_size
                     else:
-                        logger.info(f"临时增量包大小或 MD5 异常，将重新下载: {krpdiff_name}")
+                        logger.info(t("临时增量包大小或 MD5 异常，将重新下载: {pack}", pack=krpdiff_name))
                         temp_path.unlink()
                 pending_size += expected_size - resume_size
 
@@ -578,12 +589,12 @@ class IncrementalManager:
                     if repaired:
                         continue
                 if staged_path.exists():
-                    logger.info(f"缓存完整文件校验失败，将重新下载: {item['dest']}")
+                    logger.info(t("缓存完整文件校验失败，将重新下载: {dest}", dest=item["dest"]))
                     staged_path.unlink()
 
                 url = self._build_resource_url(item, res_base)
                 if not url:
-                    logger.error(f"无法构建完整文件下载 URL: {item['dest']}")
+                    logger.error(t("无法构建完整文件下载 URL: {dest}", dest=item["dest"]))
                     return None
                 complete_tasks.append(
                     {
@@ -671,8 +682,8 @@ class IncrementalManager:
         skipped_count = 0
         failed = []
 
-        logger.info(f"{tag}开始迁移{noun}: 共 {len(targets)} 个")
-        task_id = progress.add_task(f"[bold cyan]{tag}迁移{noun}", total=len(targets))
+        logger.info(t("{tag}开始迁移{noun}: 共 {count} 个", tag=tag, noun=noun, count=len(targets)))
+        task_id = progress.add_task(t("[bold cyan]{tag}迁移{noun}", tag=tag, noun=noun), total=len(targets))
 
         try:
             for item in targets:
@@ -681,7 +692,10 @@ class IncrementalManager:
                 expected_md5 = item["md5"]
                 game_path = _game_path(self.game_folder, dest)
                 staged_path = resolve_staged(dest)
-                progress.update(task_id, description=f"[bold cyan]{tag}{noun}: {Path(dest).name[:60]}")
+                progress.update(
+                    task_id,
+                    description=t("[bold cyan]{tag}{noun}: {name}", tag=tag, noun=noun, name=Path(dest).name[:60]),
+                )
 
                 try:
                     staged_ok = (
@@ -702,7 +716,11 @@ class IncrementalManager:
                         skipped_count += 1
                         continue
 
-                    emit_progress_log(progress, "ERROR", f"{noun}缓存缺失或校验失败: {dest}")
+                    emit_progress_log(
+                        progress,
+                        "ERROR",
+                        t("{noun}缓存缺失或校验失败: {dest}", noun=noun, dest=dest),
+                    )
                     failed.append(dest)
                 finally:
                     progress.advance(task_id)
@@ -710,12 +728,20 @@ class IncrementalManager:
             progress.remove_task(task_id)
 
         if failed:
-            logger.error(f"{tag}{noun}迁移失败: {failed}")
+            logger.error(t("{tag}{noun}迁移失败: {files}", tag=tag, noun=noun, files=failed))
             return False
 
         stats.moved += moved_count
         stats.reused += skipped_count
-        logger.debug(f"{tag}{noun}迁移完成: 更新={moved_count}, 已是目标版本={skipped_count}")
+        logger.debug(
+            t(
+                "{tag}{noun}迁移完成: 更新={moved}, 已是目标版本={skipped}",
+                tag=tag,
+                noun=noun,
+                moved=moved_count,
+                skipped=skipped_count,
+            )
+        )
         return True
 
     def _apply_staged_complete_files(
@@ -735,7 +761,7 @@ class IncrementalManager:
             progress=progress,
             stats=stats,
             label=label,
-            noun="完整资源文件",
+            noun=t("完整资源文件"),
         )
 
     def _apply_delete_files(self, delete_files: List[str]) -> int:
@@ -750,25 +776,25 @@ class IncrementalManager:
             try:
                 rel = _resource_rel_path(dest)
             except IncrementalError:
-                logger.debug(f"跳过非法 deleteFiles 路径: {dest}")
+                logger.debug(t("跳过非法 deleteFiles 路径: {dest}", dest=dest))
                 continue
             full = self.game_folder / rel
             if not full.exists():
-                logger.debug(f"deleteFiles 目标不存在，跳过: {dest}")
+                logger.debug(t("deleteFiles 目标不存在，跳过: {dest}", dest=dest))
                 continue
             if full.is_dir():
-                logger.debug(f"跳过 deleteFiles 目录: {dest}")
+                logger.debug(t("跳过 deleteFiles 目录: {dest}", dest=dest))
                 continue
             try:
                 full.unlink()
                 removed += 1
             except OSError as e:
                 failed += 1
-                logger.debug(f"删除废弃文件失败 {dest}: {e}")
+                logger.debug(t("删除废弃文件失败 {dest}: {e}", dest=dest, e=e))
         if removed:
-            logger.warning(f"已清理 {removed} 个废弃补丁")
+            logger.warning(t("已清理 {count} 个废弃补丁", count=removed))
         if failed:
-            logger.warning(f"{failed} 个废弃补丁删除失败")
+            logger.warning(t("{count} 个废弃补丁删除失败", count=failed))
         return removed
 
     def _apply_staged_patch_files(
@@ -796,8 +822,8 @@ class IncrementalManager:
             progress=progress,
             stats=stats,
             label=label,
-            noun="增量输出",
-            empty_note="没有需要迁移的增量输出文件",
+            noun=t("增量输出"),
+            empty_note=t("没有需要迁移的增量输出文件"),
             already_verified=self._is_staged_patch_verified_in_this_run,
         )
 
@@ -816,34 +842,48 @@ class IncrementalManager:
         返回 None 表示本包当前不能应用（缺缓存、版本或服务器不符）；此时不应写任何游戏文件。
         """
         tag = f"[{label}] " if label else ""
-        logger.info(f"{tag}正在准备应用增量更新...")
+        logger.info(t("{tag}正在准备应用增量更新...", tag=tag))
         download_dir = self.download_dir
         version_file = download_dir / VERSION_INFO
 
         if not download_dir.exists() or not version_file.exists():
-            logger.error(f"{tag}未找到增量更新包，请先执行 'ww incremental' 下载")
+            logger.error(t("{tag}未找到增量更新包，请先执行 'ww incremental' 下载", tag=tag))
             return None
 
         try:
             version_info = json.loads(version_file.read_text())
         except Exception:
-            logger.error(f"{tag}增量更新版本信息损坏")
+            logger.error(t("{tag}增量更新版本信息损坏", tag=tag))
             return None
 
         if version_info.get("server") != self.server_type:
-            logger.error(f"{tag}服务器不匹配: 预期 {version_info.get('server')}, 实际 {self.server_type}")
+            logger.error(
+                t(
+                    "{tag}服务器不匹配: 预期 {expected}, 实际 {actual}",
+                    tag=tag,
+                    expected=version_info.get("server"),
+                    actual=self.server_type,
+                )
+            )
             return None
 
-        logger.info(f"{tag}开始应用增量更新: {version_info.get('from_version')} -> {version_info.get('to_version')}")
+        logger.info(
+            t(
+                "{tag}开始应用增量更新: {source} -> {target}",
+                tag=tag,
+                source=version_info.get("from_version"),
+                target=version_info.get("to_version"),
+            )
+        )
         index_file = download_dir / INDEX_FILE
         if not index_file.exists():
-            logger.error(f"{tag}无法找到 indexFile.json")
+            logger.error(t("{tag}无法找到 indexFile.json", tag=tag))
             return None
 
         try:
             self._index_file = json.loads(index_file.read_text())
         except Exception:
-            logger.error(f"{tag}无法解析 indexFile.json")
+            logger.error(t("{tag}无法解析 indexFile.json", tag=tag))
             return None
 
         # 每次应用都从空状态开始：上一次失败留在 staging 的文件必须重新校验。
@@ -852,12 +892,12 @@ class IncrementalManager:
         if group_infos:
             self.run.applier = self._select_applier()
             if self.run.applier == "krpatch":
-                logger.info(f"{tag}使用原生补丁器 krpatch: {self.run.krpatch_path}")
+                logger.info(t("{tag}使用原生补丁器 krpatch: {path}", tag=tag, path=self.run.krpatch_path))
             elif self.run.applier == "hpatchz":
                 is_ok, error_msg = check_hpatchz_requirements()
                 if not is_ok:
                     raise IncrementalError(error_msg)
-                logger.info(f"{tag}正在准备 hpatchz 工具...")
+                logger.info(t("{tag}正在准备 hpatchz 工具...", tag=tag))
                 self.run.hpatchz_path = get_hpatchz_path(self.cache_dir)
             else:
                 raise IncrementalError(check_patch_applier(self.cache_dir)[1])
@@ -883,34 +923,34 @@ class IncrementalManager:
         index_file = download_dir / INDEX_FILE
 
         if not self._apply_staged_patch_files(download_dir, progress=progress, stats=stats, label=label):
-            logger.warning(f"{tag}增量输出迁移失败，请运行 'ww sync' 修复。")
+            logger.warning(t("{tag}增量输出迁移失败，请运行 'ww sync' 修复。", tag=tag))
             return False
 
         if not self._apply_staged_complete_files(download_dir, progress=progress, stats=stats, label=label):
-            logger.warning(f"{tag}完整文件迁移失败，请运行 'ww sync' 修复。")
+            logger.warning(t("{tag}完整文件迁移失败，请运行 'ww sync' 修复。", tag=tag))
             return False
 
         delete_files = (self.index_file or {}).get("deleteFiles", [])
         if delete_files:
             self._apply_delete_files(delete_files)
 
-        logger.debug(f"{tag}正在保存索引并清理临时目录...")
+        logger.debug(t("{tag}正在保存索引并清理临时目录...", tag=tag))
         saved_index = self.cache_dir / INDEX_FILE
         if index_file.exists():
             shutil.copy2(index_file, saved_index)
-            logger.debug(f"{tag}已保存索引到缓存")
+            logger.debug(t("{tag}已保存索引到缓存", tag=tag))
 
         # 先提交分包断点；登记失败时保留下载目录，允许继续校验和应用。
         self._update_local_version(self.run.target_version)
         try:
             shutil.rmtree(download_dir)
-            logger.debug(f"{tag}已清理增量下载目录")
+            logger.debug(t("{tag}已清理增量下载目录", tag=tag))
         except OSError as e:
             # 已完成迁移和版本登记；仅临时清理失败不应伪装成更新失败。
-            logger.warning(f"{tag}增量更新已完成，但临时下载目录清理失败: {e}")
+            logger.warning(t("{tag}增量更新已完成，但临时下载目录清理失败: {e}", tag=tag, e=e))
 
         self._cleanup_cache_dir()
-        logger.debug(f"{tag}已清理缓存临时目录")
+        logger.debug(t("{tag}已清理缓存临时目录", tag=tag))
 
         return True
 
@@ -923,12 +963,16 @@ class IncrementalManager:
 
         max_workers = max(1, min(apply_workers(), len(group_infos)))
         logger.info(
-            f"{tag}开始合并 {len(group_infos)} 个增量包，并发 {max_workers} 个；"
-            "部分大文件可能耗时数分钟，请勿中断进程。"
+            t(
+                "{tag}开始合并 {count} 个增量包，并发 {workers} 个；部分大文件可能耗时数分钟，请勿中断进程。",
+                tag=tag,
+                count=len(group_infos),
+                workers=max_workers,
+            )
         )
 
         tracker = GroupActivityTracker(progress)
-        task_id = progress.add_task(f"{tag}[bold cyan]应用增量包", total=len(group_infos), kind="overall")
+        task_id = progress.add_task(t("{tag}[bold cyan]应用增量包", tag=tag), total=len(group_infos), kind="overall")
         results = self.run_apply_jobs([(self, group) for group in group_infos], progress, tracker, task_id, tag)
         tracker.close()
         progress.remove_task(task_id)
@@ -956,7 +1000,7 @@ class IncrementalManager:
             if status_callback:
                 status_callback(msg)
 
-        set_status("检查资源信息")
+        set_status(t("检查资源信息"))
         if not krpdiff_name or not src_files or not dst_files:
             return krpdiff_name, "failed"
 
@@ -970,7 +1014,7 @@ class IncrementalManager:
             return krpdiff_name, "failed" if failed_count > 0 else "success"
 
         # 检查是否所有 dst 文件都已经是最新版本（跳过已完成的分组）
-        set_status("检查目标文件")
+        set_status(t("检查目标文件"))
         dst_by_md5 = {d["md5"]: d for d in dst_files}
         all_dst_done = True
         for dst_info in dst_files:
@@ -980,24 +1024,24 @@ class IncrementalManager:
                 break
         if all_dst_done:
             # 大小匹配，抽样第一个文件做 MD5 确认，避免在跳过路径上重复校验所有 dstFiles。
-            set_status("校验目标文件")
+            set_status(t("校验目标文件"))
             first_dst_full = _game_path(self.game_folder, dst_files[0]["dest"])
             if _calculate_file_md5(first_dst_full) == dst_files[0]["md5"]:
-                log_info(f"所有文件已为目标版本，跳过 {len(dst_files)} 个文件")
+                log_info(t("所有文件已为目标版本，跳过 {count} 个文件", count=len(dst_files)))
                 return krpdiff_name, "skipped"
 
         # 上次 apply 中断时输出可能已经在 staging 里；校验通过就直接复用，避免重跑大补丁
         staged_outputs = [(d, self._get_staged_patch_path(download_dir, d["dest"])) for d in dst_files]
         if all(p.exists() and p.stat().st_size == int(d["size"]) for d, p in staged_outputs):
-            set_status("校验已暂存的输出")
+            set_status(t("校验已暂存的输出"))
             if all(self._is_file_verified(p, int(d["size"]), d["md5"]) for d, p in staged_outputs):
                 for d, _ in staged_outputs:
                     self.run.mark_staged_verified(d["dest"])
-                log_info(f"复用上次已校验的增量输出: {len(dst_files)} 个文件")
+                log_info(t("复用上次已校验的增量输出: {count} 个文件", count=len(dst_files)))
                 return krpdiff_name, "success"
 
         # 检查第一个源文件的状态（决定运行 hpatchz 还是回退下载）
-        set_status("检查源文件")
+        set_status(t("检查源文件"))
         first_src = src_files[0]
         first_src_path = first_src["dest"]
         first_src_md5 = first_src["md5"]
@@ -1013,8 +1057,14 @@ class IncrementalManager:
 
         if first_local_md5 is None:
             # 源文件不存在，回退下载所有 dst 文件
-            set_status(f"源文件缺失，回退下载 {len(dst_files)} 个文件")
-            logger.debug(f"源文件不存在: {first_src_path}, 回退下载 {len(dst_files)} 个文件")
+            set_status(t("源文件缺失，回退下载 {count} 个文件", count=len(dst_files)))
+            logger.debug(
+                t(
+                    "源文件不存在: {src}, 回退下载 {count} 个文件",
+                    src=first_src_path,
+                    count=len(dst_files),
+                )
+            )
             return fallback_all()
 
         # 检查 MD5：必须是 src 版本或已经是 dst 版本
@@ -1024,44 +1074,49 @@ class IncrementalManager:
             pass
         elif first_local_md5 != first_src_md5:
             # 源文件与索引记录的旧版本不同（例如另一渠道的原装文件），整组回退为完整下载，不中断整次更新。
-            set_status(f"源文件校验失败，回退下载 {len(dst_files)} 个文件")
+            set_status(t("源文件校验失败，回退下载 {count} 个文件", count=len(dst_files)))
             log_warning(
-                f"源文件 MD5 不匹配: {first_src_path} "
-                f"(期望 {first_src_md5[:16]}... 或 dst MD5, 实际 {first_local_md5[:16]}...)，"
-                f"回退全量下载 {len(dst_files)} 个文件"
+                t(
+                    "源文件 MD5 不匹配: {src} (期望 {expected}... 或 dst MD5, 实际 {actual}...)，"
+                    "回退全量下载 {count} 个文件",
+                    src=first_src_path,
+                    expected=first_src_md5[:16],
+                    actual=first_local_md5[:16],
+                    count=len(dst_files),
+                )
             )
             return fallback_all()
 
         # 从备份恢复
         if backup_path.exists() and not first_src_full.exists():
-            set_status("恢复中断文件")
+            set_status(t("恢复中断文件"))
             try:
                 shutil.move(backup_path, first_src_full)
             except OSError as e:
-                log_error(f"无法恢复中断的更新 {first_src_path}: {e}")
+                log_error(t("无法恢复中断的更新 {src}: {e}", src=first_src_path, e=e))
                 return krpdiff_name, "failed"
-            log_info(f"恢复中断的更新: {first_src_path}")
+            log_info(t("恢复中断的更新: {src}", src=first_src_path))
             first_local_md5 = _calculate_file_md5(first_src_full)
 
-        set_status("检查增量包")
+        set_status(t("检查增量包"))
         krpdiff_path = download_dir / _resource_rel_path(krpdiff_name)
         if not krpdiff_path.exists():
-            log_error(f"增量包不存在: {krpdiff_name}")
+            log_error(t("增量包不存在: {pack}", pack=krpdiff_name))
             return krpdiff_name, "failed"
 
         patch_temp_dir = self.cache_dir / "patch_temp"
         patch_temp_dir.mkdir(parents=True, exist_ok=True)
 
         with tempfile.TemporaryDirectory(prefix="ww_patch_", dir=patch_temp_dir) as temp_dir:
-            set_status("准备临时目录")
+            set_status(t("准备临时目录"))
             output_dir = Path(temp_dir) / "output"
             output_dir.mkdir(parents=True, exist_ok=True)
 
             if self.run.applier == "krpatch" and self.run.krpatch_path is not None:
                 source_error = self._ensure_patch_sources(src_files)
                 if source_error:
-                    set_status(f"源文件不可用，回退下载 {len(dst_files)} 个文件")
-                    log_warning(f"{source_error}，回退全量下载 {len(dst_files)} 个文件")
+                    set_status(t("源文件不可用，回退下载 {count} 个文件", count=len(dst_files)))
+                    log_warning(t("{error}，回退全量下载 {count} 个文件", error=source_error, count=len(dst_files)))
                     return fallback_all()
 
                 # krpatch 直接读游戏目录、直接写临时输出目录（不再 copy 源文件），
@@ -1070,10 +1125,14 @@ class IncrementalManager:
                     krpdiff_path, output_dir, dst_files, status_callback=set_status
                 )
                 if patch_error:
-                    set_status(f"krpatch 失败，回退下载 {len(dst_files)} 个文件")
+                    set_status(t("krpatch 失败，回退下载 {count} 个文件", count=len(dst_files)))
                     log_warning(
-                        f"krpatch 应用失败，回退到完整下载: {first_src_path} 等 "
-                        f"{len(dst_files)} 个文件（{patch_error}）"
+                        t(
+                            "krpatch 应用失败，回退到完整下载: {src} 等 {count} 个文件（{error}）",
+                            src=first_src_path,
+                            count=len(dst_files),
+                            error=patch_error,
+                        )
                     )
                     return fallback_all()
             else:
@@ -1085,45 +1144,51 @@ class IncrementalManager:
                     status_callback=set_status,
                     error_callback=log_error,
                 ):
-                    set_status(f"hpatchz 失败，回退下载 {len(dst_files)} 个文件")
-                    log_warning(f"hpatchz 应用失败，回退到完整下载: {first_src_path} 等 {len(dst_files)} 个文件")
+                    set_status(t("hpatchz 失败，回退下载 {count} 个文件", count=len(dst_files)))
+                    log_warning(
+                        t(
+                            "hpatchz 应用失败，回退到完整下载: {src} 等 {count} 个文件",
+                            src=first_src_path,
+                            count=len(dst_files),
+                        )
+                    )
                     return fallback_all()
 
             # 输出已就位，缓存到 staging，最后统一迁移到游戏目录
-            set_status("缓存输出文件")
+            set_status(t("缓存输出文件"))
             fail_count = 0
             for index, dst_info in enumerate(dst_files, 1):
-                set_status(f"缓存输出 {index}/{len(dst_files)}")
+                set_status(t("缓存输出 {index}/{count}", index=index, count=len(dst_files)))
                 dst_rel_path = dst_info["dest"]
                 output_file = output_dir / _resource_rel_path(dst_rel_path)
                 staged_path = self._get_staged_patch_path(download_dir, dst_rel_path)
                 dest_key = self._krpatch_key(dst_rel_path)
 
                 if dest_key in needs_fallback:
-                    set_status(f"输出与官方校验不一致，回退下载 {index}/{len(dst_files)}")
-                    log_warning(f"输出文件与官方 md5 不一致: {dst_rel_path}, 回退下载")
+                    set_status(t("输出与官方校验不一致，回退下载 {index}/{count}", index=index, count=len(dst_files)))
+                    log_warning(t("输出文件与官方 md5 不一致: {dest}, 回退下载", dest=dst_rel_path))
                     if not self._download_full_file_to_stage(dst_info, staged_path, log_error):
                         fail_count += 1
-                        log_error(f"回退下载也失败: {dst_rel_path}")
+                        log_error(t("回退下载也失败: {dest}", dest=dst_rel_path))
                     continue
 
                 if not output_file.exists():
-                    set_status(f"输出缺失，回退下载 {index}/{len(dst_files)}")
-                    log_warning(f"输出文件未生成: {dst_rel_path}, 回退下载")
+                    set_status(t("输出缺失，回退下载 {index}/{count}", index=index, count=len(dst_files)))
+                    log_warning(t("输出文件未生成: {dest}, 回退下载", dest=dst_rel_path))
                     if not self._download_full_file_to_stage(dst_info, staged_path, log_error):
                         fail_count += 1
-                        log_error(f"回退下载也失败: {dst_rel_path}")
+                        log_error(t("回退下载也失败: {dest}", dest=dst_rel_path))
                     continue
 
                 # krpatch 已用 --expect 对过官方 md5，不再重复读一遍大文件。
                 if dest_key not in verified_dests:
-                    set_status(f"校验输出 {index}/{len(dst_files)}")
+                    set_status(t("校验输出 {index}/{count}", index=index, count=len(dst_files)))
                     if not self._is_file_verified(output_file, int(dst_info["size"]), dst_info["md5"]):
-                        set_status(f"输出校验失败，回退下载 {index}/{len(dst_files)}")
-                        log_warning(f"输出文件校验失败: {dst_rel_path}, 回退下载")
+                        set_status(t("输出校验失败，回退下载 {index}/{count}", index=index, count=len(dst_files)))
+                        log_warning(t("输出文件校验失败: {dest}, 回退下载", dest=dst_rel_path))
                         if not self._download_full_file_to_stage(dst_info, staged_path, log_error):
                             fail_count += 1
-                            log_error(f"回退下载也失败: {dst_rel_path}")
+                            log_error(t("回退下载也失败: {dest}", dest=dst_rel_path))
                         continue
 
                 staged_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1148,13 +1213,13 @@ class IncrementalManager:
         """整组回退为完整文件下载，返回失败个数。"""
         failed_count = 0
         for index, dst_info in enumerate(dst_files, 1):
-            set_status(f"回退下载 {index}/{len(dst_files)}")
+            set_status(t("回退下载 {index}/{count}", index=index, count=len(dst_files)))
             staged_path = self._get_staged_patch_path(download_dir, dst_info["dest"])
             if not self._download_full_file_to_stage(dst_info, staged_path, log_error):
                 failed_count += 1
-                log_error(f"下载失败: {dst_info['dest']}")
+                log_error(t("下载失败: {dest}", dest=dst_info["dest"]))
             else:
-                log_info(f"已缓存完整文件: {dst_info['dest']}")
+                log_info(t("已缓存完整文件: {dest}", dest=dst_info["dest"]))
         return failed_count
 
     def _download_full_file_to_stage(
@@ -1177,14 +1242,14 @@ class IncrementalManager:
 
         url = self._build_resource_url(dst_info, fallback_base=self._full_resource_base())
         if not url:
-            message = "无法获取资源路径"
+            message = t("无法获取资源路径")
             if error_callback:
                 error_callback(message)
             else:
                 logger.error(message)
             return False
 
-        logger.debug(f"下载完整文件到缓存: {dest}")
+        logger.debug(t("下载完整文件到缓存: {dest}", dest=dest))
         success = self._download_and_verify(
             url,
             staged_path,
@@ -1210,7 +1275,7 @@ class IncrementalManager:
         if forced in ("hpatchz", "wine"):
             return "hpatchz" if check_hpatchz_requirements()[0] else None
         if forced not in ("", "auto", "krpatch"):
-            logger.warning(f"未知的 WW_APPLIER={forced}，按 auto 处理")
+            logger.warning(t("未知的 WW_APPLIER={value}，按 auto 处理", value=forced))
 
         krpatch = get_krpatch_path(self.cache_dir)
         if krpatch is not None:
@@ -1237,12 +1302,12 @@ class IncrementalManager:
                 continue
             backup = _backup_path(path)
             if not backup.exists():
-                return f"源文件缺失: {src['dest']}"
+                return t("源文件缺失: {dest}", dest=src["dest"])
             try:
                 shutil.move(backup, path)
             except OSError as e:
-                return f"无法恢复中断的更新 {src['dest']}: {e}"
-            logger.info(f"恢复中断的更新: {src['dest']}")
+                return t("无法恢复中断的更新 {dest}: {e}", dest=src["dest"], e=e)
+            logger.info(t("恢复中断的更新: {dest}", dest=src["dest"]))
         return None
 
     def _krpatch_timeout(self, dst_files: List[Dict]) -> float:
@@ -1253,7 +1318,7 @@ class IncrementalManager:
                 # 显式覆盖按原意生效（调试/慢盘用），只挡掉非正数
                 return max(1.0, float(override))
             except ValueError:
-                logger.warning(f"WW_KRPATCH_TIMEOUT 不是数字: {override}，已忽略")
+                logger.warning(t("WW_KRPATCH_TIMEOUT 不是数字: {value}，已忽略", value=override))
         total = sum(int(item.get("size") or 0) for item in dst_files)
         return max(self.KRPATCH_MIN_TIMEOUT, total / (self.KRPATCH_MIN_MB_PER_S * (1 << 20)))
 
@@ -1278,7 +1343,7 @@ class IncrementalManager:
                 status_callback(msg)
 
         if self.run.krpatch_path is None:
-            return set(), all_dests, "未配置 krpatch 路径"
+            return set(), all_dests, t("未配置 krpatch 路径")
 
         patch_temp_dir = self.cache_dir / "patch_temp"
         patch_temp_dir.mkdir(parents=True, exist_ok=True)
@@ -1293,7 +1358,7 @@ class IncrementalManager:
                 lines.append(f"{dest}\t{int(item['size'])}\t{item['md5']}\n")
             expect_path.write_text("".join(lines), encoding="utf-8")
         except (OSError, KeyError, ValueError) as e:
-            return set(), all_dests, f"无法写入期望值表: {e}"
+            return set(), all_dests, t("无法写入期望值表: {e}", e=e)
 
         cmd = [
             str(self.run.krpatch_path),
@@ -1311,14 +1376,14 @@ class IncrementalManager:
             str(krpdiff_path),
         ]
         logger.debug(f"Running krpatch: {' '.join(cmd)}")
-        set_status("应用差分")
+        set_status(t("应用差分"))
         timeout = self._krpatch_timeout(dst_files)
         tail: List[str] = []
         progress_state: List[int] = []
         try:
             proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         except OSError as e:
-            return set(), all_dests, f"无法启动 krpatch: {e}"
+            return set(), all_dests, t("无法启动 krpatch: {e}", e=e)
 
         def drain_stderr(stream) -> None:
             # 进度行用 \r 刷新，按块读再取最后一个百分比，不依赖行边界
@@ -1349,14 +1414,17 @@ class IncrementalManager:
                 except subprocess.TimeoutExpired:
                     if progress_state and progress_state[-1] != shown:
                         shown = progress_state[-1]
-                        set_status(f"应用差分 {shown}%")
+                        set_status(t("应用差分 {percent}%", percent=shown))
                     if time.monotonic() > deadline:
                         proc.kill()
                         proc.wait(timeout=10)
                         return (
                             set(),
                             all_dests,
-                            f"krpatch 超时（{int(timeout)}s），可用 WW_KRPATCH_TIMEOUT 调大",
+                            t(
+                                "krpatch 超时（{seconds}s），可用 WW_KRPATCH_TIMEOUT 调大",
+                                seconds=int(timeout),
+                            ),
                         )
         finally:
             reader.join(timeout=5)
@@ -1366,7 +1434,7 @@ class IncrementalManager:
             with contextlib.suppress(OSError):
                 expect_path.unlink()
 
-        set_status("检查 krpatch 结果")
+        set_status(t("检查 krpatch 结果"))
         data = None
         if result_path.exists():
             try:
@@ -1385,7 +1453,9 @@ class IncrementalManager:
                 detail = str(first.get("error") or "")
             if not detail:
                 detail = stderr_text.strip().splitlines()[-1] if stderr_text.strip() else ""
-            return set(), all_dests, f"退出码 {proc.returncode}{'：' + detail if detail else ''}"
+            if detail:
+                return set(), all_dests, t("退出码 {code}：{detail}", code=proc.returncode, detail=detail)
+            return set(), all_dests, t("退出码 {code}", code=proc.returncode)
 
         files: Dict[str, Dict] = {}
         for group in data.get("groups") or []:
@@ -1408,7 +1478,7 @@ class IncrementalManager:
                 needs_fallback.add(key)
             # matched 为 None（期望值表没覆盖到）时留给 Python 侧自己校验
         if needs_fallback:
-            logger.debug(f"krpatch 输出待回退: {sorted(needs_fallback)}")
+            logger.debug(t("krpatch 输出待回退: {files}", files=sorted(needs_fallback)))
         return verified, needs_fallback, None
 
     def _run_hpatchz(
@@ -1444,7 +1514,7 @@ class IncrementalManager:
         # 自己建的临时源文件目录由自己在 finally 清理；调用方预建的目录仍由调用方负责。
         owns_olddir = temp_olddir is None
         if temp_olddir is None:
-            set_status("准备 hpatchz 源文件")
+            set_status(t("准备 hpatchz 源文件"))
             # 为当前 group 创建临时源文件目录
             patch_temp_dir = self.cache_dir / "patch_temp"
             patch_temp_dir.mkdir(parents=True, exist_ok=True)
@@ -1454,7 +1524,7 @@ class IncrementalManager:
                     shutil.rmtree(temp_olddir)
                 temp_olddir.mkdir(parents=True)
             except OSError as e:
-                emit_error(f"无法准备 hpatchz 源文件目录: {e}")
+                emit_error(t("无法准备 hpatchz 源文件目录: {e}", e=e))
                 return False
         olddir = temp_olddir
 
@@ -1462,7 +1532,7 @@ class IncrementalManager:
             if owns_olddir:
                 # 复制所有源文件到临时目录
                 for index, src_file in enumerate(src_files, 1):
-                    set_status(f"复制源文件 {index}/{len(src_files)}")
+                    set_status(t("复制源文件 {index}/{count}", index=index, count=len(src_files)))
                     src_rel_path = _resource_rel_path(src_file["dest"])
                     src_full_path = self.game_folder / src_rel_path
                     dst_full_path = olddir / src_rel_path
@@ -1502,7 +1572,7 @@ class IncrementalManager:
                 str(output_dir.absolute()) + "/",
             ]
 
-        set_status("运行 hpatchz")
+        set_status(t("运行 hpatchz"))
         logger.debug(f"Running hpatchz: {' '.join(cmd)}")
         timeout = self._hpatchz_timeout(krpdiff_path)
         result = None
@@ -1511,8 +1581,11 @@ class IncrementalManager:
                 result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
             except subprocess.TimeoutExpired:
                 emit_error(
-                    f"hpatchz 超时 ({int(timeout)}s，补丁 {krpdiff_path.stat().st_size / (1 << 20):.0f}MB)，"
-                    f"可用环境变量 WW_HPATCHZ_TIMEOUT 调大"
+                    t(
+                        "hpatchz 超时 ({seconds}s，补丁 {size}MB)，可用环境变量 WW_HPATCHZ_TIMEOUT 调大",
+                        seconds=int(timeout),
+                        size=f"{krpdiff_path.stat().st_size / (1 << 20):.0f}",
+                    )
                 )
                 return False
             if result.returncode == 0:
@@ -1520,17 +1593,23 @@ class IncrementalManager:
             stderr = result.stderr or ""
             # 多个 hpatchz 同时冷启动时会抢 wineserver，重试即可
             if attempt < 3 and ("wine server" in stderr or "cannot connect to it" in stderr):
-                emit_error(f"wine server 未就绪，{attempt * 3}s 后重试（{attempt}/3）")
+                emit_error(
+                    t(
+                        "wine server 未就绪，{seconds}s 后重试（{attempt}/3）",
+                        seconds=attempt * 3,
+                        attempt=attempt,
+                    )
+                )
                 time.sleep(attempt * 3)
                 continue
             break
 
-        set_status("检查 hpatchz 结果")
+        set_status(t("检查 hpatchz 结果"))
         if result is None:
-            emit_error("hpatchz 未能启动")
+            emit_error(t("hpatchz 未能启动"))
             return False
         if result.returncode != 0:
-            emit_error(f"hpatchz 运行失败: {result.stderr}")
+            emit_error(t("hpatchz 运行失败: {error}", error=result.stderr))
             return False
 
         return True
@@ -1546,7 +1625,7 @@ class IncrementalManager:
             try:
                 return max(60.0, float(override))
             except ValueError:
-                logger.warning(f"WW_HPATCHZ_TIMEOUT 不是数字: {override}，已忽略")
+                logger.warning(t("WW_HPATCHZ_TIMEOUT 不是数字: {value}，已忽略", value=override))
         try:
             size_mb = krpdiff_path.stat().st_size / (1 << 20)
         except OSError:
@@ -1575,7 +1654,7 @@ class IncrementalManager:
         cache_index_file = self.cache_dir / INDEX_FILE
 
         if not index_file.exists() and not cache_index_file.exists():
-            logger.error("未找到增量更新的 indexFile.json，请先执行 'ww incremental' 下载")
+            logger.error(t("未找到增量更新的 indexFile.json，请先执行 'ww incremental' 下载"))
             return False
 
         index_file = index_file if index_file.exists() else cache_index_file
@@ -1583,7 +1662,7 @@ class IncrementalManager:
         try:
             index_data = json.loads(index_file.read_text())
         except Exception:
-            logger.error("无法解析 indexFile.json")
+            logger.error(t("无法解析 indexFile.json"))
             return False
 
         resources = index_data.get("resource", [])
@@ -1604,10 +1683,10 @@ class IncrementalManager:
 
         game_files = list(expected_files.values())
         if not game_files:
-            logger.error("indexFile.json 中没有可校验的新版本游戏文件")
+            logger.error(t("indexFile.json 中没有可校验的新版本游戏文件"))
             return False
 
-        logger.info(f"正在校验 {len(game_files)} 个新版本文件...")
+        logger.info(t("正在校验 {count} 个新版本文件...", count=len(game_files)))
 
         ok_count = 0
         inconsistent_files = []
@@ -1633,7 +1712,7 @@ class IncrementalManager:
                     for item in game_files
                 ],
                 progress=progress,
-                description="校验文件",
+                description=t("校验文件"),
             )
 
         for dest, state in status.items():
@@ -1644,7 +1723,14 @@ class IncrementalManager:
             else:
                 inconsistent_files.append(dest)
 
-        logger.info(f"校验完成: 正常={ok_count}, 不一致={len(inconsistent_files)}, 缺失={len(missing_files)}")
+        logger.info(
+            t(
+                "校验完成: 正常={ok}, 不一致={inconsistent}, 缺失={missing}",
+                ok=ok_count,
+                inconsistent=len(inconsistent_files),
+                missing=len(missing_files),
+            )
+        )
 
         delete_files = index_data.get("deleteFiles", [])
         target_version = self._get_cached_target_version(download_dir)
@@ -1652,16 +1738,16 @@ class IncrementalManager:
         if not inconsistent_files and not missing_files:
             if delete_files:
                 self._apply_delete_files(delete_files)
-            logger.info("所有游戏文件状态正常")
+            logger.info(t("所有游戏文件状态正常"))
             self._update_local_version(target_version or index_data)
             return True
 
         repair_needed = inconsistent_files + missing_files
-        logger.warning(f"需要修复的游戏文件: {repair_needed}")
+        logger.warning(t("需要修复的游戏文件: {files}", files=repair_needed))
 
         res_base = self._full_resource_base()
         if not res_base:
-            logger.warning("无法获取全局新版本资源路径，将尝试使用单个资源的 fromFolder")
+            logger.warning(t("无法获取全局新版本资源路径，将尝试使用单个资源的 fromFolder"))
 
         game_res_map = {r["dest"]: r for r in game_files}
         repair_count = 0
@@ -1687,7 +1773,7 @@ class IncrementalManager:
             transient=True,
             console=shared_console,
         ) as progress:
-            overall_task = progress.add_task("修复文件", total=total_size)
+            overall_task = progress.add_task(t("修复文件"), total=total_size)
 
             def download_repair(dest):
                 item = game_res_map.get(dest)
@@ -1709,7 +1795,7 @@ class IncrementalManager:
 
                 url = self._build_resource_url(item, res_base)
                 if not url:
-                    emit_progress_log(progress, "ERROR", f"无法构建修复文件下载 URL: {dest}")
+                    emit_progress_log(progress, "ERROR", t("无法构建修复文件下载 URL: {dest}", dest=dest))
                     return False, dest, expected_size
 
                 try:
@@ -1724,7 +1810,7 @@ class IncrementalManager:
                         return False, dest, expected_size
 
                     if not self._is_file_verified(staged_path, expected_size, expected_md5):
-                        emit_progress_log(progress, "ERROR", f"修复文件校验失败: {dest}")
+                        emit_progress_log(progress, "ERROR", t("修复文件校验失败: {dest}", dest=dest))
                         if staged_path.exists():
                             staged_path.unlink()
                         return False, dest, expected_size
@@ -1739,7 +1825,7 @@ class IncrementalManager:
                     return True, dest, expected_size
 
                 except Exception as e:
-                    emit_progress_log(progress, "ERROR", f"下载失败 {file_name}: {e}")
+                    emit_progress_log(progress, "ERROR", t("下载失败 {name}: {e}", name=file_name, e=e))
                     if staged_path.exists():
                         staged_path.unlink()
                     return False, dest, expected_size
@@ -1750,13 +1836,13 @@ class IncrementalManager:
                     success, dest, size = future.result()
                     if success:
                         repair_count += 1
-                        emit_progress_log(progress, "INFO", f"修复成功: {dest}")
+                        emit_progress_log(progress, "INFO", t("修复成功: {dest}", dest=dest))
                     else:
                         fail_count += 1
-                        emit_progress_log(progress, "ERROR", f"修复失败: {dest}")
+                        emit_progress_log(progress, "ERROR", t("修复失败: {dest}", dest=dest))
                     progress.update(overall_task, advance=size)
 
-        logger.info(f"修复完成: 成功={repair_count}, 失败={fail_count}")
+        logger.info(t("修复完成: 成功={ok}, 失败={failed}", ok=repair_count, failed=fail_count))
         if fail_count == 0:
             self._update_local_version(target_version or index_data)
             return True
@@ -1773,9 +1859,9 @@ class IncrementalManager:
                     shutil.rmtree(subdir)
                     cleaned += 1
                 except OSError as e:
-                    logger.warning(f"无法清理临时目录 {subdir}: {e}")
+                    logger.warning(t("无法清理临时目录 {path}: {e}", path=subdir, e=e))
         if cleaned:
-            logger.debug(f"已清理 {cleaned} 个缓存临时目录")
+            logger.debug(t("已清理 {count} 个缓存临时目录", count=cleaned))
 
     def _find_resource_base(self) -> Optional[str]:
         """从 indexFile.json 或 API 配置获取资源路径前缀"""
@@ -1831,10 +1917,10 @@ class IncrementalManager:
                 logger.error(msg)
 
         if not download_single_file(url, dest, expected_size, progress, overall_task_id, expected_md5=expected_md5):
-            emit_error(f"下载失败 {dest.name}")
+            emit_error(t("下载失败 {name}", name=dest.name))
             return False
         if not suppress_success_log:
-            logger.info(f"修复成功: {dest.name}")
+            logger.info(t("修复成功: {name}", name=dest.name))
         return True
 
     def _update_local_version(self, version_or_data):
@@ -1844,7 +1930,7 @@ class IncrementalManager:
             if not new_version:
                 group_infos = version_or_data.get("groupInfos", [])
                 if not group_infos:
-                    logger.warning("无法获取 groupInfos 信息")
+                    logger.warning(t("无法获取 groupInfos 信息"))
                     return
                 krpdiff_name = Path(group_infos[0]["dest"]).stem
                 parts = krpdiff_name.split("_")
@@ -1853,21 +1939,21 @@ class IncrementalManager:
             new_version = version_or_data
 
         if not new_version:
-            logger.warning("无法获取新版本号")
+            logger.warning(t("无法获取新版本号"))
             return
 
         try:
             data = self.workspace.read_json(LAUNCHER_CONFIG)
         except ConfigError as e:
-            logger.error(f"更新本地版本失败: {e}")
+            logger.error(t("更新本地版本失败: {e}", e=e))
             return
         if not isinstance(data, dict):
-            logger.debug("本地没有启动器配置，跳过版本登记")
+            logger.debug(t("本地没有启动器配置，跳过版本登记"))
             return
         data["version"] = new_version
         try:
             self.workspace.write_json(LAUNCHER_CONFIG, data)
         except ConfigError as e:
-            logger.error(f"更新本地版本失败: {e}")
+            logger.error(t("更新本地版本失败: {e}", e=e))
             return
-        logger.info(f"本地版本已更新: {new_version}")
+        logger.info(t("本地版本已更新: {version}", version=new_version))

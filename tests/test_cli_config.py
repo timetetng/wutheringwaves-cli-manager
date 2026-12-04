@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
 from rich.console import Console
 from typer.testing import CliRunner
 

@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ww_manager.base.appconfig import CONFIG_FILE, mutate_config
 from ww_manager.base.errors import ConfigError
+from ww_manager.base.i18n import t
 
 logger = logging.getLogger("WW_Manager")
 
@@ -130,7 +131,7 @@ def option(key: str) -> Option:
     try:
         return _BY_KEY[key]
     except KeyError:
-        raise ConfigError(f"未知配置项 {key}") from None
+        raise ConfigError(t("未知配置项 {key}", key=key)) from None
 
 
 def get(key: str) -> Any:
@@ -168,7 +169,7 @@ def set_value(key: str, raw: Any) -> Any:
     from ww_manager.base.appconfig import load_app_config
 
     if _lookup(load_app_config(), opt.key) != value:
-        raise ConfigError(f"写入 {CONFIG_FILE} 失败")
+        raise ConfigError(t("写入 {path} 失败", path=CONFIG_FILE))
     return value
 
 
@@ -189,12 +190,12 @@ def _env_value(opt: Option) -> Optional[Any]:
             try:
                 number = int(raw)
             except ValueError:
-                logger.warning(f"环境变量 {opt.env}={raw!r} 不是整数，忽略")
+                logger.warning(t("环境变量 {env}={raw} 不是整数，忽略", env=opt.env, raw=repr(raw)))
                 return None
             return _check(opt, number * opt.env_scale)
         return _check(opt, _parse(opt, raw))
     except ConfigError as e:
-        logger.warning(f"环境变量 {opt.env}={raw!r} 不合法，忽略：{e}")
+        logger.warning(t("环境变量 {env}={raw} 不合法，忽略：{e}", env=opt.env, raw=repr(raw), e=e))
         return None
 
 
@@ -221,7 +222,7 @@ def _file_values() -> Dict[str, Any]:
         try:
             values[opt.key] = _check(opt, _parse(opt, raw))
         except ConfigError as e:
-            logger.warning(f"配置项 {opt.key} 不合法，使用默认值：{e}")
+            logger.warning(t("配置项 {key} 不合法，使用默认值：{e}", key=opt.key, e=e))
     _file_cache = (stamp, values)
     return values
 
@@ -284,22 +285,22 @@ def _parse(opt: Option, raw: Any) -> Any:
             return True
         if text in _FALSY:
             return False
-        raise ConfigError(f"{opt.key} 需要布尔值，用 true 或 false")
+        raise ConfigError(t("{key} 需要布尔值，用 true 或 false", key=opt.key))
     if opt.kind == INT:
         return _parse_int(raw, opt.key)
     if opt.kind == SIZE:
         return _parse_int(raw, opt.key) if isinstance(raw, int) else _parse_size(raw, opt.key)
     if opt.kind == FLOAT:
         if isinstance(raw, bool):
-            raise ConfigError(f"{opt.key} 需要数字")
+            raise ConfigError(t("{key} 需要数字", key=opt.key))
         try:
             return float(raw)
         except (TypeError, ValueError):
-            raise ConfigError(f"{opt.key} 无法解析为数字：{raw!r}") from None
+            raise ConfigError(t("{key} 无法解析为数字：{raw}", key=opt.key, raw=repr(raw))) from None
     if opt.kind == ENUM:
         text = str(raw).strip().lower()
         if text not in opt.choices:
-            raise ConfigError(f"{opt.key} 只能是 {' / '.join(opt.choices)}")
+            raise ConfigError(t("{key} 只能是 {choices}", key=opt.key, choices=" / ".join(opt.choices)))
         return text
     if opt.kind == PATH:
         text = str(raw).strip()
@@ -309,13 +310,13 @@ def _parse(opt: Option, raw: Any) -> Any:
 
 def _parse_int(raw: Any, key: str) -> int:
     if isinstance(raw, bool):
-        raise ConfigError(f"{key} 需要整数")
+        raise ConfigError(t("{key} 需要整数", key=key))
     if isinstance(raw, int):
         return raw
     try:
         return int(str(raw).strip())
     except ValueError:
-        raise ConfigError(f"{key} 无法解析为整数：{raw!r}") from None
+        raise ConfigError(t("{key} 无法解析为整数：{raw}", key=key, raw=repr(raw))) from None
 
 
 def _parse_size(raw: Any, key: str) -> int:
@@ -328,23 +329,23 @@ def _parse_size(raw: Any, key: str) -> int:
     try:
         number = float(text)
     except ValueError:
-        raise ConfigError(f"{key} 无法解析为大小：{raw!r}") from None
+        raise ConfigError(t("{key} 无法解析为大小：{raw}", key=key, raw=repr(raw))) from None
     if number <= 0:
-        raise ConfigError(f"{key} 必须大于 0")
+        raise ConfigError(t("{key} 必须大于 0", key=key))
     return int(number * unit)
 
 
 def _check(opt: Option, value: Any) -> Any:
     """范围与枚举校验，通过后原样返回。"""
     if opt.kind == ENUM and value not in opt.choices:
-        raise ConfigError(f"{opt.key} 只能是 {' / '.join(opt.choices)}")
+        raise ConfigError(t("{key} 只能是 {choices}", key=opt.key, choices=" / ".join(opt.choices)))
     if opt.kind in (INT, SIZE, FLOAT):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ConfigError(f"{opt.key} 需要数字")
+            raise ConfigError(t("{key} 需要数字", key=opt.key))
         if value < opt.minimum:
-            raise ConfigError(f"{opt.key} 不能小于 {_fmt_limit(opt, opt.minimum)}")
+            raise ConfigError(t("{key} 不能小于 {limit}", key=opt.key, limit=_fmt_limit(opt, opt.minimum)))
         if opt.maximum and value > opt.maximum:
-            raise ConfigError(f"{opt.key} 不能大于 {_fmt_limit(opt, opt.maximum)}")
+            raise ConfigError(t("{key} 不能大于 {limit}", key=opt.key, limit=_fmt_limit(opt, opt.maximum)))
     return value
 
 

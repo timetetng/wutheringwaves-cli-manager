@@ -12,6 +12,7 @@ import logging
 from typing import Optional
 
 from ww_manager.base.errors import ConfigError, IncrementalError
+from ww_manager.base.i18n import t
 from ww_manager.commands.resource_updates import HISTORY, ResourceUpdater, UpdaterDeps
 from ww_manager.incremental import IncrementalManager
 
@@ -29,7 +30,7 @@ def apply_incremental(deps: UpdaterDeps, force_space: bool = False) -> bool:
     if updater.has_pending_plan():
         return updater.apply(force_space=force_space)
     if deps.current_resource_tier() != "hd":
-        raise ConfigError("未找到当前档位的分包更新计划，请先运行 ww incremental")
+        raise ConfigError(t("未找到当前档位的分包更新计划，请先运行 ww incremental"))
     manager = IncrementalManager(
         deps.game_folder,
         deps.server_type,
@@ -47,7 +48,7 @@ def apply_incremental(deps: UpdaterDeps, force_space: bool = False) -> bool:
                 deps._record_resource_pack("hd", version)
         return success
     except IncrementalError as e:
-        logger.error(f"增量更新应用失败: {e}")
+        logger.error(t("增量更新应用失败: {err}", err=e))
         return False
 
 
@@ -57,7 +58,7 @@ def verify_new_version(deps: UpdaterDeps, force_space: bool = False) -> bool:
     if updater.has_pending_plan() or deps._managed_path(HISTORY).is_file():
         return updater.verify(force_space=force_space)
     if deps.current_resource_tier() != "hd":
-        raise ConfigError("没有所选档位的分包更新记录，请使用 ww resource <tier> 全量校验")
+        raise ConfigError(t("没有所选档位的分包更新记录，请使用 ww resource <tier> 全量校验"))
     manager = IncrementalManager(
         deps.game_folder,
         deps.server_type,
@@ -69,5 +70,5 @@ def verify_new_version(deps: UpdaterDeps, force_space: bool = False) -> bool:
     try:
         return manager.verify_new_version()
     except IncrementalError as e:
-        logger.error(f"校验失败: {e}")
+        logger.error(t("校验失败: {err}", err=e))
         return False

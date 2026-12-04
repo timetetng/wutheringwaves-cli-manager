@@ -15,6 +15,7 @@ from urllib.parse import quote, urljoin
 from ww_manager.base.download import sweep_stale_temp
 from ww_manager.base.errors import ConfigError, NetworkError, WWError, as_context
 from ww_manager.base.fs import replace_with_file
+from ww_manager.base.i18n import t
 from ww_manager.base.paths import SERVER_DIFF_CACHE_VERSION
 from ww_manager.base.paths import game_path as _game_path
 from ww_manager.commands.checkout.cache import server_cache_path
@@ -138,7 +139,7 @@ def checkout(
     --cache-mode 控制国际服本地缓存策略：auto / patch / full，见 delta。
     """
     if target_server not in SERVER_CONFIGS:
-        raise ConfigError(f"无效的服务器类型: {target_server}")
+        raise ConfigError(t("无效的服务器类型: {server}", server=target_server))
 
     src = deps._detect_current_server()
     dst = target_server
@@ -149,7 +150,7 @@ def checkout(
     participate = src in DIFF_CACHE_SERVERS and dst in DIFF_CACHE_SERVERS
 
     # 获取源服与目标服索引（源服用于对比差异与备份，目标服用于恢复/下载）
-    logger.info(f"读取 {src} / {dst} 服资源 index...")
+    logger.info(t("读取 {src} / {dst} 服资源 index...", src=src, dst=dst))
     src_ctx = deps._fetch_server_context(src, tier)
     dst_ctx = deps._fetch_server_context(dst, tier)
 
@@ -160,9 +161,9 @@ def checkout(
     deps._cdn_node = dst_ctx["cdn"]
 
     if src == dst:
-        logger.info(f"当前已在 {dst} 服，无需切换差异文件")
+        logger.info(t("当前已在 {dst} 服，无需切换差异文件", dst=dst))
         if force_sync:
-            logger.info("检测到强制同步，执行全量校验同步...")
+            logger.info(t("检测到强制同步，执行全量校验同步..."))
             deps.sync_files(force_check_md5=True, force_space=force_space)
         deps._update_local_config()
         _finish_checkout(deps, tier, dst_ctx)
@@ -174,7 +175,7 @@ def checkout(
                 _delta_services(deps), src, dst, src_ctx, dst_ctx, force_space=force_space, cache_mode=cache_mode
             )
         except (WWError, OSError) as e:
-            logger.warning(f"缓存应用未完成，退回原有流程: {e}")
+            logger.warning(t("缓存应用未完成，退回原有流程: {e}", e=e))
         else:
             _finish_checkout(deps, tier, dst_ctx)
             return
@@ -182,8 +183,8 @@ def checkout(
     if participate and not force_sync:
         deps._checkout_via_cache(src, dst, src_ctx, dst_ctx, force_space=force_space)
     else:
-        label = "非差异缓存适用(国际服)" if not participate else "强制同步"
-        logger.info(f"{src} -> {dst}: {label}，执行全量校验同步...")
+        label = t("非差异缓存适用(国际服)") if not participate else t("强制同步")
+        logger.info(t("{src} -> {dst}: {label}，执行全量校验同步...", src=src, dst=dst, label=label))
         deps.sync_files(force_check_md5=True, force_space=force_space)
         deps._update_local_config()
     _finish_checkout(deps, tier, dst_ctx)
@@ -214,7 +215,7 @@ def resolve_checkout_cache_mode(
         ask=ask,
     )
     if decision.explicit_ignored:
-        logger.warning("--cache-mode 仅在国际服切换时生效，本次不修改默认")
+        logger.warning(t("--cache-mode 仅在国际服切换时生效，本次不修改默认"))
     if decision.mode is not None and decision.save:
         deps.save_checkout_cache_mode(decision.mode)
     return decision.mode
@@ -250,7 +251,7 @@ def _tier_pack_entries(deps: CheckoutDeps, info: Dict[str, Any], cdn: str, tier:
         return []
     manifest = deps._http_get_json(urljoin(cdn, index))
     if not isinstance(manifest, dict) or not isinstance(manifest.get("resource"), list):
-        raise NetworkError(f"无法下载 {tier.upper()} 档位清单")
+        raise NetworkError(t("无法下载 {tier} 档位清单", tier=tier.upper()))
     resources = tier_manifest(tier, manifest["resource"], version, deps._managed_path)
     prefix = urljoin(cdn, f"{base.strip('/')}/")
     return [{**item, "url": quote(urljoin(prefix, item["source"]), safe=":/")} for item in resources]
@@ -263,17 +264,17 @@ def _fetch_server_context(deps: CheckoutDeps, server: str, tier: Optional[str] =
     的清单并进 resource；取不到清单时退回只切公共资源，并把 tier_ok 置 False。
     """
     if server not in SERVER_CONFIGS:
-        raise ConfigError(f"无效的服务器类型: {server}")
+        raise ConfigError(t("无效的服务器类型: {server}", server=server))
     cfg = SERVER_CONFIGS[server]
     info = fetch_channel_info(channel_urls(cfg), deps._http_get_json)
     if not info:
-        raise NetworkError(f"无法获取 {server} 服启动器配置信息")
+        raise NetworkError(t("无法获取 {server} 服启动器配置信息", server=server))
     default = info.get("default") or {}
     version = default.get("version", "")
     res_base = resources_base(info)
     index_result = fetch_index(info, deps._http_get_json)
     if not index_result:
-        raise NetworkError(f"无法下载 {server} 服文件清单")
+        raise NetworkError(t("无法下载 {server} 服文件清单", server=server))
     cdn, idx = index_result
     resource = list(idx.get("resource", []))
     tier_ok = True
@@ -281,10 +282,17 @@ def _fetch_server_context(deps: CheckoutDeps, server: str, tier: Optional[str] =
         try:
             tier_entries = _tier_pack_entries(deps, info, cdn, tier)
         except (NetworkError, ConfigError, WWError) as e:
-            logger.warning(f"读取 {server} 服 {tier.upper()} 档位清单失败，本次只切换公共资源: {e}")
+            logger.warning(
+                t(
+                    "读取 {server} 服 {tier} 档位清单失败，本次只切换公共资源: {e}",
+                    server=server,
+                    tier=tier.upper(),
+                    e=e,
+                )
+            )
             tier_entries, tier_ok = [], False
         if not tier_entries:
-            logger.warning(f"{server} 服未提供 {tier.upper()} 档位清单，本次只切换公共资源")
+            logger.warning(t("{server} 服未提供 {tier} 档位清单，本次只切换公共资源", server=server, tier=tier.upper()))
             tier_ok = False
         resource.extend(tier_entries)
     return {
@@ -303,7 +311,7 @@ def _note_tier_coverage(deps: CheckoutDeps, tier: Optional[str], dst_ctx: Dict[s
         return
     version = deps.resource_pack_version(tier) or dst_ctx.get("version", "") or ""
     deps._record_resource_pack(tier, version, incomplete=True)
-    logger.warning(f"{tier.upper()} 档位包未纳入本次切换，已标记未完成；请运行 ww sync 补齐")
+    logger.warning(t("{tier} 档位包未纳入本次切换，已标记未完成；请运行 ww sync 补齐", tier=tier.upper()))
 
 
 def _checkout_via_cache(deps: CheckoutDeps, src: str, dst: str, src_ctx, dst_ctx, *, force_space: bool = False) -> None:
@@ -326,11 +334,20 @@ def _checkout_via_cache(deps: CheckoutDeps, src: str, dst: str, src_ctx, dst_ctx
     if reset_cache and major is not None:
         old = ".".join(map(str, cached_major))
         new = ".".join(map(str, major))
-        logger.info(f"检测到大版本更新 {old} -> {new}，重置差异缓存...")
+        logger.info(t("检测到大版本更新 {old} -> {new}，重置差异缓存...", old=old, new=new))
         deps._reset_diff_cache()
         manifest = deps._load_cache_manifest()
 
-    logger.info(f"分析 {src} ↔ {dst} 差异: 共享 {len(same)}，差异 {len(diff_or_new)}，仅{src}存在 {len(only_src)}")
+    logger.info(
+        t(
+            "分析 {src} ↔ {dst} 差异: 共享 {same}，差异 {diff}，仅 {src} 存在 {only}",
+            src=src,
+            dst=dst,
+            same=len(same),
+            diff=len(diff_or_new),
+            only=len(only_src),
+        )
+    )
 
     # 1) 备份源服当前磁盘版本 + 恢复/收集目标服差异文件
     to_download = []  # (dest, size, md5)
@@ -362,7 +379,15 @@ def _checkout_via_cache(deps: CheckoutDeps, src: str, dst: str, src_ctx, dst_ctx
         manifest["major_minor"] = list(major)
     deps._save_cache_manifest(manifest)
 
-    logger.info(f"切换完成: 本地恢复 {restored}，下载 {downloaded}，隔离 {len(only_src)}，共享 {len(same)}")
+    logger.info(
+        t(
+            "切换完成: 本地恢复 {restored}，下载 {downloaded}，隔离 {isolated}，共享 {same}",
+            restored=restored,
+            downloaded=downloaded,
+            isolated=len(only_src),
+            same=len(same),
+        )
+    )
 
     deps._update_local_config(tier_switched=dst_ctx.get("tier_ok", True))
 
@@ -373,7 +398,7 @@ def _load_cache_manifest(deps: CheckoutDeps) -> Dict[str, Any]:
             with open(deps.diff_cache_manifest, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception as e:
-            logger.warning(f"读取差异缓存清单失败，将重建: {e}")
+            logger.warning(t("读取差异缓存清单失败，将重建: {e}", e=e))
     return {}
 
 
@@ -383,7 +408,7 @@ def _save_cache_manifest(deps: CheckoutDeps, manifest: Dict[str, Any]) -> None:
         with open(deps.diff_cache_manifest, "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=2, ensure_ascii=False)
     except Exception as e:
-        logger.error(f"保存差异缓存清单失败: {e}")
+        logger.error(t("保存差异缓存清单失败: {e}", e=e))
 
 
 def _reset_diff_cache(deps: CheckoutDeps) -> None:
@@ -395,9 +420,9 @@ def _reset_diff_cache(deps: CheckoutDeps) -> None:
     try:
         if deps.diff_cache_dir.exists():
             shutil.rmtree(deps.diff_cache_dir, ignore_errors=True)
-        logger.info(f"差异缓存已重置: {deps.diff_cache_dir}")
+        logger.info(t("差异缓存已重置: {path}", path=deps.diff_cache_dir))
     except Exception as e:
-        logger.error(f"重置差异缓存失败: {e}")
+        logger.error(t("重置差异缓存失败: {e}", e=e))
 
 
 def _server_cache_path(deps: CheckoutDeps, server: str, dest: str) -> Path:
@@ -428,7 +453,7 @@ def _backup_src_to_cache(deps: CheckoutDeps, src: str, dest: str, item: Optional
     if expected and deps._safe_md5(game_path) != expected:
         return  # 游戏里已是别的版本，没有可备份的源服内容
     replace_with_file(game_path, cache_path)
-    logger.debug(f"已备份源服版本: {dest} -> {cache_path}")
+    logger.debug(t("已备份源服版本: {dest} -> {cache}", dest=dest, cache=cache_path))
 
 
 def _isolate_src_only(deps: CheckoutDeps, src: str, dest: str) -> None:
@@ -442,9 +467,9 @@ def _isolate_src_only(deps: CheckoutDeps, src: str, dest: str) -> None:
     try:
         os.remove(game_path)
     except OSError as e:
-        raise as_context(e, f"隔离源服文件失败 {game_path}: {e}") from e
+        raise as_context(e, t("隔离源服文件失败 {path}: {e}", path=game_path, e=e)) from e
     deps.md5_cache.clear(game_path)
-    logger.debug(f"已隔离仅{src}存在的文件: {dest}")
+    logger.debug(t("已隔离仅 {src} 存在的文件: {dest}", src=src, dest=dest))
 
 
 def _download_diff_dst(deps: CheckoutDeps, dst: str, to_download, dst_ctx, *, force_space: bool = False) -> int:
@@ -452,7 +477,7 @@ def _download_diff_dst(deps: CheckoutDeps, dst: str, to_download, dst_ctx, *, fo
     if not to_download:
         return 0
     total = sum(t[1] for t in to_download)
-    logger.debug(f"待下载差异文件: {len(to_download)} 个，{total / 1024 / 1024:.2f} MiB")
+    logger.debug(t("待下载差异文件: {count} 个，{size} MiB", count=len(to_download), size=f"{total / 1024 / 1024:.2f}"))
 
     tasks = []
     url_by_dest = {item["dest"]: item["url"] for item in (dst_ctx.get("resource") or []) if item.get("url")}
@@ -472,10 +497,10 @@ def _download_diff_dst(deps: CheckoutDeps, dst: str, to_download, dst_ctx, *, fo
     deps._check_download_space(tasks, force_space)
     failed = deps._batch_download(tasks)
     # 失败也要先把已经下好的回填缓存：切换本身不登记，但这几个文件不用再下第二遍。
-    for t in tasks:
-        d = t["_dest"]
-        if deps._safe_md5(t["path"]) == t["md5"]:
-            replace_with_file(t["path"], deps._server_cache_path(dst, d))
+    for task in tasks:
+        d = task["_dest"]
+        if deps._safe_md5(task["path"]) == task["md5"]:
+            replace_with_file(task["path"], deps._server_cache_path(dst, d))
     if failed:
-        raise NetworkError("差异资源下载失败，未登记服务器切换；请重试")
+        raise NetworkError(t("差异资源下载失败，未登记服务器切换；请重试"))
     return len(tasks)

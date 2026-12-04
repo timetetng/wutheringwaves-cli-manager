@@ -26,6 +26,7 @@ from ww_manager.base.errors import (
 )
 from ww_manager.base.fs import Workspace
 from ww_manager.base.http import request_json
+from ww_manager.base.i18n import t
 from ww_manager.base.paths import (
     CHECKOUT_CACHE_MODE,
     LAUNCHER_CONFIG,
@@ -73,7 +74,7 @@ __all__ = [
 class WGameManager:
     def __init__(self, game_folder: Path, server_type: str):
         if server_type not in SERVER_CONFIGS:
-            raise ConfigError(f"无效的服务器类型: {server_type}")
+            raise ConfigError(t("无效的服务器类型: {server}", server=server_type))
 
         self.game_folder = game_folder.resolve()
         self.server_type = server_type
@@ -111,10 +112,10 @@ class WGameManager:
     @property
     def launcher_info(self):
         if not self._launcher_info:
-            logger.info(f"正在获取 {self.server_type} 服配置...")
+            logger.info(t("正在获取 {server} 服配置...", server=self.server_type))
             info = fetch_channel_info(channel_urls(self.config), self._http_get_json)
             if not info:
-                raise NetworkError("无法获取启动器配置信息")
+                raise NetworkError(t("无法获取启动器配置信息"))
             self._launcher_info = info
         return self._launcher_info
 
@@ -127,20 +128,20 @@ class WGameManager:
             else:
                 node = pick_cdn_node(self.launcher_info)
                 if not node:
-                    raise NetworkError("没有可用的 CDN 节点")
+                    raise NetworkError(t("没有可用的 CDN 节点"))
                 self._cdn_node = node
-                logger.info(f"使用 CDN: {self._cdn_node}")
+                logger.info(t("使用 CDN: {node}", node=self._cdn_node))
         return self._cdn_node
 
     @property
     def game_index(self):
         if not self._game_index:
-            logger.info("下载文件清单 (Index)...")
+            logger.info(t("下载文件清单 (Index)..."))
             result = fetch_index(self.launcher_info, self._http_get_json)
             if not result:
-                raise NetworkError("无法下载文件清单")
+                raise NetworkError(t("无法下载文件清单"))
             self._cdn_node, self._game_index = result
-            logger.info(f"使用 CDN: {self._cdn_node}")
+            logger.info(t("使用 CDN: {node}", node=self._cdn_node))
         return self._game_index
 
     def _http_get_json(self, url: str) -> Optional[Any]:
@@ -150,11 +151,11 @@ class WGameManager:
     def _batch_download(self, tasks: List[dict], cache: Optional[MD5Cache] = None) -> int:
         """批量下载，返回失败的文件数 (0 = 全部成功)"""
         if not tasks:
-            logger.info("没有文件需要下载")
+            logger.info(t("没有文件需要下载"))
             return 0
 
         total_size = sum(t["size"] for t in tasks)
-        logger.info(f"准备下载 {len(tasks)} 个文件，总大小: {human_size(total_size)}")
+        logger.info(t("准备下载 {count} 个文件，总大小: {size}", count=len(tasks), size=human_size(total_size)))
 
         cache = cache or self.md5_cache
         progress = create_download_progress()
@@ -196,8 +197,8 @@ class WGameManager:
     def get_bundle_config(self, config_url: Optional[str] = None) -> Dict[str, Any]:
         """获取当前渠道的画质配置；优先复用 index 自带的 resourcePacks。"""
         if config_url is not None and (not isinstance(config_url, str) or not config_url):
-            raise ConfigError("资源档位配置地址为空")
-        logger.info("正在获取资源档位配置...")
+            raise ConfigError(t("资源档位配置地址为空"))
+        logger.info(t("正在获取资源档位配置..."))
         # 3.8 起 index 自带 resourcePacks；已取到的渠道配置直接复用，避免重复请求。
         if config_url is None and isinstance(self._launcher_info, dict):
             cached = self._launcher_info
@@ -218,7 +219,7 @@ class WGameManager:
                 and data["cdnList"]
             ):
                 return data
-        raise NetworkError("无法获取有效的官方画质配置，请检查网络或更新工具后重试")
+        raise NetworkError(t("无法获取有效的官方画质配置，请检查网络或更新工具后重试"))
 
     def _managed_path(self, relative: str) -> Path:
         """游戏目录内的受限路径：拒绝路径穿越与软链接，避免写到管理范围之外。"""
@@ -229,9 +230,9 @@ class WGameManager:
         try:
             data = self.workspace.read_json(LAUNCHER_CONFIG) or {}
         except ConfigError as e:
-            raise ConfigError(f"无法读取本地配置，拒绝覆盖: {e}") from e
+            raise ConfigError(t("无法读取本地配置: {e}", e=e)) from e
         if not isinstance(data, dict) or not isinstance(data.get("bundles", {}), dict):
-            raise ConfigError("无法读取本地配置，拒绝覆盖: 配置或 bundles 不是 JSON 对象")
+            raise ConfigError(t("无法读取本地配置: 配置或 bundles 不是 JSON 对象"))
         return data
 
     def _write_local_json(self, relative: str, data: Dict[str, Any]) -> None:
@@ -246,19 +247,19 @@ class WGameManager:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict) or data.get("active_tier") not in (*RESOURCE_TIERS, None):
-                raise ValueError("当前档位非法")
+                raise ValueError(t("当前档位非法"))
             if not isinstance(data.get("versions"), dict) or not isinstance(data.get("incomplete", []), list):
-                raise ValueError("分包版本记录非法")
+                raise ValueError(t("分包版本记录非法"))
             # 老版本写过的文件可能没有这个键：缺字段等同于「没选档位」，而不是损坏。
             # 不能只靠上面的 .get() 放行——调用方都是直接下标访问，缺键会抛 KeyError，
             # 那不是 WWError，cli 一层接不住。
             data.setdefault("active_tier", None)
             data.setdefault("incomplete", [])
             if any(not isinstance(v, str) or not v for v in data["versions"].values()):
-                raise ValueError("分包版本必须为非空字符串")
+                raise ValueError(t("分包版本必须为非空字符串"))
             return data
         except (OSError, ValueError) as e:
-            raise ConfigError(f"无法读取档位选择记录，拒绝猜测当前档位: {e}") from e
+            raise ConfigError(t("无法读取档位选择记录: {e}", e=e)) from e
 
     def _record_resource_pack(self, pack: str, version: str, incomplete: bool = False) -> None:
         state = self._read_resource_state()
@@ -296,7 +297,10 @@ class WGameManager:
                     if size:
                         server_sizes[child.name] = size
         parts = " / ".join(f"{name} {_gib(size)}" for name, size in server_sizes.items())
-        logger.info(f"缓存: {files} 个文件，占用逻辑空间 {_gib(logical)}" + (f"（{parts}）" if parts else ""))
+        logger.info(
+            t("缓存: {count} 个文件，占用逻辑空间 {size}", count=files, size=_gib(logical))
+            + (t("（{parts}）", parts=parts) if parts else "")
+        )
 
     def available_disk_space(self) -> Optional[int]:
         """读取目标目录所在文件系统；未建目录时检查最近的现有父目录。"""
@@ -414,7 +418,7 @@ class WGameManager:
 
     def save_checkout_cache_mode(self, mode: str) -> None:
         if mode not in CACHE_MODES:
-            raise ConfigError(f"无效的缓存策略: {mode}")
+            raise ConfigError(t("无效的缓存策略: {mode}", mode=mode))
         self._write_local_json(CHECKOUT_CACHE_MODE, {"mode": mode})
 
     def checkout(
@@ -485,7 +489,7 @@ class WGameManager:
             target = tier or self._read_resource_state()["active_tier"]
             if target and tier_switched:
                 self._record_tier_version(target, v)
-            logger.info(f"本地配置已更新: {self.server_type} ({v})")
+            logger.info(t("本地配置已更新: {server} ({version})", server=self.server_type, version=v))
 
     def _record_tier_version(self, tier: str, base_version: str) -> None:
         """按 resourcePacks 登记本次已覆盖档位的版本。
@@ -503,7 +507,14 @@ class WGameManager:
             # 旧结构把 HD 并进渠道全量清单，档位版本就是基础版本。
             tier_version = base_version
         if tier_version != base_version:
-            logger.warning(f"{tier.upper()} 包版本 {tier_version} 与基础版本 {base_version} 不一致，{tier} 记为未完成")
+            logger.warning(
+                t(
+                    "{tier} 包版本 {version} 与基础版本 {base} 不一致，记为未完成",
+                    tier=tier.upper(),
+                    version=tier_version,
+                    base=base_version,
+                )
+            )
             self._record_resource_pack(tier, tier_version, incomplete=True)
             return
         if self._managed_path(tier_marker(tier)).is_file():

@@ -12,6 +12,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Dict
 
+from ww_manager.base.i18n import t
+
 
 def get_config_dir() -> Path:
     """根据操作系统获取配置目录"""
@@ -34,7 +36,7 @@ def load_app_config() -> Dict[str, Any]:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
             return json.load(f)
     except Exception as e:
-        logging.getLogger("WW_Manager").warning(f"无法加载配置文件 {CONFIG_FILE}: {e}")
+        logging.getLogger("WW_Manager").warning(t("无法加载配置文件 {path}: {e}", path=CONFIG_FILE, e=e))
         return {}
 
 
@@ -80,6 +82,6 @@ def save_app_config(config: Dict[str, Any]) -> None:
             json.dump(config, f, indent=2)
         temporary.replace(CONFIG_FILE)
     except Exception as e:
-        logging.getLogger("WW_Manager").error(f"无法保存配置 {CONFIG_FILE}: {e}")
+        logging.getLogger("WW_Manager").error(t("无法保存配置 {path}: {e}", path=CONFIG_FILE, e=e))
         if temporary is not None:
             temporary.unlink(missing_ok=True)

@@ -22,6 +22,7 @@ if TYPE_CHECKING:  # 进度条由 ui/ 渲染，这里只借用类型名
 from ww_manager.base import settings, verify
 from ww_manager.base.errors import DownloadSpaceError, DownloadStalled, NetworkError
 from ww_manager.base.http import USER_AGENT, open_url
+from ww_manager.base.i18n import t
 
 logger = logging.getLogger("WW_Manager")
 
@@ -181,33 +182,35 @@ def available_disk_space(target: Path) -> Optional[int]:
             target = target.parent
         return shutil.disk_usage(target).free
     except OSError as e:
-        logger.warning(f"无法读取目标磁盘可用空间，无法保证空间充足: {e}")
+        logger.warning(t("无法读取目标磁盘可用空间，无法保证空间充足: {e}", e=e))
         return None
 
 
 def format_bytes(size: int) -> str:
-    return f"{size / 1024**3:.2f} GiB ({size:,} 字节)"
+    return t("{gib} GiB ({size} 字节)", gib=f"{size / 1024**3:.2f}", size=f"{size:,}")
 
 
 def space_shortage(required: int, free: Optional[int]) -> Optional[str]:
     if free is None or required <= free:
         return None
-    return (
-        f"空间不足：需下载 {format_bytes(required)}，可用 {format_bytes(free)}，"
-        f"差额 {format_bytes(required - free)}；可使用 --force 仅绕过空间检查"
+    return t(
+        "空间不足：需下载 {required}，可用 {free}，差额 {gap}；可使用 --force 仅绕过空间检查",
+        required=format_bytes(required),
+        free=format_bytes(free),
+        gap=format_bytes(required - free),
     )
 
 
 def check_space_requirement(tasks: List[dict], free: Optional[int], force_space: bool = False) -> None:
     """按待下载文件清单求和，不扣续传、不计解压与预留；未知大小只警告。"""
     if any(task.get("size") is None for task in tasks):
-        logger.warning("部分下载文件大小未知，仅检查已知大小，无法保证空间充足")
+        logger.warning(t("部分下载文件大小未知，仅检查已知大小，无法保证空间充足"))
     required = sum(int(task.get("size") or 0) for task in tasks)
     shortage = space_shortage(required, free)
     if shortage:
         if not force_space:
             raise DownloadSpaceError(shortage)
-        logger.warning(f"{shortage}；已通过 --force 强制继续，文件校验仍然有效")
+        logger.warning(t("{shortage}；已通过 --force 强制继续，文件校验仍然有效", shortage=shortage))
 
 
 # --- 分段下载 ---
@@ -224,7 +227,7 @@ def probe_range_support(url: str, timeout: float = 15) -> Optional[int]:
             if match:
                 return int(match.group(1))
     except Exception as e:
-        logger.debug(f"分段探测失败 {url}: {e}")
+        logger.debug(t("分段探测失败 {url}: {e}", url=url, e=e))
     return None
 
 
@@ -301,7 +304,7 @@ def sweep_stale_temp(root: Path, min_age: float = STALE_TEMP_AGE) -> int:
                     victim.unlink()
                     removed += 1
     if removed:
-        logger.info(f"清理下载中间文件: {removed} 个")
+        logger.info(t("清理下载中间文件: {count} 个", count=removed))
     return removed
 
 
@@ -375,7 +378,7 @@ class _StallGuard:
         if self.session is not None:
             self.session.note_bytes(count)
             if self.session.reconnect_epoch() != self._epoch:
-                return "整批长时间无进展，按看门狗重建连接"
+                return t("整批长时间无进展，按看门狗重建连接")
         self._window_bytes += count
         elapsed = self.clock() - self._window_started
         if elapsed < self.window:
@@ -387,7 +390,12 @@ class _StallGuard:
         if rate >= max(self.min_rate, self._peak * self.ratio):
             self._peak = max(self._peak, rate)
             return None
-        return f"{elapsed:.0f} 秒内只收到 {window_bytes / 1024:.0f} KiB（{rate / 1024:.1f} KiB/s）"
+        return t(
+            "{seconds} 秒内只收到 {kib} KiB（{rate} KiB/s）",
+            seconds=f"{elapsed:.0f}",
+            kib=f"{window_bytes / 1024:.0f}",
+            rate=f"{rate / 1024:.1f}",
+        )
 
 
 def _download_block(
@@ -408,22 +416,22 @@ def _download_block(
     read_timeout = timeout if guard is None else max(3.0, min(timeout, guard.window / 2))
     with open_url(request, timeout=read_timeout) as response:
         if response.status != 206:
-            raise NetworkError(f"分段请求未返回 206: HTTP {response.status}")
+            raise NetworkError(t("分段请求未返回 206: HTTP {status}", status=response.status))
         content_range = response.headers.get("Content-Range", "")
         if not content_range.startswith(f"bytes {start}-"):
-            raise NetworkError(f"无效的分段 Content-Range: {content_range}")
+            raise NetworkError(t("无效的分段 Content-Range: {range}", range=content_range))
         remaining = end - start + 1
         with temp_file.open("r+b") as stream:
             stream.seek(start)
             while remaining > 0:
                 if cancel():
-                    raise _DownloadCancelled("下载已中断")
+                    raise _DownloadCancelled(t("下载已中断"))
                 try:
                     chunk = response.read(min(read_size, remaining))
                 except TimeoutError as exc:
-                    raise DownloadStalled(f"连续 {read_timeout:.0f} 秒没有收到数据") from exc
+                    raise DownloadStalled(t("连续 {seconds} 秒没有收到数据", seconds=f"{read_timeout:.0f}")) from exc
                 if not chunk:
-                    raise NetworkError("分段连接提前结束")
+                    raise NetworkError(t("分段连接提前结束"))
                 stream.write(chunk)
                 remaining -= len(chunk)
                 on_bytes(len(chunk))
@@ -558,7 +566,7 @@ def _download_segmented(
         raise KeyboardInterrupt
 
     if errors:
-        logger.debug(f"分段下载未完成 {temp_file.name}: {errors[0]}")
+        logger.debug(t("分段下载未完成 {name}: {error}", name=temp_file.name, error=errors[0]))
         return False
     return True
 
@@ -652,7 +660,7 @@ def download_single_file(
     def note_stall(reason: str) -> None:
         """停滞只报第一次：同一文件多块同时停滞时不该刷屏。"""
         if not stall_reasons:
-            logger.warning(f"{dest.name} 下载停滞：{reason}；正在重建连接重试")
+            logger.warning(t("{name} 下载停滞：{reason}；正在重建连接重试", name=dest.name, reason=reason))
         stall_reasons.append(reason)
 
     def verified() -> bool:
@@ -668,7 +676,7 @@ def download_single_file(
             if expected_size > 0:
                 return True
             # 大小与摘要都不知道时无法判断完整性，不能拿存在当成功。
-            logger.error(f"{dest.name} 下载大小与摘要均未知，拒绝使用无法校验的文件")
+            logger.error(t("{name} 下载大小与摘要均未知，拒绝使用无法校验的文件", name=dest.name))
             return False
         digest = verify.safe_file_md5(temp_file)
         if digest is None:
@@ -700,9 +708,9 @@ def download_single_file(
         for attempt in range(3):
             try:
                 if dest.is_symlink() or temp_file.is_symlink():
-                    raise NetworkError("拒绝通过软链接写入下载文件")
+                    raise NetworkError(t("拒绝通过软链接写入下载文件"))
                 if expected_size < 0:
-                    raise NetworkError("文件大小不能为负数")
+                    raise NetworkError(t("文件大小不能为负数"))
                 if expected_size > 0 and temp_file.exists() and temp_file.stat().st_size >= expected_size:
                     if verified():
                         return accept()
@@ -718,15 +726,15 @@ def download_single_file(
                         if not _download_segmented(
                             url, temp_file, expected_size, report_bytes, session=session, on_stall=note_stall
                         ):
-                            logger.debug(f"分段下载未完成，保留临时文件以便续传: {dest.name}")
-                            reason = f"（最近一次停滞：{stall_reasons[-1]}）" if stall_reasons else ""
-                            raise NetworkError(f"分段下载未完成: {dest.name}{reason}")
+                            logger.debug(t("分段下载未完成，保留临时文件以便续传: {name}", name=dest.name))
+                            reason = t("（最近一次停滞：{reason}）", reason=stall_reasons[-1]) if stall_reasons else ""
+                            raise NetworkError(t("分段下载未完成: {name}{reason}", name=dest.name, reason=reason))
                         if verified():
                             return accept()
                         clear_segment_state(temp_file)
                         temp_file.unlink(missing_ok=True)
                         update_progress(0)
-                        raise NetworkError(f"文件大小或 MD5 校验失败: {dest.name}")
+                        raise NetworkError(t("文件大小或 MD5 校验失败: {name}", name=dest.name))
 
                 resume_byte = temp_file.stat().st_size if resume_support and temp_file.exists() else 0
                 headers = {"User-Agent": USER_AGENT}
@@ -742,7 +750,7 @@ def download_single_file(
                         content_range = rsp.headers.get("Content-Range", "")
                         if not content_range.startswith(f"bytes {resume_byte}-"):
                             temp_file.unlink(missing_ok=True)
-                            raise NetworkError(f"无效的 Content-Range: {content_range}")
+                            raise NetworkError(t("无效的 Content-Range: {range}", range=content_range))
                     else:
                         # CDN 忽略 Range 时从头覆盖，不能把完整响应追加到断点之后。
                         resume_byte = 0
@@ -772,12 +780,12 @@ def download_single_file(
                     temp_file.unlink()
                     clear_segment_state(temp_file)
                     update_progress(0)
-                raise NetworkError(f"文件大小或 MD5 校验失败: {dest.name}")
+                raise NetworkError(t("文件大小或 MD5 校验失败: {name}", name=dest.name))
             except Exception as e:
                 if isinstance(e, DownloadStalled):
                     note_stall(str(e))
                 if attempt == 2:
-                    logger.error(f"下载失败 {dest.name}: {e}")
+                    logger.error(t("下载失败 {name}: {e}", name=dest.name, e=e))
                     return False
                 time.sleep(1 + attempt)
     finally:
@@ -818,8 +826,12 @@ def _watch_stalls(session: DownloadSession, stop: threading.Event, interval: Opt
             continue
         if not reported:
             logger.warning(
-                f"下载停滞：最近 {span:.0f} 秒只有 {rate / 1024:.1f} KiB/s，正在重建连接；"
-                "本机网络与代理正常时，通常是 CDN 侧限速或线路中断"
+                t(
+                    "下载停滞：最近 {seconds} 秒只有 {rate} KiB/s，正在重建连接；"
+                    "本机网络与代理正常时，通常是 CDN 侧限速或线路中断",
+                    seconds=f"{span:.0f}",
+                    rate=f"{rate / 1024:.1f}",
+                )
             )
             reported = True
         session.force_reconnect()
@@ -848,7 +860,7 @@ def batch_download(
         (failed_count, failed_names)
     """
     if not tasks:
-        logger.info("没有文件需要下载")
+        logger.info(t("没有文件需要下载"))
         return 0, []
 
     session = session or default_session

@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
 from typer.testing import CliRunner
 
 from ww_manager.base.errors import ConfigError
@@ -345,7 +346,7 @@ class CleanCommandTests(unittest.TestCase):
         self.assertEqual(self.menu.call_count, 3)
         self.assertIn("清理什么资源", self.menu.call_args_list[0].kwargs["title"])
         self.assertEqual(self.menu.call_args_list[1].kwargs["title"], "服务器差异缓存")
-        self.assertEqual(self.menu.call_args_list[1].kwargs["shortcuts"], interactive.BACK_SHORTCUTS)
+        self.assertEqual(self.menu.call_args_list[1].kwargs["shortcuts"], interactive.back_shortcuts())
         options = self.menu.call_args_list[1].args[0]
         chosen = next(option for option in options if option.key == "server:global")
         self.assertIn("释放", chosen.description)

@@ -10,6 +10,7 @@ from rich.table import Table
 from rich.text import Text
 
 from ww_manager.base import appconfig
+from ww_manager.base.i18n import t
 from ww_manager.base.settings import SIZE, Option
 from ww_manager.ui.console import console
 
@@ -43,7 +44,7 @@ def render_rows(rows: List[Tuple[Option, Any, str]], *, output: str = "table") -
         payload = {
             "config_file": str(appconfig.CONFIG_FILE),
             "items": [
-                {"key": option.key, "value": value, "source": source, "description": option.description}
+                {"key": option.key, "value": value, "source": source, "description": t(option.description)}
                 for option, value, source in rows
             ],
         }
@@ -54,8 +55,8 @@ def render_rows(rows: List[Tuple[Option, Any, str]], *, output: str = "table") -
             print(f"{option.key}\t{format_value(option, value)}\t{source}")
         return
     table = Table(
-        title="ww 配置",
-        caption=f"配置文件: {appconfig.CONFIG_FILE}",
+        title=t("ww 配置"),
+        caption=t("配置文件: {path}", path=appconfig.CONFIG_FILE),
         box=box.ROUNDED,
         border_style="dim",
         title_style="bold",
@@ -65,12 +66,12 @@ def render_rows(rows: List[Tuple[Option, Any, str]], *, output: str = "table") -
         caption_justify="left",
         caption_style="dim",
     )
-    table.add_column("配置项", style="cyan", no_wrap=True)
-    table.add_column("取值", style="bold", no_wrap=True)
-    table.add_column("来源", no_wrap=True)
-    table.add_column("说明", overflow="fold")
+    table.add_column(t("配置项"), style="cyan", no_wrap=True)
+    table.add_column(t("取值"), style="bold", no_wrap=True)
+    table.add_column(t("来源"), no_wrap=True)
+    table.add_column(t("说明"), overflow="fold")
     for option, value, source in rows:
         value_text = Text(format_value(option, value), style="dim" if value in (None, "") else "bold")
-        source_text = Text(_SOURCES.get(source, source), style=_SOURCE_STYLES.get(source, ""))
-        table.add_row(option.key, value_text, source_text, option.description)
+        source_text = Text(t(_SOURCES.get(source, source)), style=_SOURCE_STYLES.get(source, ""))
+        table.add_row(option.key, value_text, source_text, t(option.description))
     console.print(table, markup=False)

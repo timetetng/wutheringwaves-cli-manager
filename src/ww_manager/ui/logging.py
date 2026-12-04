@@ -11,6 +11,7 @@ from rich.console import Console, Group
 from rich.panel import Panel
 from rich.text import Text
 
+from ww_manager.base.i18n import t
 from ww_manager.ui.console import console as default_console
 
 # 级别只用文字颜色区分，不铺底色、不加符号：等宽字体里方块和半圆字符不可靠。
@@ -83,7 +84,7 @@ def render_panel(console: Console, entries: List[Tuple[str, str, int]], hidden: 
         row.append(message, style=style.message)
         rows.append(row)
     if hidden:
-        rows.append(Text(f"…还有 {hidden} 条", style="grey58"))
+        rows.append(Text(t("…还有 {count} 条", count=hidden), style="grey58"))
 
     first_level = entries[0][0]
     title = f"[{style.title}]{time.strftime('%H:%M:%S')} {first_level}[/]"

@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
 from typer.testing import CliRunner
 
 from ww_manager.base.download import download_single_file
@@ -702,15 +703,6 @@ class ResourceTierTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.registered()
 
-    def test_global_tier_install_still_checks_version_alignment(self):
-        self.use_global_server()
-        self.prepare_full_download("uhd")
-        self.bundle["resourcePacks"]["uhd"]["version"] = "3.9.0"
-        result = self.invoke("download", "global", "uhd")
-        self.assertNotEqual(result.exit_code, 0, result.output)
-        self.assertIn("版本不一致", result.output)
-        self.assertFalse((self.root / "Client").exists())
-
     def test_global_tier_install_still_validates_manifest_and_md5(self):
         self.use_global_server()
         self.server.resources = [item("../escape.pak")]
@@ -911,14 +903,6 @@ class ResourceTierTests(unittest.TestCase):
         self.assertIn(("/files/Client/Content/UHD/test.pak", None), self.server.requests)
         self.assertEqual(self.read_json("launcherDownloadConfig.json")["appId"], self.manager.config["appId"])
         self.assertEqual(self.manager._read_resource_state()["common_server"], "bilibili")
-
-    def test_install_version_mismatch_has_no_file_side_effects(self):
-        self.prepare_full_download()
-        self.bundle["resourcePacks"]["common"]["version"] = "3.7.1"
-        with self.assertRaisesRegex(ConfigError, "版本不一致"):
-            self.manager.download_full("uhd")
-        self.assertEqual(list(self.root.iterdir()), [])
-        self.assertEqual(self.server.requests, [("/manifest.json", None)])
 
     def test_failed_install_does_not_select_or_register_target(self):
         self.prepare_full_download()

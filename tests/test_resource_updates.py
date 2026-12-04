@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
 from typer.testing import CliRunner
 
 from ww_manager.cli import app
@@ -163,7 +164,7 @@ class ResourceUpdateTests(unittest.TestCase):
         self.bundle["predownload"] = None
         for config in self.bundle["resourcePacks"].values():
             config["version"] = SOURCE
-        with self.assertRaisesRegex(ConfigError, "没有可用分包更新"):
+        with self.assertRaisesRegex(ConfigError, "没有可用的分包更新"):
             self.updater.download()
         self.assertFalse((self.root / PLAN).exists())
 
@@ -172,7 +173,7 @@ class ResourceUpdateTests(unittest.TestCase):
         self.bundle["predownload"] = {"future_format": True}
         for config in self.bundle["resourcePacks"].values():
             config["version"] = SOURCE
-        with self.assertRaisesRegex(ConfigError, "尚未适配验证"):
+        with self.assertRaisesRegex(ConfigError, "可能未适配"):
             self.updater.download()
         self.assertFalse((self.root / PLAN).exists())
         self.assertEqual((self.root / destination("common")).read_bytes(), OLD)

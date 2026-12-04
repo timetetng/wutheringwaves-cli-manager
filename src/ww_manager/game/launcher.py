@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, overload
 
 from ww_manager.base.errors import ConfigError
+from ww_manager.base.i18n import t
 from ww_manager.base.paths import LAUNCHER_CONFIG
 from ww_manager.config import APPID_TO_SERVER
 
@@ -21,9 +22,9 @@ def parse_launcher_config(game_folder: Path) -> Dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
-        raise ConfigError(f"无法读取本地配置 {LAUNCHER_CONFIG}: {e}") from e
+        raise ConfigError(t("无法读取本地配置 {file}: {e}", file=LAUNCHER_CONFIG, e=e)) from e
     if not isinstance(data, dict):
-        raise ConfigError(f"本地配置不是 JSON 对象: {LAUNCHER_CONFIG}")
+        raise ConfigError(t("本地配置不是 JSON 对象: {file}", file=LAUNCHER_CONFIG))
     return data
 
 

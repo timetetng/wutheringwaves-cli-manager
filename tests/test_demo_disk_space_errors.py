@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
+
 from scripts.demo_disk_space_errors import SCENARIOS, preview
 
 

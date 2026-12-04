@@ -7,6 +7,8 @@ from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
+
 from scripts.demo_cli_menus import GIB, DemoManager, main
 from ww_manager.core import WGameManager, WWError
 from ww_manager.ui.menu import MenuOption

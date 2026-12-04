@@ -23,6 +23,8 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from ww_manager.base.i18n import t
+
 POINTER = "▸"
 DEFAULT_WIDTH = 80
 
@@ -85,9 +87,9 @@ def render_to_fragments(renderable, width: int) -> StyleAndTextTuples:
 
 def footer_text(shortcuts: Sequence[MenuShortcut]) -> str:
     """底部按键提示：导航键在前，调用方提供的快捷键居中，Esc 最后。"""
-    parts = ["↑/↓ 选择", "回车 确认高亮项"]
+    parts = [t("↑/↓ 选择"), t("回车 确认高亮项")]
     parts.extend(f"{shortcut.display or shortcut.key} {shortcut.label}" for shortcut in shortcuts)
-    parts.append("Esc 取消")
+    parts.append(t("Esc 取消"))
     return "  ".join(parts)
 
 
@@ -142,9 +144,9 @@ def build_selection_menu(
     options: Sequence[MenuOption],
     current_key: Optional[str] = None,
     *,
-    title: str = "请选择",
+    title: Optional[str] = None,
     subtitle: str = "",
-    current_label: str = "当前默认",
+    current_label: Optional[str] = None,
     initial_key: Optional[str] = None,
     shortcuts: Sequence[MenuShortcut] = (),
     input: Optional[Input] = None,
@@ -157,14 +159,16 @@ def build_selection_menu(
     调用方可传入 Input/Output 测试键盘交互，无需真实终端。
     """
     if not options:
-        raise ValueError("选项列表不能为空")
+        raise ValueError(t("选项列表不能为空"))
+    title = t("请选择") if title is None else title
+    current_label = t("当前默认") if current_label is None else current_label
     items = tuple(options)
     if len({item.key for item in items}) != len(items):
-        raise ValueError("选项 key 不得重复")
+        raise ValueError(t("选项 key 不能重复"))
     reserved = {"up", "down", "enter", "escape", "c-c"}
     shortcut_keys = [key for shortcut in shortcuts for key in shortcut.bind_keys()]
     if len(set(shortcut_keys)) != len(shortcut_keys) or any(key in reserved for key in shortcut_keys):
-        raise ValueError("快捷键不得重复或覆盖导航键")
+        raise ValueError(t("快捷键不能重复，也不能覆盖导航键"))
     focus_key = initial_key if initial_key is not None else current_key
     focused = next((i for i, item in enumerate(items) if item.key == focus_key), 0)
     message = ""
@@ -200,7 +204,7 @@ def build_selection_menu(
         nonlocal message
         item = items[focused]
         if item.blocked_reason:
-            message = f"无法确认：{item.blocked_reason}。请选择其它项或按 Esc 取消。"
+            message = t("无法确认：{reason}。请选择其它项或按 Esc 取消。", reason=item.blocked_reason)
             return
         event.app.exit(result=item)
 

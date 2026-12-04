@@ -15,6 +15,7 @@ from urllib.request import Request, urlopen
 
 from . import verify
 from .http import USER_AGENT
+from .i18n import t
 
 logger = logging.getLogger("WW_Manager")
 
@@ -108,11 +109,11 @@ def _fetch_range(url: str, start: int, end: int) -> Optional[bytes]:
     try:
         with urlopen(Request(url, headers=headers), timeout=RANGE_TIMEOUT) as rsp:
             if rsp.status != 206:
-                logger.debug(f"服务端未按 Range 返回（HTTP {rsp.status}），放弃分块修复")
+                logger.debug(t("服务端未按 Range 返回（HTTP {status}），放弃分块修复", status=rsp.status))
                 return None
             content_range = rsp.headers.get("Content-Range", "")
             if not content_range.startswith(f"bytes {start}-{end}/"):
-                logger.debug(f"Content-Range 不符: {content_range!r}，放弃分块修复")
+                logger.debug(t("Content-Range 不符: {range}，放弃分块修复", range=content_range))
                 return None
             expected = end - start + 1
             buffer = bytearray()
@@ -122,11 +123,19 @@ def _fetch_range(url: str, start: int, end: int) -> Optional[bytes]:
                     break
                 buffer.extend(block)
             if len(buffer) != expected:
-                logger.debug(f"分块 {start}-{end} 长度不足: {len(buffer)}/{expected}")
+                logger.debug(
+                    t(
+                        "分块 {start}-{end} 长度不足: {got}/{expected}",
+                        start=start,
+                        end=end,
+                        got=len(buffer),
+                        expected=expected,
+                    )
+                )
                 return None
             return bytes(buffer)
     except (HTTPError, URLError, OSError) as e:
-        logger.debug(f"分块 {start}-{end} 下载失败: {e}")
+        logger.debug(t("分块 {start}-{end} 下载失败: {e}", start=start, end=end, e=e))
         return None
 
 
@@ -152,7 +161,7 @@ def repair_file(
         return False
     total = normalized[-1][1] + 1
     if path.stat().st_size > total:
-        logger.debug(f"{name}: 文件比分块总和更长，放弃分块修复")
+        logger.debug(t("{name}: 文件比分块总和更长，放弃分块修复", name=name))
         return False
     # 一次读取同时得到整文件与各分块摘要，省掉「先按块比对、再算整文件」的第二遍盘。
     whole_md5, digests = verify.scan(path, normalized)
@@ -162,7 +171,15 @@ def repair_file(
         return expected_md5 is None or whole_md5 == expected_md5.lower()
     # 文件比清单短说明尾部整段缺失，补齐这些块才能让大小恢复。
     repaired_mib = sum(end - start + 1 for start, end, _ in bad) // 1048576
-    logger.info(f"{name}: 按分块修复 {len(bad)}/{len(normalized)} 个块（约 {repaired_mib} MiB）")
+    logger.info(
+        t(
+            "{name}: 按分块修复 {bad}/{total} 个块（约 {mib} MiB）",
+            name=name,
+            bad=len(bad),
+            total=len(normalized),
+            mib=repaired_mib,
+        )
+    )
     try:
         with path.open("r+b" if path.stat().st_size else "w+b") as stream:
             for start, end, digest in bad:
@@ -177,17 +194,17 @@ def repair_file(
             stream.flush()
             os.fsync(stream.fileno())
     except OSError as e:
-        logger.debug(f"{name}: 写入分块失败: {e}")
+        logger.debug(t("{name}: 写入分块失败: {e}", name=name, e=e))
         return False
     whole_md5, digests = verify.scan(path, normalized)
     if expected_md5 is not None:
         if whole_md5 != expected_md5.lower():
-            logger.warning(f"{name}: 分块已重取但整文件 MD5 仍不符，将整文件重下")
+            logger.warning(t("{name}: 分块已重取但整文件 MD5 仍不符，将整文件重下", name=name))
             return False
     elif any(digest != chunk[2] for chunk, digest in zip(normalized, digests, strict=True)):
-        logger.warning(f"{name}: 分块 md5 复验失败，将整文件重下")
+        logger.warning(t("{name}: 分块 md5 复验失败，将整文件重下", name=name))
         return False
-    logger.info(f"{name}: 分块修复完成")
+    logger.info(t("{name}: 分块修复完成", name=name))
     if on_verified is not None and expected_md5 is not None:
         on_verified(path, whole_md5)
     return True

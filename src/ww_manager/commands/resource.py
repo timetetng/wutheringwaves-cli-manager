@@ -14,6 +14,7 @@ from urllib.parse import quote, urljoin
 
 from ww_manager.base.disk_usage import free_bytes, human_size, subtree_sizes, sync_filesystem
 from ww_manager.base.errors import ConfigError, NetworkError, WWError, as_context
+from ww_manager.base.i18n import t
 from ww_manager.base.paths import (
     LAUNCHER_CONFIG,
     SAVED_RESOURCES_DIR,
@@ -107,7 +108,7 @@ def download_resource_tier(
 def current_resource_tier(deps: ResourceDeps) -> str:
     tier = deps._read_resource_state()["active_tier"]
     if tier is None:
-        raise ConfigError("当前档位已被移除，请先运行 ww resource <tier> 选择档位")
+        raise ConfigError(t("当前档位已被移除，请先运行 ww resource <tier> 选择档位"))
     return tier
 
 
@@ -155,7 +156,7 @@ def _resource_download_tasks(
     if force_check_md5:
         for _, path, _, _ in entries:
             cache.clear(path)
-    status = check_files(entries, cache=cache, progress=progress, description=f"校验 {tier.upper()} 档位")
+    status = check_files(entries, cache=cache, progress=progress, description=t("校验 {tier} 档位", tier=tier.upper()))
     tasks = []
     for item in prepared["resources"]:
         if status.get(item["dest"]) == "ok":
@@ -182,7 +183,7 @@ def resource_menu_data(deps: ResourceDeps) -> List[dict]:
     """只读获取官方清单与本地情况；不保存哈希缓存或改变安装记录。"""
     states = {s["tier"]: s for s in deps.resource_tier_status()}
     bundle = deps.get_bundle_config()
-    logger.info("正在读取各档位清单与本地文件，首次可能需要一些时间...")
+    logger.info(t("正在读取各档位清单与本地文件，首次可能需要一些时间..."))
     rows = []
     for tier in TIER_MENU_ORDER:
         state = states[tier]
@@ -212,7 +213,7 @@ def select_resource_tier(deps: ResourceDeps, tier: str, prepared: dict, force_sp
         state = deps._read_resource_state()
         state["active_tier"] = tier
         deps._write_local_json(STATE, state)
-        logger.info(f"已选定 {tier.upper()} 默认档位（未重复校验）；游戏仍需以 -krqlv={tier} 启动")
+        logger.info(t("已选定 {tier} 为默认档位（没有重新校验）；启动游戏时用 -krqlv={tier}", tier=tier.upper()))
     else:
         deps._install_resource_tier(tier, prepared, force_space=force_space)
 
@@ -228,33 +229,35 @@ def _prepare_resource_tier(
     deps._read_resource_state()
     bundle = deps.get_bundle_config(config_url) if bundle is None else bundle
     if not isinstance(bundle, dict):
-        raise ConfigError("资源档位配置必须为 JSON 对象")
+        raise ConfigError(t("资源档位配置必须为 JSON 对象"))
     packs = bundle.get("resourcePacks") or {}
     if not isinstance(packs, dict):
-        raise ConfigError("resourcePacks 必须为 JSON 对象")
+        raise ConfigError(t("resourcePacks 必须为 JSON 对象"))
     bundles = bundle.get("bundles", {})
     if not isinstance(bundles, dict) or not isinstance(bundles.get(tier.upper(), {}), dict):
-        raise ConfigError("bundles 档位登记配置错误")
+        raise ConfigError(t("bundles 档位登记配置错误"))
     if tier not in packs:
-        raise ConfigError(f"当前渠道不提供 {tier} 档位包，可用: {', '.join(packs) or '无'}")
+        raise ConfigError(
+            t("当前渠道不提供 {tier} 档位包，可用: {packs}", tier=tier, packs=", ".join(packs) or t("无"))
+        )
     pack = packs[tier]
     if not isinstance(pack, dict):
-        raise ConfigError("档位配置必须为 JSON 对象")
+        raise ConfigError(t("档位配置必须为 JSON 对象"))
     try:
         version = pack["version"]
         base = pack["baseUrl"]
         index = pack["indexFile"]
         if not all(isinstance(v, str) and v for v in (version, base, index)):
-            raise ValueError("档位版本、资源路径或清单地址为空")
+            raise ValueError(t("档位版本、资源路径或清单地址为空"))
         nodes = [n for n in bundle.get("cdnList", []) if n.get("K1") == 1 and n.get("K2") == 1]
         if not nodes:
-            raise ValueError("没有可用的 CDN 节点")
+            raise ValueError(t("没有可用的 CDN 节点"))
         cdn = max(nodes, key=lambda n: n["P"])["url"]
     except (KeyError, TypeError, ValueError) as e:
-        raise ConfigError(f"档位配置错误: {e}") from e
+        raise ConfigError(t("档位配置错误: {err}", err=e)) from e
     manifest = deps._http_get_json(urljoin(cdn, index))
     if not isinstance(manifest, dict):
-        raise NetworkError("无法下载资源档位清单")
+        raise NetworkError(t("无法下载资源档位清单"))
     resources = deps._tier_manifest(tier, manifest.get("resource"), version)
     deps._read_local_config()
     deps._managed_path(tier_marker(tier))
@@ -278,7 +281,9 @@ def _install_resource_tier(
     if cache is None:
         cache = deps.md5_cache
     if tasks is None:
-        logger.info(f"正在校验 {tier.upper()} v{version}: {len(resources)} 个文件")
+        logger.info(
+            t("正在校验 {tier} v{version}: {count} 个文件", tier=tier.upper(), version=version, count=len(resources))
+        )
         tasks = deps._resource_download_tasks(tier, prepared, force_check_md5, cache=cache)
     deps._check_download_space(tasks, force_space)
     deps.game_folder.mkdir(parents=True, exist_ok=True)
@@ -289,20 +294,26 @@ def _install_resource_tier(
         failed = deps._batch_download(tasks, cache=cache)
         if failed:
             cache.save()
-            raise NetworkError(f"{failed} 个文件下载失败，{tier} 档位未完成；请重跑 ww resource {tier} 续传")
+            raise NetworkError(
+                t(
+                    "{failed} 个文件下载失败，{tier} 档位未完成；请重跑 ww resource {tier} 续传",
+                    failed=failed,
+                    tier=tier,
+                )
+            )
 
     # 对所有正式文件校验，确保下载器结果与清单一致后才清理、登记。
     # 刚下载的文件命中下载器回填的摘要，这里只比大小，不再重读一遍大盘。
     status = check_files(
         [(item["dest"], deps._managed_path(item["dest"]), int(item["size"]), item["md5"]) for item in resources],
         cache=cache,
-        description=f"复核 {tier.upper()} 档位",
+        description=t("复核 {tier} 档位", tier=tier.upper()),
     )
     bad = next((dest for dest, state in status.items() if state != "ok"), None)
     if bad is not None:
         deps._unregister_installed_tier(tier, cfg)
         cache.save()
-        raise NetworkError(f"档位文件校验失败: {bad}")
+        raise NetworkError(t("档位文件校验失败: {dest}", dest=bad))
     deps._cleanup_tier_stale_files(tier, resources, cache)
     cache.save()
     deps._register_installed_tier(tier, version, bundle)
@@ -310,7 +321,7 @@ def _install_resource_tier(
     state = deps._read_resource_state()
     state["active_tier"] = tier
     deps._write_local_json(STATE, state)
-    logger.info(f"{tier.upper()} 档位已验证并设为工具当前档位。游戏仍需以 -krqlv={tier} 启动。")
+    logger.info(t("{tier} 档位已校验，设为工具当前档位。启动游戏时用 -krqlv={tier}。", tier=tier.upper()))
 
 
 def _cleanup_tier_stale_files(deps: ResourceDeps, tier: str, resources: List[dict], cache: MD5Cache) -> None:
@@ -324,10 +335,10 @@ def _cleanup_tier_stale_files(deps: ResourceDeps, tier: str, resources: List[dic
         try:
             if path.is_file():
                 path.unlink()
-                logger.debug(f"已清理档位旧文件: {relative}")
+                logger.debug(t("已清理档位旧文件: {path}", path=relative))
             cache.clear(path)
         except OSError as e:
-            raise as_context(e, f"清理档位旧文件失败 {relative}: {e}") from e
+            raise as_context(e, t("清理档位旧文件失败 {path}: {err}", path=relative, err=e)) from e
 
 
 def _register_installed_tier(deps: ResourceDeps, tier: str, version: str, bundle: Dict[str, Any]) -> None:
@@ -349,7 +360,7 @@ def _unregister_installed_tier(deps: ResourceDeps, tier: str, cfg: Dict[str, Any
     try:
         marker.unlink(missing_ok=True)
     except OSError as e:
-        raise ConfigError(f"移除档位版本标记失败: {e}") from e
+        raise ConfigError(t("移除档位版本标记失败: {err}", err=e)) from e
     if tier.upper() in cfg.get("bundles", {}):
         del cfg["bundles"][tier.upper()]
         deps._write_local_json(LAUNCHER_CONFIG, cfg)
@@ -487,18 +498,18 @@ def remove_resource_tier(deps: ResourceDeps, tier: str) -> None:
                 shutil.rmtree(path)
         legacy_cache.unlink(missing_ok=True)
     except OSError as e:
-        raise as_context(e, f"删除 {tier.upper()} 档位失败: {e}") from e
+        raise as_context(e, t("删除 {tier} 档位失败: {err}", tier=tier.upper(), err=e)) from e
     pattern = _tier_cache_key_pattern(tier)
     deps.md5_cache.drop_where(lambda key: pattern.match(key) is not None)
     deps.md5_cache.save()
     freed = _freed_bytes(deps.game_folder, free_before)
     if files:
-        detail = f"共 {human_size(logical)}（{files} 个文件，含各服缓存副本）"
+        detail = t("共 {size}（{files} 个文件，含各服缓存副本）", size=human_size(logical), files=files)
         if freed:
-            detail += f"，实际释放 {human_size(freed)}"
-        logger.info(f"已移除 {tier.upper()} 档位，{detail}；其它档位与基础资源未修改")
+            detail += t("，实际释放 {size}", size=human_size(freed))
+        logger.info(t("已移除 {tier} 档位，{detail}", tier=tier.upper(), detail=detail))
     else:
-        logger.info(f"已移除 {tier.upper()} 档位；其它档位与基础资源未修改")
+        logger.info(t("已移除 {tier} 档位", tier=tier.upper()))
 
 
 def remind_resource_tiers(deps: ResourceDeps) -> None:
@@ -511,6 +522,9 @@ def remind_resource_tiers(deps: ResourceDeps) -> None:
     ]
     if outdated:
         logger.warning(
-            f"档位 {', '.join(t.upper() for t in outdated)} 未确认与基础版本 {version} 同步；"
-            "请用 ww resource 查看，ww resource <tier> 校验修复"
+            t(
+                "档位 {tiers} 未与版本 {version} 同步；请用 ww resource 查看，ww resource <tier> 校验修复",
+                tiers=", ".join(state.upper() for state in outdated),
+                version=version,
+            )
         )

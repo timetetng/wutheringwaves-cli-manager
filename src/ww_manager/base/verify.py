@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
 
 from ww_manager.base import settings
+from ww_manager.base.i18n import t
 
 # 顺序读块大小。
 BLOCK_SIZE = 4 * 1024 * 1024
@@ -116,7 +117,7 @@ def range_md5(path: Path, start: int, end: int, block: int = BLOCK_SIZE) -> str:
         while remaining > 0:
             piece = os.pread(fd, min(block, remaining), offset)
             if not piece:
-                raise OSError(f"文件短于分块区间: {path} [{start}, {end}]")
+                raise OSError(t("文件短于分块区间: {path} [{start}, {end}]", path=path, start=start, end=end))
             digest.update(piece)
             offset += len(piece)
             remaining -= len(piece)
@@ -206,7 +207,7 @@ def check_files(
     *,
     cache: Optional[DigestCacheLike] = None,
     progress: Optional[ProgressLike] = None,
-    description: str = "校验文件",
+    description: Optional[str] = None,
     workers: Optional[int] = None,
 ) -> Dict[object, str]:
     """并发核对一批文件，返回 {标识: 状态}，状态取 ok / missing / size / md5。
@@ -219,6 +220,7 @@ def check_files(
     cache 给出时 MD5 走摘要缓存（未命中才现算并回填），不给则每项现算。
     progress 为 rich Progress 时按字节推进，总字节在内部统计，调用方不用再算。
     """
+    label = description if description is not None else t("校验文件")
     jobs = [(key, Path(path), size, md5) for key, path, size, md5 in entries]
     if not jobs:
         return {}
@@ -229,7 +231,7 @@ def check_files(
     bar = progress
     task_id = None
     if bar is not None:
-        task_id = bar.add_task(f"[cyan]{description}...", total=sum(weights) or len(jobs))
+        task_id = bar.add_task(f"[cyan]{label}...", total=sum(weights) or len(jobs))
     counters = [{"inline": 0, "pending": 0} for _ in jobs]
 
     def ticker(index):
@@ -286,7 +288,7 @@ def check_files(
                 bar.advance(task_id, delta)
         else:
             bar.advance(task_id)
-        bar.update(task_id, description=f"[cyan]{description}: {getattr(key, 'name', key)}[/cyan]")
+        bar.update(task_id, description=f"[cyan]{label}: {getattr(key, 'name', key)}[/cyan]")
 
     # 重活（大文件）先提交：线程池做完一项立刻取下一项，小文件正好填进大文件留下的空档，
     # 比按清单顺序提交少一次「大文件排在最后、其余线程先空转」的等待。

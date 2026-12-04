@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import ClassVar
 from unittest.mock import Mock, patch
 
+import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
 from typer.testing import CliRunner
 
 from ww_manager.cli import app

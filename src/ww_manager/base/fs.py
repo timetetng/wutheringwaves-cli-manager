@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Tuple
 
 from ww_manager.base.errors import ConfigError, IncrementalError
+from ww_manager.base.i18n import t
 from ww_manager.base.paths import LEGACY_DIRS, LEGACY_PATHS, TOOL_DIR, resource_rel_path
 
 logger = logging.getLogger("WW_Manager")
@@ -32,7 +33,7 @@ def reflink_or_copy(src: Path, dst: Path) -> None:
     切换时也不用真的搬字节。跨文件系统或 ext4 会自动退回 copy2。
     """
     if src.resolve() == dst.resolve():
-        raise ValueError(f"源和目标不能是同一路径: {src}")
+        raise ValueError(t("源和目标不能是同一路径: {src}", src=src))
     dst.parent.mkdir(parents=True, exist_ok=True)
     try:
         import fcntl
@@ -100,7 +101,7 @@ class Workspace:
         for part in rel.parts:
             path = path / part
             if path.is_symlink():
-                raise ConfigError(f"拒绝操作软链接: {path}")
+                raise ConfigError(t("这个路径是软链接，跳过: {path}", path=path))
         return path
 
     def read_json(self, relative: str) -> Optional[Any]:
@@ -111,7 +112,7 @@ class Workspace:
         try:
             return json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
-            raise ConfigError(f"无法读取 {relative}: {e}") from e
+            raise ConfigError(t("无法读取 {relative}: {e}", relative=relative, e=e)) from e
 
     def write_json(self, relative: str, data: Dict[str, Any]) -> None:
         """原子替换单个配置文件，失败时保留旧文件。"""
@@ -124,7 +125,7 @@ class Workspace:
                 json.dump(data, stream, indent=4, ensure_ascii=False)
             temporary.replace(path)
         except OSError as e:
-            raise ConfigError(f"写入配置失败 {path}: {e}") from e
+            raise ConfigError(t("写入配置失败 {path}: {e}", path=path, e=e)) from e
         finally:
             if temporary and temporary.exists():
                 temporary.unlink()
@@ -146,19 +147,19 @@ class Workspace:
                 source = self.path(old_rel)
                 target = self.path(new_rel)
             except ConfigError as e:
-                logger.warning(f"跳过托管文件迁移 {old_rel}: {e}")
+                logger.warning(t("跳过托管文件迁移 {old_rel}: {e}", old_rel=old_rel, e=e))
                 continue
             if not source.exists() or target.exists():
                 continue
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(source), str(target))
-                logger.info(f"托管文件已迁移: {old_rel} → {new_rel}")
+                logger.info(t("托管文件已迁移: {old_rel} → {new_rel}", old_rel=old_rel, new_rel=new_rel))
             except OSError as e:
-                logger.warning(f"迁移 {old_rel} 失败，将保留在原位置: {e}")
+                logger.warning(t("迁移 {old_rel} 失败，保留在原位置: {e}", old_rel=old_rel, e=e))
 
         for old_dir in LEGACY_DIRS:
             # 非空、不存在，或指向管理范围外的软链接：保留（迁移是 best-effort）。
             with suppress(OSError, ConfigError):
                 self.path(old_dir).rmdir()
-        logger.debug(f"托管文件迁移检查完成（目录 {TOOL_DIR}）")
+        logger.debug(t("托管文件迁移检查完成（目录 {dir}）", dir=TOOL_DIR))

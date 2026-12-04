@@ -10,6 +10,7 @@
 from pathlib import Path, PurePosixPath
 
 from ww_manager.base.errors import ConfigError, IncrementalError
+from ww_manager.base.i18n import t
 
 # 工具私有目录：游戏根目录下唯一属于本工具的条目。
 TOOL_DIR = ".ww_manager"
@@ -97,10 +98,10 @@ def resource_rel_path(dest: str) -> Path:
     """
     normalized = dest.replace("\\", "/")
     if normalized.startswith("/"):
-        raise IncrementalError(f"非法资源路径: {dest}")
+        raise IncrementalError(t("非法资源路径: {dest}", dest=dest))
     rel_path = PurePosixPath(normalized)
     if not normalized or ".." in rel_path.parts or (rel_path.parts and rel_path.parts[0].endswith(":")):
-        raise IncrementalError(f"非法资源路径: {dest}")
+        raise IncrementalError(t("非法资源路径: {dest}", dest=dest))
     return Path(*rel_path.parts)
 
 
@@ -114,7 +115,7 @@ def game_path(root: Path, dest: str) -> Path:
     path = base / resource_rel_path(dest)
     resolved = path.resolve()
     if resolved != base and base not in resolved.parents:
-        raise ConfigError(f"拒绝操作游戏目录之外的路径: {path} -> {resolved}")
+        raise ConfigError(t("拒绝操作游戏目录之外的路径: {path} -> {resolved}", path=path, resolved=resolved))
     return path
 
 

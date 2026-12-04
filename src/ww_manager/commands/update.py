@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Optional, Tuple
 from urllib.parse import urlsplit
 
+from ww_manager.base.i18n import t
+
 logger = logging.getLogger("WW_Manager")
 
 REPO_SLUG = "wutheringwaves-cli-manager"
@@ -74,7 +76,7 @@ def update_source(repo: Path) -> bool:
         subprocess.run(["uv", "tool", "install", str(repo), "--force"], check=True)
         return True
     except subprocess.CalledProcessError as e:
-        logger.error(f"源码更新失败: {e}")
+        logger.error(t("源码更新失败: {err}", err=e))
         return False
 
 
@@ -89,7 +91,7 @@ def update_aur() -> Optional[bool]:
         subprocess.run(["yay", "-Sy", "ww-manager", "--noconfirm", "--needed"], check=True)
         return True
     except subprocess.CalledProcessError as e:
-        logger.error(f"yay 更新失败: {e}")
+        logger.error(t("yay 更新失败: {err}", err=e))
         return False
 
 
@@ -101,7 +103,7 @@ def update_uv_tool() -> Optional[bool]:
         subprocess.run(["uv", "tool", "upgrade", "ww-manager"], check=True)
         return True
     except subprocess.CalledProcessError as e:
-        logger.error(f"uv 更新失败: {e}")
+        logger.error(t("uv 更新失败: {err}", err=e))
         return False
 
 

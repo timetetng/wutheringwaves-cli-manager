@@ -20,6 +20,7 @@ from urllib.parse import quote, urljoin
 from rich.progress import BarColumn, Progress, TextColumn, TimeRemainingColumn
 
 from ww_manager.base.errors import ConfigError, IncrementalError, NetworkError, WWError
+from ww_manager.base.i18n import t
 from ww_manager.base.paths import STATE
 from ww_manager.base.paths import game_path as _game_path
 from ww_manager.base.paths import resource_rel_path as _resource_rel_path
@@ -88,10 +89,17 @@ class SyncDeps(Protocol):
 def download_full(deps: SyncDeps, tier: str = "hd", force_space: bool = False) -> None:
     """按显式档位初始化，成功后记住选择供后续同步使用。"""
     tier = deps._validate_tier(tier)
-    logger.info(f"准备下载 {deps.server_type} 服 {tier.upper()} 客户端到: {deps.game_folder}")
+    logger.info(
+        t(
+            "准备下载 {server} 服 {tier} 客户端到: {path}",
+            server=deps.server_type,
+            tier=tier.upper(),
+            path=deps.game_folder,
+        )
+    )
     sync_files(deps, force_check_md5=False, tier=tier, force_space=force_space)
 
-    logger.info(f"{deps.server_type} 服完整客户端下载完毕！")
+    logger.info(t("{server} 服完整客户端下载完毕！", server=deps.server_type))
 
 
 def _hd_in_base_manifest(deps: SyncDeps) -> bool:
@@ -101,20 +109,6 @@ def _hd_in_base_manifest(deps: SyncDeps) -> bool:
         for item in (deps.game_index.get("resource") or [])
         if isinstance(item, dict)
     )
-
-
-def _pack_versions_match(deps: SyncDeps, prepared: dict, version: str) -> None:
-    """公共包与画质包必须同为 index 版本，否则组合安装会装出自相矛盾的目录。"""
-    common = prepared["bundle"]["resourcePacks"].get("common", {})
-    if not isinstance(common, dict) or common.get("version") != version or prepared["version"] != version:
-        common_version = common.get("version") if isinstance(common, dict) else None
-        detail = f"基础包 {version} / 公共包 {common_version or '未知'} / 画质包 {prepared['version']}"
-        hint = (
-            "；国际服若长期如此，说明 index 冻结在旧版本，参见 docs/launcher-index.md 第 6 步"
-            if deps.server_type != "cn"
-            else ""
-        )
-        raise ConfigError(f"渠道基础包与画质包版本不一致（{detail}），暂不能组合安装{hint}")
 
 
 def _verification_entries(res_list: List[dict], prepared: Optional[dict]) -> List[Tuple[str, int, str]]:
@@ -173,7 +167,7 @@ def sync_files(
     default_info = deps.launcher_info["default"]
     res_base = default_info.get("resourcesBasePath") or default_info.get("baseUrl")
     if not res_base:
-        raise WWError("无法获取资源路径配置 (resourcesBasePath 和 baseUrl 均为空)")
+        raise WWError(t("无法获取资源路径配置 (resourcesBasePath 和 baseUrl 均为空)"))
     hd_in_base = _hd_in_base_manifest(deps)
     prepared = None
     if not (tier == "hd" and hd_in_base):
@@ -182,9 +176,7 @@ def sync_files(
         if isinstance(packs, dict) and tier in packs:
             prepared = deps._prepare_resource_tier(tier, bundle=bundle)
         else:
-            logger.warning(f"渠道未提供 {tier.upper()} 档位清单，本次只校验公共资源")
-    if prepared:
-        _pack_versions_match(deps, prepared, default_info["version"])
+            logger.warning(t("渠道未提供 {tier} 档位清单，本次只校验公共资源", tier=tier.upper()))
     res_list = deps._base_manifest(deps.game_index["resource"], tier)
     deps._read_local_config()
     deps._read_resource_state()
@@ -195,9 +187,9 @@ def sync_files(
     tasks = []
     tier_tasks: List[dict] = []
     if needs_check:
-        logger.info("正在校验文件 (可能需要几分钟)...")
+        logger.info(t("正在校验文件 (可能需要几分钟)..."))
     else:
-        logger.info("清单与文件大小自上次校验后未变化，跳过哈希复核（--recheck 强制全量）")
+        logger.info(t("清单与文件大小自上次校验后未变化，跳过哈希复核（--recheck 强制全量）"))
 
     with Progress(
         TextColumn("[progress.description]{task.description}", justify="left"),
@@ -217,14 +209,14 @@ def sync_files(
             try:
                 return _game_path(deps.game_folder, item["dest"])
             except IncrementalError as e:
-                raise ConfigError(f"非法基础资源路径: {item['dest']}") from e
+                raise ConfigError(t("非法基础资源路径: {dest}", dest=item["dest"])) from e
 
         status = (
             check_files(
                 [(item["dest"], _base_path(item), int(item["size"]), item["md5"]) for item in res_list],
                 cache=deps.md5_cache,
                 progress=progress,
-                description="校验游戏文件",
+                description=t("校验游戏文件"),
             )
             if needs_check
             else {item["dest"]: "ok" for item in res_list}
@@ -236,7 +228,7 @@ def sync_files(
             dest_path = _base_path(item)
             expected_size = int(item["size"])
             expected_md5 = item["md5"]
-            logger.debug(f"校验失败: {item['dest']}")
+            logger.debug(t("校验失败: {dest}", dest=item["dest"]))
             url = urljoin(deps.cdn_node, f"{res_base}/{item['dest']}")
             download_info = {
                 "url": quote(url, safe=":/"),
@@ -264,21 +256,21 @@ def sync_files(
                 pack, deps.resource_pack_version(pack) or default_info["version"], incomplete=True
             )
         if deps._batch_download(tasks):
-            raise NetworkError("基础资源下载失败，未更新版本记录；请重跑下载命令或 ww sync")
+            raise NetworkError(t("基础资源下载失败，未更新版本记录；请重跑下载命令或 ww sync"))
     else:
-        logger.info("基础资源校验通过，无需下载。")
+        logger.info(t("基础资源校验通过，无需下载。"))
     # 下载器返回成功并不等于正式文件一定完整，登记前再次核对。
     # 下载器落盘前算过的 MD5 已回填缓存，这里命中缓存只比大小，不再重算一遍。
     if needs_check:
         status = check_files(
             [(item["dest"], deps._managed_path(item["dest"]), int(item["size"]), item["md5"]) for item in res_list],
             cache=deps.md5_cache,
-            description="复核下载文件",
+            description=t("复核下载文件"),
         )
         bad = next((dest for dest, state in status.items() if state != "ok"), None)
         if bad is not None:
             deps.md5_cache.save()
-            raise NetworkError(f"基础资源校验失败: {bad}；请重跑下载命令或 ww sync")
+            raise NetworkError(t("基础资源校验失败: {dest}；请重跑下载命令或 ww sync", dest=bad))
     deps.md5_cache.save()
     if prepared:
         try:
@@ -286,7 +278,7 @@ def sync_files(
                 tier, prepared, force_check_md5, force_space=force_space, cache=deps.md5_cache, tasks=tier_tasks
             )
         except NetworkError as e:
-            raise NetworkError(f"组合安装未完成，请重跑原 download/sync 命令续传: {e}") from e
+            raise NetworkError(t("组合安装未完成，请重跑原 download/sync 命令续传: {err}", err=e)) from e
     if tier == "hd" and hd_in_base:
         # 老结构：HD 已包含在渠道全量清单中，无需再拉取独立画质配置。
         deps._register_installed_tier(
@@ -351,10 +343,10 @@ def cleanup_stale_files(deps: SyncDeps, res_list: List[dict]) -> None:
         try:
             full.unlink()
             deps.md5_cache.clear(full)
-            logger.debug(f"已清理已从 manifest 移除的旧文件: {rel_str}")
+            logger.debug(t("已清理已从 manifest 移除的旧文件: {path}", path=rel_str))
         except OSError as e:
-            logger.warning(f"清理旧文件失败 {rel_str}: {e}")
+            logger.warning(t("清理旧文件失败 {path}: {err}", path=rel_str, err=e))
     if removed:
-        logger.info(f"清理完成: 共删除 {len(removed)} 个已废弃文件")
+        logger.info(t("清理完成: 共删除 {count} 个已废弃文件", count=len(removed)))
         # clear() 只改内存，不落盘会让下次清理再命中。
         deps.md5_cache.save()

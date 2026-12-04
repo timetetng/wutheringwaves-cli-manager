@@ -20,6 +20,7 @@ from urllib.request import OpenerDirector, ProxyHandler, build_opener
 
 from ww_manager.base import settings
 from ww_manager.base.errors import NetworkError
+from ww_manager.base.i18n import t
 
 logger = logging.getLogger("WW_Manager")
 
@@ -123,9 +124,9 @@ def request_json(
         return _with_retries(once, retries=_retries(retries))
     except Exception as e:
         if log_errors:
-            logger.error(f"HTTP 请求失败 {url}: {e}")
+            logger.error(t("HTTP 请求失败 {url}: {e}", url=url, e=e))
         else:
-            logger.debug(f"HTTP 请求失败 {url}: {e}")
+            logger.debug(t("HTTP 请求失败 {url}: {e}", url=url, e=e))
         return None
 
 
@@ -145,7 +146,7 @@ def request_bytes(
     try:
         return _with_retries(once, retries=_retries(retries))
     except Exception as e:
-        raise NetworkError(f"下载失败 {url}: {e}") from e
+        raise NetworkError(t("下载失败 {url}: {e}", url=url, e=e)) from e
 
 
 def stream_to_file(
@@ -175,7 +176,7 @@ def stream_to_file(
                 if hasher is not None:
                     hasher.update(chunk)
     except Exception as e:
-        raise NetworkError(f"下载失败 {url}: {e}") from e
+        raise NetworkError(t("下载失败 {url}: {e}", url=url, e=e)) from e
     return written
 
 
@@ -192,7 +193,7 @@ def request_range(
     只接受 206；CDN 忽略 Range 返回 200 时直接失败，避免把整个文件读进内存。
     """
     if start < 0 or (end is not None and end < start):
-        raise ValueError(f"非法字节区间: {start}-{end}")
+        raise ValueError(t("非法字节区间: {start}-{end}", start=start, end=end))
     wait: float = TOOL_TIMEOUT if timeout is None else timeout
 
     def once() -> bytes:
@@ -200,7 +201,7 @@ def request_range(
         req = _build_request(url, headers=headers)
         with open_url(req, timeout=wait) as rsp:
             if rsp.status != 206:
-                raise NetworkError(f"服务器未按 Range 返回 206: {url} (status={rsp.status})")
+                raise NetworkError(t("服务器未按 Range 返回 206: {url} (status={rsp.status})", url=url, rsp=rsp))
             return rsp.read()
 
     try:
@@ -208,7 +209,7 @@ def request_range(
     except NetworkError:
         raise
     except Exception as e:
-        raise NetworkError(f"区间下载失败 {url} [{start}-{end}]: {e}") from e
+        raise NetworkError(t("区间下载失败 {url} [{start}-{end}]: {e}", url=url, start=start, end=end, e=e)) from e
 
 
 def content_length(url: str, *, timeout: float = 10.0) -> Optional[int]:
@@ -220,5 +221,5 @@ def content_length(url: str, *, timeout: float = 10.0) -> Optional[int]:
             if cl:
                 return int(cl)
     except Exception as e:
-        logger.debug(f"HEAD 请求获取文件大小失败 {url}: {e}")
+        logger.debug(t("HEAD 请求获取文件大小失败 {url}: {e}", url=url, e=e))
     return None

@@ -5,7 +5,7 @@
 </div>
 
 <p align="center">
-  <img src="images/hero.webp" alt="ww-manager command examples">
+  <img src="images/hero.webp" alt="ww-manager command examples" width="820">
 </p>
 
 A command-line tool for downloading the Wuthering Waves client, updating and repairing files, managing quality packs, and switching servers.

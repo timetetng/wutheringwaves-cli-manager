@@ -5,7 +5,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/images/hero.webp" alt="ww-manager 命令示例">
+  <img src="docs/images/hero.webp" alt="ww-manager 命令示例" width="820">
 </p>
 
 鸣潮命令行管理工具，用于下载客户端、更新和修复文件、管理画质资源包及切换服务器。

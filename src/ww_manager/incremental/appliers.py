@@ -14,6 +14,7 @@ from typing import Optional, Tuple
 
 from ww_manager.base.errors import IncrementalError
 from ww_manager.base.http import request_bytes, stream_to_file
+from ww_manager.base.i18n import t
 
 logger = logging.getLogger("WW_Manager")
 
@@ -41,12 +42,12 @@ def check_hpatchz_requirements() -> Tuple[bool, str]:
     if platform.system() != "Windows":
         wine_path = shutil.which("wine")
         if not wine_path:
-            return False, (
+            return False, t(
                 "增量更新需要 wine 环境。\n"
                 "请安装 wine: sudo apt install wine (Ubuntu/Debian) 或 sudo pacman -S wine (Arch)\n"
                 "或者使用 'ww sync' 进行全量同步。"
             )
-        logger.info(f"使用 wine: {wine_path}")
+        logger.info(t("使用 wine: {wine}", wine=wine_path))
     return True, ""
 
 
@@ -55,23 +56,23 @@ def get_hpatchz_path(cache_dir: Path) -> Path:
     hpatchz_path = cache_dir / "hpatchz.exe"
 
     if hpatchz_path.exists():
-        logger.debug(f"使用缓存的 hpatchz.exe: {hpatchz_path}")
+        logger.debug(t("使用缓存的 hpatchz.exe: {path}", path=hpatchz_path))
         return hpatchz_path
 
-    logger.info("正在下载 hpatchz.exe...")
+    logger.info(t("正在下载 hpatchz.exe..."))
 
     download_url = f"https://github.com/{HPATCHZ_REPO}/releases/download/{HPATCHZ_VERSION}/{HPATCHZ_FILENAME}"
 
     try:
         stream_to_file(download_url, hpatchz_path)
         os.chmod(hpatchz_path, 0o755)
-        logger.info(f"hpatchz.exe 已下载到: {hpatchz_path}")
+        logger.info(t("hpatchz.exe 已下载到: {path}", path=hpatchz_path))
         return hpatchz_path
 
     except Exception as e:
         if hpatchz_path.exists():
             hpatchz_path.unlink()
-        raise IncrementalError(f"下载 hpatchz.exe 失败: {e}") from e
+        raise IncrementalError(t("下载 hpatchz.exe 失败: {e}", e=e)) from e
 
 
 def _krpatch_supported() -> bool:
@@ -85,7 +86,7 @@ def find_cached_krpatch(cache_dir: Path) -> Optional[Path]:
         override = Path(os.environ["WW_KRPATCH"]).expanduser()
         if override.is_file():
             return override
-        logger.warning(f"WW_KRPATCH 指向的文件不存在: {override}")
+        logger.warning(t("WW_KRPATCH 指向的文件不存在: {path}", path=override))
     found = shutil.which(KRPATCH_BIN_NAME)
     if found:
         return Path(found)
@@ -94,7 +95,7 @@ def find_cached_krpatch(cache_dir: Path) -> Optional[Path]:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
     except OSError as e:
-        logger.debug(f"检查缓存的 krpatch 失败: {e}")
+        logger.debug(t("检查缓存的 krpatch 失败: {e}", e=e))
     return None
 
 
@@ -110,7 +111,7 @@ def get_krpatch_path(cache_dir: Path) -> Optional[Path]:
             return cached
         if record.read_text(encoding="utf-8").strip() == KRPATCH_VERSION:
             return cached
-        logger.info(f"krpatch 版本不同（缓存 {record.read_text().strip()}），尝试更新")
+        logger.info(t("krpatch 版本不同（缓存 {version}），尝试更新", version=record.read_text().strip()))
 
     if not _krpatch_supported():
         return cached
@@ -118,7 +119,7 @@ def get_krpatch_path(cache_dir: Path) -> Optional[Path]:
     base = f"https://github.com/{HPATCHZ_REPO}/releases/download/{KRPATCH_VERSION}"
     target = cache_dir / KRPATCH_BIN_NAME
     temp = cache_dir / f"{KRPATCH_BIN_NAME}.download"
-    logger.info(f"正在下载 {KRPATCH_VERSION} 原生补丁器...")
+    logger.info(t("正在下载 {version} 原生补丁器...", version=KRPATCH_VERSION))
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256()
@@ -126,20 +127,26 @@ def get_krpatch_path(cache_dir: Path) -> Optional[Path]:
         raw = request_bytes(f"{base}/{KRPATCH_FILENAME}.sha256").decode("utf-8", "replace")
         expected = raw.strip().split()[0].lower()
         if digest.hexdigest() != expected:
-            raise IncrementalError(f"sha256 不符（{digest.hexdigest()[:16]}... != {expected[:16]}...）")
+            raise IncrementalError(
+                t(
+                    "sha256 不符（{got}... != {expected}...）",
+                    got=digest.hexdigest()[:16],
+                    expected=expected[:16],
+                )
+            )
         os.chmod(temp, 0o755)
         os.replace(temp, target)
         record.write_text(KRPATCH_VERSION + "\n", encoding="utf-8")
-        logger.info(f"krpatch 已就绪: {target}")
+        logger.info(t("krpatch 已就绪: {path}", path=target))
         return target
     except Exception as e:
         for path in (temp,):
             if path.exists():
                 path.unlink()
         if cached is not None:
-            logger.warning(f"krpatch 更新失败（{e}），继续使用已有版本: {cached}")
+            logger.warning(t("krpatch 更新失败（{e}），继续使用已有版本: {path}", e=e, path=cached))
             return cached
-        logger.warning(f"无法获取原生补丁器 krpatch（{e}），将回退 wine + hpatchz.exe")
+        logger.warning(t("无法获取原生补丁器 krpatch（{e}），将回退 wine + hpatchz.exe", e=e))
         return None
 
 
@@ -149,7 +156,7 @@ def check_patch_applier(cache_dir: Path) -> Tuple[bool, str]:
         return True, ""
     if check_hpatchz_requirements()[0]:
         return True, ""
-    return False, (
+    return False, t(
         "没有可用的增量补丁应用器。\n"
         "原生 krpatch 可自动下载（Linux x86_64，无需 wine）；\n"
         "或用 wine + hpatchz.exe: sudo pacman -S wine / sudo apt install wine。\n"

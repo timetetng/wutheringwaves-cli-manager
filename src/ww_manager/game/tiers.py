@@ -5,6 +5,7 @@
 """
 
 from ww_manager.base.errors import ConfigError
+from ww_manager.base.i18n import t
 from ww_manager.base.paths import TIER_CONTENT_DIRS
 
 # 默认档位排最前：RESOURCE_TIERS[0] 就是「没选过时用哪个」。
@@ -30,14 +31,19 @@ TIER_STATE_LABELS = {
 }
 
 
+def tier_name(tier: str) -> str:
+    """档位的展示名；未知档位原样返回。"""
+    return t(TIER_NAMES.get(tier, tier))
+
+
 def tier_state_label(state: str) -> str:
     """状态码转展示文案；未知码原样返回。"""
-    return TIER_STATE_LABELS.get(state, state)
+    return t(TIER_STATE_LABELS.get(state, state))
 
 
 def validate_tier(tier: str) -> str:
     """规范化档位名；非法值直接报错，避免后面写成半截目录。"""
     tier = tier.lower()
     if tier not in RESOURCE_TIERS:
-        raise ConfigError(f"无效的资源档位: {tier} (可选: {', '.join(RESOURCE_TIERS)})")
+        raise ConfigError(t("无效的资源档位: {tier} (可选: {choices})", tier=tier, choices=", ".join(RESOURCE_TIERS)))
     return tier
