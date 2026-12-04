@@ -229,19 +229,21 @@ def server_targets(game_dir: Path, active_server: Optional[str] = None) -> List[
 
     active_server 是当前运行的渠道。切换是把目标服的补丁打在源服文件上，所以
     当前服那份资源要等切走之后才不再被引用，有别的服在场时禁止删除；只有它
-    一个服时没有别的服要保全，删它等于卸载整个游戏。
+    一个服且游戏目录确有本体文件时，删它等于卸载整个游戏。
     """
     diff_cache = game_dir / SERVER_DIFF_CACHE_DIR
     servers = cached_servers(diff_cache)
     others = [server for server in servers if server != active_server]
     pairs = delta_pairs(diff_cache)
+    body = game_body_paths(game_dir)
     targets: List[CleanTarget] = []
-    if active_server and not others:
+    # 游戏目录没有本体文件时不提供卸载项：那只是清缓存，不该按卸载确认。
+    if active_server and not others and body:
         targets.append(
             CleanTarget(
                 key=f"server:{active_server}",
                 label=f"{SERVER_NAMES.get(active_server, active_server)} · 卸载游戏本体",
-                paths=(*game_body_paths(game_dir), diff_cache / active_server),
+                paths=(*body, diff_cache / active_server),
                 cleanup=CLEANUP_UNINSTALL,
                 server=active_server,
             )

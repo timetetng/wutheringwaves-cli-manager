@@ -481,7 +481,9 @@ def incremental(
 @app.command()
 def clean(
     ctx: typer.Context,
-    yes: Annotated[bool, typer.Option("--yes", "-y", help="选中后不再确认，直接删除")] = False,
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="选中后不再确认，直接删除；卸载游戏本体仍需键入服务器名")
+    ] = False,
 ):
     """清理磁盘资源
 
@@ -491,7 +493,7 @@ def clean(
     当前正在使用的服务器不能删：切换是把目标服补丁打在源服文件上，
     要先 ww checkout 到其它服务器，源服那份资源才不再被引用。
     本机只有这一个服时，选它等于卸载游戏本体（删游戏目录里除 .ww_manager
-    以外的全部内容，需键入服务器名确认）。
+    以外的全部内容，需键入服务器名确认，--yes 不跳过这一步）。
     非交互环境只打印各类实际占用。
     """
     path = get_game_path(ctx)

@@ -279,7 +279,9 @@ def run_clean_category(manager: "WGameManager", category: str, *, assume_yes: bo
         if selected.action == "back":
             return True
         target = next(item for item in targets if item.key == selected.key)
-        if not assume_yes and not confirm_clean(target, usages[target.key]):
+        # 卸载游戏本体要键入服务器名，--yes 也不能跳过这道确认。
+        needs_confirm = not assume_yes or target.cleanup == clean.CLEANUP_UNINSTALL
+        if needs_confirm and not confirm_clean(target, usages[target.key]):
             continue
         if target.cleanup == clean.CLEANUP_TIER and target.tier:
             manager.remove_resource_tier(target.tier)

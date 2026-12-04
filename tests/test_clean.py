@@ -1,6 +1,7 @@
 """清理命令的路径守卫、分组规则与收尾逻辑；不访问网络，不动真实游戏目录。"""
 
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -167,6 +168,16 @@ class CleanTargetTests(unittest.TestCase):
         targets = clean.server_targets(self.root)
 
         self.assertEqual([target.key for target in targets], ["server:delta"])
+
+    def test_no_uninstall_target_without_game_body(self):
+        self.put(".ww_manager/diff_cache/cn/Client/Content/Paks/a.pak")
+
+        targets = clean.server_targets(self.root, "cn")
+
+        self.assertEqual(
+            [target.key for target in targets if target.cleanup == clean.CLEANUP_UNINSTALL],
+            [],
+        )
 
     def test_remove_target_deletes_paths_and_prunes_delta_manifest(self):
         self.put(".ww_manager/diff_cache/global/Client/Content/Paks/a.pak")
@@ -359,6 +370,26 @@ class CleanCommandTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.confirm.assert_not_called()
         self.assertFalse((self.root / ".ww_manager/diff_cache/global").exists())
+
+    def test_yes_still_confirms_uninstall(self):
+        (self.root / "launcherDownloadConfig.json").write_text('{"appId": "10003", "bundles": {}}', encoding="utf-8")
+        (self.root / "Client/Content/Paks/a.pak").parent.mkdir(parents=True)
+        (self.root / "Client/Content/Paks/a.pak").write_bytes(b"pak")
+        (self.root / ".ww_manager/diff_cache/global/a.pak").unlink()
+        shutil.rmtree(self.root / ".ww_manager/diff_cache/global")
+        self.confirm.return_value = False
+        self.terminal.return_value = True
+        self.menu.return_value.run.side_effect = [
+            MenuOption(clean.CATEGORY_SERVERS, "服务器差异缓存"),
+            MenuOption("server:cn", "官服 · 卸载游戏本体"),
+            None,
+            None,
+        ]
+
+        result = self.invoke("clean", "--yes")
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.confirm.assert_called_once()
+        self.assertTrue((self.root / "Client/Content/Paks/a.pak").exists())
 
     def test_empty_category_reports_nothing_to_clean(self):
         self.terminal.return_value = True
