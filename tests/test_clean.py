@@ -149,7 +149,10 @@ class CleanTargetTests(unittest.TestCase):
 
         self.assertFalse((self.root / "Client").exists())
         state = json.loads((self.root / ".ww_manager/state.json").read_text())
-        self.assertEqual(state, {"common_server": "bilibili"})
+        self.assertEqual(state, {"active_tier": None, "versions": {}, "incomplete": []})
+        # 卸载后状态仍能通过正常读取路径解析，不能变成损坏结构。
+        reread = WGameManager(self.root, "bilibili")._read_resource_state()
+        self.assertEqual(reread, {"active_tier": None, "versions": {}, "incomplete": []})
 
     def test_uninstall_keeps_tool_directory(self):
         self.put(".ww_manager/diff_cache/bilibili/Client/Content/Paks/a.pak")

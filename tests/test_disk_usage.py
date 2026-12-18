@@ -4,9 +4,26 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from ww_manager.base.disk_usage import _btrfs_usage, directory_usage, human_size, subtree_usage
+from ww_manager.base.disk_usage import (
+    _allocated_bytes,
+    _btrfs_usage,
+    directory_usage,
+    human_size,
+    subtree_usage,
+)
+
+
+class AllocatedBytesTests(unittest.TestCase):
+    def test_unix_st_blocks_is_used(self):
+        stat = SimpleNamespace(st_size=10, st_blocks=8)
+        self.assertEqual(_allocated_bytes(stat), 8 * 512)
+
+    def test_windows_without_st_blocks_falls_back_to_size(self):
+        stat = SimpleNamespace(st_size=12345)
+        self.assertEqual(_allocated_bytes(stat), 12345)
 
 
 class DirectoryUsageTests(unittest.TestCase):

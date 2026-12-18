@@ -425,7 +425,12 @@ def reset_install_state(game_dir: Path) -> None:
         return
     if not isinstance(state, dict):
         return
-    for key in ("verified", "versions", "active_tier", "incomplete"):
+    # 必须保留 _read_resource_state() 能解析的合法空结构：删掉 versions 会让后续
+    # 读取直接报「分包版本记录非法」。
+    state["active_tier"] = None
+    state["versions"] = {}
+    state["incomplete"] = []
+    for key in ("verified", "common_server"):
         state.pop(key, None)
     try:
         workspace.write_json(STATE, state)

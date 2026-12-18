@@ -43,6 +43,14 @@ def _btrfs_usage(path: Path) -> Optional[Tuple[int, int]]:
         return None
 
 
+def _allocated_bytes(stat: os.stat_result) -> int:
+    """已分配字节数：Unix 用 st_blocks；Windows 的 os.stat_result 没有该字段，退回文件长度。"""
+    blocks = getattr(stat, "st_blocks", None)
+    if blocks is None:
+        return stat.st_size
+    return blocks * 512
+
+
 def _walk_sizes(path: Path) -> Tuple[int, int, int]:
     """目录树的 (文件数, 逻辑字节数, 分配块字节数)；跳过软链接。"""
     files = 0
@@ -59,7 +67,7 @@ def _walk_sizes(path: Path) -> Tuple[int, int, int]:
                 continue
             files += 1
             logical += stat.st_size
-            allocated += stat.st_blocks * 512
+            allocated += _allocated_bytes(stat)
     return files, logical, allocated
 
 
@@ -77,7 +85,7 @@ def subtree_usage(path: Path) -> Tuple[int, int, int, int]:
         except OSError:
             return 0, 0, 0, 0
         measured = _btrfs_usage(path)
-        exclusive, shared = measured if measured else (stat.st_blocks * 512, 0)
+        exclusive, shared = measured if measured else (_allocated_bytes(stat), 0)
         return 1, stat.st_size, exclusive, shared
     files, logical, allocated = _walk_sizes(path)
     measured = _btrfs_usage(path)
