@@ -1,4 +1,4 @@
-//! `krpatch` — native Linux applier for Kuro Games directory diffs (`.krpdiff`).
+//! `krpatch` — native (Linux / Windows) applier for Kuro Games directory diffs (`.krpdiff`).
 //!
 //! Command line:
 //! ```text

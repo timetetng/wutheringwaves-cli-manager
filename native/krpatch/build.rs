@@ -14,6 +14,7 @@ fn main() {
     println!("cargo:rerun-if-changed=c/kr_shim.c");
     println!("cargo:rerun-if-changed=c/hdiffpatch/libHDiffPatch/HPatch/patch.c");
     println!("cargo:rerun-if-changed=c/zstd/zstd.h");
+    println!("cargo:rerun-if-changed=c/zstd/zstd_errors.h");
 
     // zstd.h is vendored in c/zstd (same 1.5.7 sources that zstd-sys compiles into
     // its static library), because zstd-sys does not export its include directory.

@@ -150,10 +150,10 @@ MESSAGES: dict[str, str] = {
     "sha256 不符（{got}... != {expected}...）": "sha256 mismatch ({got}... != {expected}...)",
     "krpatch 已就绪: {path}": "krpatch ready: {path}",
     "krpatch 更新失败（{e}），继续使用已有版本: {path}": "krpatch update failed ({e}), using the existing version: {path}",
-    "无法获取原生补丁器 krpatch（{e}），将回退 wine + hpatchz.exe": "Cannot get krpatch ({e}), falling back to wine + hpatchz.exe",
+    "无法获取原生补丁器 krpatch（{e}），将回退 {legacy}": "Cannot get krpatch ({e}), falling back to {legacy}",
     # --- incremental/engine.py ---
     "增量更新需要 wine 环境。\n请安装 wine: sudo apt install wine (Ubuntu/Debian) 或 sudo pacman -S wine (Arch)\n或者使用 'ww sync' 进行全量同步。": "Incremental updates need a wine environment.\nInstall wine: sudo apt install wine (Ubuntu/Debian) or sudo pacman -S wine (Arch)\nOr run 'ww sync' for a full sync.",
-    "没有可用的增量补丁应用器。\n原生 krpatch 可自动下载（Linux x86_64，无需 wine）；\n或用 wine + hpatchz.exe: sudo pacman -S wine / sudo apt install wine。\n也可以使用 'ww sync' 进行全量同步。": "No incremental patch applier available.\nThe native krpatch downloads automatically (Linux x86_64, no wine needed);\nOr use wine + hpatchz.exe: sudo pacman -S wine / sudo apt install wine.\nYou can also run 'ww sync' for a full sync.",
+    "没有可用的增量补丁应用器。\n原生 krpatch 可自动下载（Linux / Windows x86_64）；\n或用 wine + hpatchz.exe: sudo pacman -S wine / sudo apt install wine。\n也可以使用 'ww sync' 进行全量同步。": "No incremental patch applier available.\nThe native krpatch downloads automatically (Linux / Windows x86_64);\nOr use wine + hpatchz.exe: sudo pacman -S wine / sudo apt install wine.\nYou can also run 'ww sync' for a full sync.",
     "替换文件失败: {dest} ({e})": "Failed to replace {dest}: {e}",
     "匹配到增量配置: version={version}, indexFile={index}, baseUrl={base}, size={size}MB": "Matched delta config: version={version}, indexFile={index}, baseUrl={base}, size={size}MB",
     "正在获取增量更新信息: {version}": "Fetching incremental update info: {version}",

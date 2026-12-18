@@ -1,6 +1,6 @@
 [package]
 name = "krpatch"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.75"
 description = "Native applier for Kuro Games directory diffs (.krpdiff, HDIFF19)"
@@ -13,7 +13,13 @@ path = "src/main.rs"
 
 [dependencies]
 zstd = { version = "0.13", default-features = false }
+
+# md-5 的 asm 特性依赖 md5-asm（GNU 汇编），MSVC 构建不了；Windows 用纯 Rust 实现。
+[target.'cfg(not(windows))'.dependencies]
 md-5 = { version = "0.10", features = ["asm"] }
+
+[target.'cfg(windows)'.dependencies]
+md-5 = { version = "0.10" }
 
 [build-dependencies]
 cc = "1"

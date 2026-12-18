@@ -11,7 +11,6 @@
 //! applied by several threads' worth of I/O without any shared cursor.
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
@@ -23,6 +22,53 @@ use md5::{Digest, Md5};
 use crate::ffi::{
     hpatch_TStreamInput, hpatch_TStreamOutput, hpatch_StreamPos_t, HPATCH_TRUE,
 };
+
+/// Positional read helpers: Unix uses `pread`, Windows uses `seek_read`.
+#[cfg(unix)]
+fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.read_exact_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let n = file.seek_read(buf, offset)?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "failed to fill whole buffer",
+            ));
+        }
+        buf = &mut buf[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_all_at(file: &File, data: &[u8], offset: u64) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.write_all_at(data, offset)
+}
+
+#[cfg(windows)]
+fn write_all_at(file: &File, mut data: &[u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !data.is_empty() {
+        let n = file.seek_write(data, offset)?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "failed to write whole buffer",
+            ));
+        }
+        data = &data[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
 
 /// Which virtual segment a byte offset falls into.
 fn locate(starts: &[u64], pos: u64) -> Option<usize> {
@@ -136,7 +182,7 @@ impl SegRead {
                 ));
             }
             let n = std::cmp::min(avail as usize, buf.len());
-            seg.file.read_exact_at(&mut buf[..n], seg.base + off_in)?;
+            read_exact_at(&seg.file, &mut buf[..n], seg.base + off_in)?;
             buf = &mut buf[n..];
             pos += n as u64;
         }
@@ -222,7 +268,7 @@ impl OutFile {
     }
 
     fn write_at(&mut self, off_in: u64, data: &[u8]) -> io::Result<()> {
-        self.file.write_all_at(data, off_in)?;
+        write_all_at(&self.file, data, off_in)?;
         if off_in != self.expect {
             // Rewritten or skipped region: cannot hash incrementally.
             self.linear = false;

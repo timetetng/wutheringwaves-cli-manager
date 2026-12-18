@@ -42,22 +42,33 @@ class WineTests(unittest.TestCase):
 
 
 class NativeSupportTests(unittest.TestCase):
-    def test_linux_x86_64_is_supported(self):
-        for machine in ("x86_64", "AMD64"):
-            with (
-                patch.object(platform, "system", return_value="Linux"),
-                patch.object(platform, "machine", return_value=machine),
-            ):
-                self.assertTrue(appliers._krpatch_supported(), machine)
+    def test_x86_64_linux_and_windows_are_supported(self):
+        for system in ("Linux", "Windows"):
+            for machine in ("x86_64", "AMD64"):
+                with (
+                    patch.object(platform, "system", return_value=system),
+                    patch.object(platform, "machine", return_value=machine),
+                ):
+                    self.assertTrue(appliers._krpatch_supported(), (system, machine))
 
     def test_other_platforms_are_not_supported(self):
-        cases = [("Darwin", "x86_64"), ("Linux", "aarch64"), ("Windows", "AMD64")]
+        cases = [("Darwin", "x86_64"), ("Linux", "aarch64"), ("Windows", "ARM64")]
         for system, machine in cases:
             with (
                 patch.object(platform, "system", return_value=system),
                 patch.object(platform, "machine", return_value=machine),
             ):
                 self.assertFalse(appliers._krpatch_supported(), (system, machine))
+
+
+class AssetNameTests(unittest.TestCase):
+    def test_linux_asset(self):
+        with patch.object(platform, "system", return_value="Linux"):
+            self.assertEqual(appliers._krpatch_asset(), ("krpatch-linux-x86_64", "krpatch"))
+
+    def test_windows_asset(self):
+        with patch.object(platform, "system", return_value="Windows"):
+            self.assertEqual(appliers._krpatch_asset(), ("krpatch-windows-x86_64.exe", "krpatch.exe"))
 
 
 class FindCachedTests(unittest.TestCase):

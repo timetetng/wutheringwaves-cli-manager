@@ -1,6 +1,6 @@
-# krpatch — 鸣潮增量补丁的原生 Linux 应用器
+# krpatch — 鸣潮增量补丁的原生应用器（Linux / Windows x86_64）
 
-替代仓库里 `hpatchz.exe + wine` 那条路径：同样的 `.krpdiff` 容器，同样的输出，但走原生 ELF、多分组并发、无 wine 开销。
+替代仓库里 `hpatchz.exe + wine` 那条路径：同样的 `.krpdiff` 容器，同样的输出，但走原生二进制、多分组并发、无 wine 开销。Windows 上直接替换旧流程里的 `hpatchz.exe`（省掉旧文件复制与事后 md5 重读）。
 
 ## 为什么
 
@@ -17,10 +17,10 @@
 
 ```bash
 cd native/krpatch
-cargo build --release      # 产物：target/release/krpatch
+cargo build --release      # 产物：target/release/krpatch（Windows 为 krpatch.exe）
 ```
 
-需要 C 编译器和 `cc` crate；zstd 由 `zstd-sys` 从源码编成静态库（`c/zstd/zstd.h` 是配套的头文件，因为 `zstd-sys` 不导出 include 目录），所以最终二进制只依赖 libc/libgcc_s，不需要系统 libzstd。
+需要 C 编译器和 `cc` crate；zstd 由 `zstd-sys` 从源码编成静态库（`c/zstd/zstd.h` 是配套的头文件，因为 `zstd-sys` 不导出 include 目录），所以最终二进制不依赖系统 libzstd（Linux 只依赖 libc/libgcc_s；Windows 为 MSVC 运行时）。
 
 ## 用法
 
@@ -187,6 +187,7 @@ wall 在高负载下仍可能明显超出 user（实测有 13 s 的轮次），�
 
 ## 变更记录
 
+- **0.2.2**：支持 Windows x86_64（位置读写改 `seek_read`/`seek_write`）；CI 同时构建 `krpatch-linux-x86_64` 与 `krpatch-windows-x86_64.exe`。
 - **0.2.1**：修正 `finish()` 按迭代器顺序取 md5 哈希（某文件越序写后改按位置重读时，**后续文件的 md5 会串位**，导致误判不符）；`info` 遇 `| head` 的 EPIPE 不再 panic；进度线程改为 25 ms 分片睡眠（原先固定 500 ms 不可中断，每次非 `--quiet` 调用白等半秒）；失败分组的结果对象补上 `group` / `patch`；空长度 ref 不再让虚拟流的二分查找随机命中空段；`--no-verify` 下写入字节数不符改为硬错误；hdiff 段起点计入 `DiffOffsetAfterDirData` / `ExtraOffset`（生产容器恒为 0，但不再假设）；新增每分组 `expect_missing`。
 - **0.2.0**：新增 `--expect` 真值校验，写盘错误改为报根因。
 - **0.1.0**：首个可用版本（原生应用器 + 分组并发 + md5 与写盘重叠）。
