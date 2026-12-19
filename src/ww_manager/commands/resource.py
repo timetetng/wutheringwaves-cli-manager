@@ -76,6 +76,7 @@ class ResourceDeps(Protocol):
         force_space: bool = False,
         cache: Optional[MD5Cache] = None,
         tasks: Optional[List[dict]] = None,
+        verify: bool = True,
     ) -> None: ...
     def _resource_download_tasks(
         self,
@@ -105,26 +106,37 @@ def download_resource_tier(
     deps._install_resource_tier(tier, prepared, force_check_md5, force_space=force_space)
 
 
-def _resource_download_tasks(
-    deps: ResourceDeps,
-    tier: str,
-    prepared: dict,
-    force_check_md5: bool = False,
-    *,
-    cache: Optional[MD5Cache] = None,
-    progress: Optional[Any] = None,
-) -> List[dict]:
-    """校验档位文件并返回需要下载的项；校验走与基础资源同一套并发逻辑。"""
-    if cache is None:
-        cache = deps.md5_cache
-    entries = [
+class TierTaskDeps(Protocol):
+    """清单校验与下载任务构造只依赖的游戏目录视图。"""
+
+    def _managed_path(self, relative: str) -> Path: ...
+
+
+class TierWriteDeps(TierTaskDeps, Protocol):
+    """档位记录写入所需的配置读写能力。"""
+
+    def _read_local_config(self) -> Dict[str, Any]: ...
+    def _read_resource_state(self) -> Dict[str, Any]: ...
+    def _write_local_json(self, relative: str, data: Dict[str, Any]) -> None: ...
+
+
+def mark_pack_incomplete(deps: TierWriteDeps, pack: str) -> None:
+    """把分包标成未完成，不改写已有版本记录。"""
+    state = deps._read_resource_state()
+    state["incomplete"] = sorted(set(state.get("incomplete", [])) | {pack})
+    deps._write_local_json(STATE, state)
+
+
+def tier_verification_entries(deps: TierTaskDeps, prepared: dict) -> List[Tuple[object, Path, int, str]]:
+    """档位清单对应的校验项，路径与大小按清单解析。"""
+    return [
         (item["dest"], deps._managed_path(item["dest"]), int(item["size"]), item["md5"])
         for item in prepared["resources"]
     ]
-    if force_check_md5:
-        for _, path, _, _ in entries:
-            cache.clear(path)
-    status = check_files(entries, cache=cache, progress=progress, description=t("校验 {tier} 档位", tier=tier.upper()))
+
+
+def tier_download_tasks(deps: TierTaskDeps, prepared: dict, status: Dict[object, str]) -> List[dict]:
+    """按校验结果筛出档位需要下载的文件及完整 URL。"""
     tasks = []
     for item in prepared["resources"]:
         if status.get(item["dest"]) == "ok":
@@ -139,6 +151,26 @@ def _resource_download_tasks(
             }
         )
     return tasks
+
+
+def _resource_download_tasks(
+    deps: ResourceDeps,
+    tier: str,
+    prepared: dict,
+    force_check_md5: bool = False,
+    *,
+    cache: Optional[MD5Cache] = None,
+    progress: Optional[Any] = None,
+) -> List[dict]:
+    """校验档位文件并返回需要下载的项；校验走与基础资源同一套并发逻辑。"""
+    if cache is None:
+        cache = deps.md5_cache
+    entries = tier_verification_entries(deps, prepared)
+    if force_check_md5:
+        for _, path, _, _ in entries:
+            cache.clear(path)
+    status = check_files(entries, cache=cache, progress=progress, description=t("校验 {tier} 档位", tier=tier.upper()))
+    return tier_download_tasks(deps, prepared, status)
 
 
 def _tier_is_current(states: Dict[str, dict], tier: str, version: str) -> bool:
@@ -248,6 +280,7 @@ def _install_resource_tier(
     force_space: bool = False,
     cache: Optional[MD5Cache] = None,
     tasks: Optional[List[dict]] = None,
+    verify: bool = True,
 ) -> None:
     bundle, version = prepared["bundle"], prepared["version"]
     resources = prepared["resources"]
@@ -263,7 +296,7 @@ def _install_resource_tier(
     deps.game_folder.mkdir(parents=True, exist_ok=True)
     if tasks:
         # 正式文件即将改变，旧安装标记不能继续宣称该档位完整。
-        deps._record_resource_pack(tier, deps.resource_pack_version(tier) or version, incomplete=True)
+        mark_pack_incomplete(deps, tier)
         deps._unregister_installed_tier(tier, cfg)
         failed = deps._batch_download(tasks, cache=cache)
         if failed:
@@ -278,16 +311,17 @@ def _install_resource_tier(
 
     # 对所有正式文件校验，确保下载器结果与清单一致后才清理、登记。
     # 刚下载的文件命中下载器回填的摘要，这里只比大小，不再重读一遍大盘。
-    status = check_files(
-        [(item["dest"], deps._managed_path(item["dest"]), int(item["size"]), item["md5"]) for item in resources],
-        cache=cache,
-        description=t("复核 {tier} 档位", tier=tier.upper()),
-    )
-    bad = next((dest for dest, state in status.items() if state != "ok"), None)
-    if bad is not None:
-        deps._unregister_installed_tier(tier, cfg)
-        cache.save()
-        raise NetworkError(t("档位文件校验失败: {dest}", dest=bad))
+    if verify:
+        status = check_files(
+            [(item["dest"], deps._managed_path(item["dest"]), int(item["size"]), item["md5"]) for item in resources],
+            cache=cache,
+            description=t("复核 {tier} 档位", tier=tier.upper()),
+        )
+        bad = next((dest for dest, state in status.items() if state != "ok"), None)
+        if bad is not None:
+            deps._unregister_installed_tier(tier, cfg)
+            cache.save()
+            raise NetworkError(t("档位文件校验失败: {dest}", dest=bad))
     deps._cleanup_tier_stale_files(tier, resources, cache)
     cache.save()
     deps._register_installed_tier(tier, version, bundle)
@@ -334,7 +368,7 @@ def _register_installed_tier(deps: ResourceDeps, tier: str, version: str, bundle
     deps._write_local_json(LAUNCHER_CONFIG, cfg)
 
 
-def _unregister_installed_tier(deps: ResourceDeps, tier: str, cfg: Dict[str, Any]) -> None:
+def _unregister_installed_tier(deps: TierWriteDeps, tier: str, cfg: Dict[str, Any]) -> None:
     """使残缺档位不再保留有效安装标记，不影响其它档位和基础版本。"""
     marker = deps._managed_path(tier_marker(tier))
     try:

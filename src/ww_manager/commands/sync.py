@@ -25,6 +25,7 @@ from ww_manager.base.paths import STATE
 from ww_manager.base.paths import game_path as _game_path
 from ww_manager.base.paths import resource_rel_path as _resource_rel_path
 from ww_manager.base.verify import check_files
+from ww_manager.commands import resource as resource_cmd
 from ww_manager.game.hashes import MD5Cache
 from ww_manager.game.tiers import RESOURCE_TIERS
 from ww_manager.ui.console import console as shared_console
@@ -51,10 +52,9 @@ class SyncDeps(Protocol):
     def _managed_path(self, relative: str) -> Path: ...
     def _validate_tier(self, tier: str) -> str: ...
     def current_resource_tier(self) -> str: ...
-    def resource_pack_version(self, pack: str) -> Optional[str]: ...
     def _read_local_config(self) -> Dict[str, Any]: ...
     def _read_resource_state(self) -> Dict[str, Any]: ...
-    def _record_resource_pack(self, pack: str, version: str, incomplete: bool = False) -> None: ...
+    def _unregister_installed_tier(self, tier: str, cfg: Dict[str, Any]) -> None: ...
     def _write_local_json(self, relative: str, data: Dict[str, Any]) -> None: ...
     def _update_local_config(self, tier: Optional[str] = None, *, tier_switched: bool = True) -> None: ...
     def get_bundle_config(self, config_url: Optional[str] = None) -> Dict[str, Any]: ...
@@ -62,15 +62,6 @@ class SyncDeps(Protocol):
         self, tier: str, config_url: Optional[str] = None, *, bundle: Optional[dict] = None
     ) -> dict: ...
     def _base_manifest(self, resources: Any, tier: str) -> List[dict]: ...
-    def _resource_download_tasks(
-        self,
-        tier: str,
-        prepared: dict,
-        force_check_md5: bool = False,
-        *,
-        cache: Optional[MD5Cache] = None,
-        progress: Optional[Any] = None,
-    ) -> List[dict]: ...
     def _install_resource_tier(
         self,
         tier: str,
@@ -80,6 +71,7 @@ class SyncDeps(Protocol):
         force_space: bool = False,
         cache: Optional[MD5Cache] = None,
         tasks: Optional[List[dict]] = None,
+        verify: bool = True,
     ) -> None: ...
     def _register_installed_tier(self, tier: str, version: str, bundle: Dict[str, Any]) -> None: ...
     def _check_download_space(self, tasks: List[dict], force_space: bool = False) -> None: ...
@@ -200,7 +192,7 @@ def sync_files(
         transient=True,  # 进度条完成后自动消失
         console=shared_console,
     ) as progress:
-        # 添加总校验任务
+        # 公共资源与档位文件放在同一轮校验和同一份下载清单里。
         if force_check_md5:
             for item in res_list:
                 deps.md5_cache.clear(deps._managed_path(item["dest"]))
@@ -211,9 +203,14 @@ def sync_files(
             except IncrementalError as e:
                 raise ConfigError(t("非法基础资源路径: {dest}", dest=item["dest"])) from e
 
+        common_entries = [(item["dest"], _base_path(item), int(item["size"]), item["md5"]) for item in res_list]
+        tier_entries = resource_cmd.tier_verification_entries(deps, prepared) if prepared and needs_check else []
+        if prepared and needs_check and force_check_md5:
+            for _, path, _, _ in tier_entries:
+                deps.md5_cache.clear(path)
         status = (
             check_files(
-                [(item["dest"], _base_path(item), int(item["size"]), item["md5"]) for item in res_list],
+                common_entries + tier_entries,
                 cache=deps.md5_cache,
                 progress=progress,
                 description=t("校验游戏文件"),
@@ -241,41 +238,72 @@ def sync_files(
                 download_info["chunkInfos"] = item["chunkInfos"]
             tasks.append(download_info)
 
-        # 画质档位单独一条进度：首次校验要算几十 GB 的哈希，否则看起来像卡住。
         if prepared and needs_check:
-            tier_tasks = deps._resource_download_tasks(
-                tier, prepared, force_check_md5, cache=deps.md5_cache, progress=progress
-            )
+            tier_tasks = resource_cmd.tier_download_tasks(deps, prepared, status)
             deps.md5_cache.save()
 
     # 组合安装在写入基础资源前检查公共文件与所选档位的合计需求。
     deps._check_download_space(tasks + tier_tasks, force_space)
     if tasks:
         for pack in ("common", "hd") if tier == "hd" else ("common",):
-            deps._record_resource_pack(
-                pack, deps.resource_pack_version(pack) or default_info["version"], incomplete=True
-            )
-        if deps._batch_download(tasks):
-            raise NetworkError(t("基础资源下载失败，未更新版本记录；请重跑下载命令或 ww sync"))
-    else:
+            resource_cmd.mark_pack_incomplete(deps, pack)
+    if prepared and tier_tasks:
+        resource_cmd.mark_pack_incomplete(deps, tier)
+        deps._unregister_installed_tier(tier, deps._read_local_config())
+    all_tasks = tasks + tier_tasks
+    if all_tasks:
+        failed = deps._batch_download(all_tasks)
+        if failed:
+            deps.md5_cache.save()
+            if tasks and not tier_tasks:
+                raise NetworkError(t("基础资源下载失败，未更新版本记录；请重跑下载命令或 ww sync"))
+            if tier_tasks and not tasks:
+                raise NetworkError(
+                    t(
+                        "{failed} 个文件下载失败，{tier} 档位未完成；请重跑 ww resource {tier} 续传",
+                        failed=failed,
+                        tier=tier,
+                    )
+                )
+            raise NetworkError(t("下载失败，未更新版本记录；请重跑下载命令或 ww sync"))
+    elif not tasks:
         logger.info(t("基础资源校验通过，无需下载。"))
-    # 下载器返回成功并不等于正式文件一定完整，登记前再次核对。
+    # 下载器返回成功并不等于正式文件一定完整，登记前再次核对公共与档位文件。
     # 下载器落盘前算过的 MD5 已回填缓存，这里命中缓存只比大小，不再重算一遍。
     if needs_check:
-        status = check_files(
-            [(item["dest"], deps._managed_path(item["dest"]), int(item["size"]), item["md5"]) for item in res_list],
-            cache=deps.md5_cache,
-            description=t("复核下载文件"),
-        )
-        bad = next((dest for dest, state in status.items() if state != "ok"), None)
-        if bad is not None:
+        recheck_entries = [
+            (item["dest"], deps._managed_path(item["dest"]), int(item["size"]), item["md5"]) for item in res_list
+        ] + tier_entries
+        status = check_files(recheck_entries, cache=deps.md5_cache, description=t("复核下载文件"))
+        bad_common = next((item["dest"] for item in res_list if status.get(item["dest"]) != "ok"), None)
+        if bad_common is not None:
             deps.md5_cache.save()
-            raise NetworkError(t("基础资源校验失败: {dest}；请重跑下载命令或 ww sync", dest=bad))
+            raise NetworkError(t("基础资源校验失败: {dest}；请重跑下载命令或 ww sync", dest=bad_common))
+        if prepared:
+            bad_tier = next(
+                (dest for dest, _path, _size, _md5 in tier_entries if status.get(dest) != "ok"),
+                None,
+            )
+            if bad_tier is not None:
+                deps.md5_cache.save()
+                deps._unregister_installed_tier(tier, deps._read_local_config())
+                raise NetworkError(
+                    t(
+                        "组合安装未完成，请重跑原 download/sync 命令续传: {err}",
+                        err=t("档位文件校验失败: {dest}", dest=bad_tier),
+                    )
+                )
     deps.md5_cache.save()
     if prepared:
         try:
             deps._install_resource_tier(
-                tier, prepared, force_check_md5, force_space=force_space, cache=deps.md5_cache, tasks=tier_tasks
+                tier,
+                prepared,
+                force_check_md5,
+                force_space=force_space,
+                cache=deps.md5_cache,
+                tasks=[],
+                verify=not needs_check,
             )
         except NetworkError as e:
             raise NetworkError(t("组合安装未完成，请重跑原 download/sync 命令续传: {err}", err=e)) from e

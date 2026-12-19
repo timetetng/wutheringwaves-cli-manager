@@ -229,7 +229,6 @@ MESSAGES: dict[str, str] = {
     "未找到增量更新的 indexFile.json，请先执行 'ww incremental' 下载": "No incremental update indexFile.json found; run 'ww incremental' to download first",
     "indexFile.json 中没有可校验的新版本游戏文件": "indexFile.json has no new-version game files to verify",
     "所有游戏文件状态正常": "All game files are in good shape",
-    "无法获取全局新版本资源路径，将尝试使用单个资源的 fromFolder": "Cannot get the global new-version resource path; using each resource's fromFolder",
     "已清理 {count} 个缓存临时目录": "Cleaned {count} temporary cache directories",
     "修复成功: {name}": "Repaired: {name}",
     "无法获取新版本号": "Cannot get the new version number",

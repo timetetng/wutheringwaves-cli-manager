@@ -345,6 +345,7 @@ class WGameManager:
         force_space: bool = False,
         cache: Optional[MD5Cache] = None,
         tasks: Optional[List[dict]] = None,
+        verify: bool = True,
     ) -> None:
         resource_cmd._install_resource_tier(
             self,
@@ -354,6 +355,7 @@ class WGameManager:
             force_space=force_space,
             cache=cache,
             tasks=tasks,
+            verify=verify,
         )
 
     def _cleanup_tier_stale_files(self, tier: str, resources: List[dict], cache: MD5Cache) -> None:

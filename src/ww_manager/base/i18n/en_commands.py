@@ -59,6 +59,9 @@ MESSAGES: dict[str, str] = {
         "Base resource download failed and version records were not updated; rerun the download command or ww sync"
     ),
     "基础资源校验通过，无需下载。": "Base resources verified; nothing to download.",
+    "下载失败，未更新版本记录；请重跑下载命令或 ww sync": (
+        "Download failed and version records were not updated; rerun the download command or ww sync"
+    ),
     "复核下载文件": "Re-checking downloaded files",
     "基础资源校验失败: {dest}；请重跑下载命令或 ww sync": (
         "Base resource verification failed: {dest}; rerun the download command or ww sync"
@@ -158,7 +161,6 @@ MESSAGES: dict[str, str] = {
     "中断遗留的暂存文件": "Staging files left behind by an interruption",
     # --- commands/resource_updates.py ---
     "{pack} 的补丁索引格式还不支持": ("{pack} patch index format is not supported yet; no game files were modified"),
-    "校验 {pack} 缓存": "Verifying the {pack} cache",
     "{pack} 废弃资源未能全部删除，未登记新版本": (
         "{pack} obsolete resources were not all deleted; the new version was not recorded"
     ),

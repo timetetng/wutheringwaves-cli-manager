@@ -14,16 +14,9 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
-from rich.progress import (
-    BarColumn,
-    DownloadColumn,
-    Progress,
-    TaskID,
-    TextColumn,
-    TimeRemainingColumn,
-)
+from rich.progress import Progress, TaskID
 
 from ww_manager.base.chunk_repair import repair_file as _repair_file
 from ww_manager.base.download import (
@@ -66,11 +59,10 @@ from ww_manager.incremental.protocol import (
 )
 from ww_manager.incremental.run import ApplyRun, ApplyStats
 from ww_manager.incremental.scheduler import DownloadBatch, apply_workers, run_apply_jobs
-from ww_manager.ui.console import console as shared_console
 from ww_manager.ui.progress import (
     GroupActivityTracker,
-    WaitingSpeedColumn,
     create_apply_progress,
+    create_download_progress,
     emit_progress_log,
 )
 from ww_manager.ui.report import report_apply
@@ -1647,206 +1639,47 @@ class IncrementalManager:
                 pass
         return self.get_target_version() or None
 
-    def verify_new_version(self) -> bool:
-        """校验新版本文件状态，用于增量更新后的检查"""
+    def collect_verification(self) -> Optional[Dict[str, Any]]:
+        """读取增量索引并返回待校验的新版本文件；索引不可用时记录错误并返回 None。"""
         download_dir = self.download_dir
         index_file = download_dir / INDEX_FILE
         cache_index_file = self.cache_dir / INDEX_FILE
 
         if not index_file.exists() and not cache_index_file.exists():
             logger.error(t("未找到增量更新的 indexFile.json，请先执行 'ww incremental' 下载"))
-            return False
-
+            return None
         index_file = index_file if index_file.exists() else cache_index_file
-
         try:
             index_data = json.loads(index_file.read_text())
         except Exception:
             logger.error(t("无法解析 indexFile.json"))
-            return False
+            return None
 
-        resources = index_data.get("resource", [])
-        group_infos = index_data.get("groupInfos", [])
         expected_files = {}
-
-        for group in group_infos:
+        for group in index_data.get("groupInfos", []):
             for item in group.get("dstFiles", []):
                 dest = item.get("dest")
                 if dest and item.get("md5") and item.get("size") is not None and not _is_diff_resource(dest):
                     expected_files[dest] = item
-
-        for item in resources:
+        for item in index_data.get("resource", []):
             dest = item.get("dest")
             if dest and item.get("md5") and item.get("size") is not None and not _is_diff_resource(dest):
                 # resource 中的完整资源优先，贴近 BugFix File 使用 Resource File 的处理。
                 expected_files[dest] = item
 
-        game_files = list(expected_files.values())
-        if not game_files:
+        if not expected_files:
             logger.error(t("indexFile.json 中没有可校验的新版本游戏文件"))
-            return False
+            return None
+        return {
+            "index": index_data,
+            "files": list(expected_files.values()),
+            "by_dest": expected_files,
+            "target": self._get_cached_target_version(download_dir),
+        }
 
-        logger.info(t("正在校验 {count} 个新版本文件...", count=len(game_files)))
-
-        ok_count = 0
-        inconsistent_files = []
-        missing_files = []
-
-        with Progress(
-            TextColumn("[progress.description]{task.description}", justify="left"),
-            BarColumn(bar_width=40),
-            "[progress.percentage]{task.percentage:>3.1f}%",
-            TimeRemainingColumn(),
-            expand=True,
-            transient=True,
-            console=shared_console,
-        ) as progress:
-            status = check_files(
-                [
-                    (
-                        item["dest"],
-                        _game_path(self.game_folder, item["dest"]),
-                        int(item["size"]),
-                        item["md5"],
-                    )
-                    for item in game_files
-                ],
-                progress=progress,
-                description=t("校验文件"),
-            )
-
-        for dest, state in status.items():
-            if state == "ok":
-                ok_count += 1
-            elif state == "missing":
-                missing_files.append(dest)
-            else:
-                inconsistent_files.append(dest)
-
-        logger.info(
-            t(
-                "校验完成: 正常={ok}, 不一致={inconsistent}, 缺失={missing}",
-                ok=ok_count,
-                inconsistent=len(inconsistent_files),
-                missing=len(missing_files),
-            )
-        )
-
-        delete_files = index_data.get("deleteFiles", [])
-        target_version = self._get_cached_target_version(download_dir)
-
-        if not inconsistent_files and not missing_files:
-            if delete_files:
-                self._apply_delete_files(delete_files)
-            logger.info(t("所有游戏文件状态正常"))
-            self._update_local_version(target_version or index_data)
-            return True
-
-        repair_needed = inconsistent_files + missing_files
-        logger.warning(t("需要修复的游戏文件: {files}", files=repair_needed))
-
-        res_base = self._full_resource_base()
-        if not res_base:
-            logger.warning(t("无法获取全局新版本资源路径，将尝试使用单个资源的 fromFolder"))
-
-        game_res_map = {r["dest"]: r for r in game_files}
-        repair_count = 0
-        fail_count = 0
-        total_size = sum(int(game_res_map[d]["size"]) for d in repair_needed)
-        pending = []
-        for dest in repair_needed:
-            item = game_res_map[str(dest)]
-            staged = self._get_repair_download_path(str(dest))
-            if not self._is_file_verified(staged, int(item["size"]), item["md5"]):
-                pending.append({"path": staged, "size": int(item["size"])})
-        self.check_download_space(pending)
-        if delete_files:
-            self._apply_delete_files(delete_files)
-
-        with Progress(
-            TextColumn("[bold blue]{task.description}"),
-            BarColumn(bar_width=40),
-            "[progress.percentage]{task.percentage:>3.1f}%",
-            DownloadColumn(),
-            WaitingSpeedColumn(),
-            TimeRemainingColumn(),
-            transient=True,
-            console=shared_console,
-        ) as progress:
-            overall_task = progress.add_task(t("修复文件"), total=total_size)
-
-            def download_repair(dest):
-                item = game_res_map.get(dest)
-                if not item:
-                    return False, dest, 0
-                final_path = _game_path(self.game_folder, dest)
-                staged_path = self._get_repair_download_path(dest)
-                expected_md5 = item["md5"]
-                expected_size = int(item["size"])
-                file_name = Path(dest).name
-
-                if self._is_file_verified(final_path, expected_size, expected_md5):
-                    return True, dest, expected_size
-
-                if not self._is_file_verified(staged_path, expected_size, expected_md5):
-                    self.check_download_space([{"path": staged_path, "size": expected_size}])
-                    if staged_path.exists():
-                        staged_path.unlink()
-
-                url = self._build_resource_url(item, res_base)
-                if not url:
-                    emit_progress_log(progress, "ERROR", t("无法构建修复文件下载 URL: {dest}", dest=dest))
-                    return False, dest, expected_size
-
-                try:
-                    needs_download = not self._is_file_verified(staged_path, expected_size, expected_md5)
-                    if needs_download and not download_single_file(
-                        url,
-                        staged_path,
-                        expected_size,
-                        progress,
-                        expected_md5=expected_md5,
-                    ):
-                        return False, dest, expected_size
-
-                    if not self._is_file_verified(staged_path, expected_size, expected_md5):
-                        emit_progress_log(progress, "ERROR", t("修复文件校验失败: {dest}", dest=dest))
-                        if staged_path.exists():
-                            staged_path.unlink()
-                        return False, dest, expected_size
-
-                    if not _safe_replace_file(
-                        staged_path,
-                        final_path,
-                        lambda msg: emit_progress_log(progress, "ERROR", msg),
-                    ):
-                        return False, dest, expected_size
-
-                    return True, dest, expected_size
-
-                except Exception as e:
-                    emit_progress_log(progress, "ERROR", t("下载失败 {name}: {e}", name=file_name, e=e))
-                    if staged_path.exists():
-                        staged_path.unlink()
-                    return False, dest, expected_size
-
-            with ThreadPoolExecutor(max_workers=2) as executor:
-                futures = {executor.submit(download_repair, d): d for d in repair_needed}
-                for future in as_completed(futures):
-                    success, dest, size = future.result()
-                    if success:
-                        repair_count += 1
-                        emit_progress_log(progress, "INFO", t("修复成功: {dest}", dest=dest))
-                    else:
-                        fail_count += 1
-                        emit_progress_log(progress, "ERROR", t("修复失败: {dest}", dest=dest))
-                    progress.update(overall_task, advance=size)
-
-        logger.info(t("修复完成: 成功={ok}, 失败={failed}", ok=repair_count, failed=fail_count))
-        if fail_count == 0:
-            self._update_local_version(target_version or index_data)
-            return True
-        return False
+    def verify_new_version(self) -> bool:
+        """校验新版本文件状态，用于增量更新后的检查。"""
+        return verify_engines([self])
 
     def _cleanup_cache_dir(self) -> None:
         """清理缓存中的临时目录（patch_temp、回退下载、修复下载等）"""
@@ -1957,3 +1790,193 @@ class IncrementalManager:
             logger.error(t("更新本地版本失败: {e}", e=e))
             return
         logger.info(t("本地版本已更新: {version}", version=new_version))
+
+
+class _RepairTarget(NamedTuple):
+    plan_index: int
+    engine: "IncrementalManager"
+    item: Dict[str, Any]
+    final_path: Path
+
+
+class _StagedRepair(NamedTuple):
+    target: _RepairTarget
+    staged_path: Path
+
+
+class _RepairDownload(NamedTuple):
+    target: _RepairTarget
+    staged_path: Path
+    url: str
+
+
+def verify_engines(engines: Sequence["IncrementalManager"]) -> bool:
+    """一次校验多个分包的增量目标文件，共用校验和修复进度。
+
+    首个失败分包之前已完成的分包登记版本，失败分包及其后续不登记。
+    """
+    plans: List[Tuple["IncrementalManager", Dict[str, Any]]] = []
+    for engine in engines:
+        plan = engine.collect_verification()
+        if plan is None:
+            return False
+        plans.append((engine, plan))
+
+    total_files = sum(len(plan["files"]) for _engine, plan in plans)
+    logger.info(t("正在校验 {count} 个新版本文件...", count=total_files))
+    entries = []
+    for plan_index, (engine, plan) in enumerate(plans):
+        for item in plan["files"]:
+            entries.append(
+                (
+                    f"{plan_index}:{item['dest']}",
+                    _game_path(engine.game_folder, item["dest"]),
+                    int(item["size"]),
+                    item["md5"],
+                )
+            )
+    with create_download_progress() as progress:
+        status = check_files(entries, progress=progress, description=t("校验文件"))
+
+    repairs: List[_RepairTarget] = []
+    for plan_index, (engine, plan) in enumerate(plans):
+        ok_count = 0
+        inconsistent = []
+        missing = []
+        for item in plan["files"]:
+            state = status.get(f"{plan_index}:{item['dest']}")
+            if state == "ok":
+                ok_count += 1
+            elif state == "missing":
+                missing.append(item["dest"])
+            else:
+                inconsistent.append(item["dest"])
+        logger.info(
+            t(
+                "校验完成: 正常={ok}, 不一致={inconsistent}, 缺失={missing}",
+                ok=ok_count,
+                inconsistent=len(inconsistent),
+                missing=len(missing),
+            )
+        )
+        for dest in inconsistent + missing:
+            item = plan["by_dest"][dest]
+            size = int(item["size"])
+            final_path = _game_path(engine.game_folder, dest)
+            if engine._is_file_verified(final_path, size, item["md5"]):
+                continue
+            repairs.append(_RepairTarget(plan_index, engine, item, final_path))
+
+    if not repairs:
+        for engine, plan in plans:
+            delete_files = plan["index"].get("deleteFiles", [])
+            if delete_files:
+                engine._apply_delete_files(delete_files)
+            engine._update_local_version(plan["target"] or plan["index"])
+        logger.info(t("所有游戏文件状态正常"))
+        return True
+
+    logger.warning(t("需要修复的游戏文件: {files}", files=[target.item["dest"] for target in repairs]))
+    res_bases = {engine: engine._full_resource_base() for engine, _plan in plans}
+    downloadable: List[_RepairDownload] = []
+    prepopulated: List[_StagedRepair] = []
+    url_errors: List[Tuple[int, str]] = []
+    space_tasks: Dict["IncrementalManager", List[dict]] = {}
+    for target in repairs:
+        engine, item, final_path = target.engine, target.item, target.final_path
+        size = int(item["size"])
+        dest = item["dest"]
+        staged_path = engine._get_repair_download_path(dest)
+        if engine._is_file_verified(staged_path, size, item["md5"]):
+            prepopulated.append(_StagedRepair(target, staged_path))
+            continue
+        url = engine._build_resource_url(item, res_bases[engine])
+        if not url:
+            url_errors.append((target.plan_index, dest))
+            continue
+        downloadable.append(_RepairDownload(target, staged_path, url))
+        space_tasks.setdefault(engine, []).append({"path": staged_path, "size": size})
+
+    for engine, pending in space_tasks.items():
+        engine.check_download_space(pending)
+    for engine, plan in plans:
+        delete_files = plan["index"].get("deleteFiles", [])
+        if delete_files:
+            engine._apply_delete_files(delete_files)
+
+    repair_count = 0
+    fail_count = len(url_errors)
+    failed_plans: Set[int] = {plan_index for plan_index, _dest in url_errors}
+    for staged in prepopulated:
+        target = staged.target
+        if _safe_replace_file(staged.staged_path, target.final_path, lambda msg: logger.error("%s", msg)):
+            repair_count += 1
+            logger.info(t("修复成功: {dest}", dest=target.item["dest"]))
+        else:
+            fail_count += 1
+            failed_plans.add(target.plan_index)
+            logger.error(t("修复失败: {dest}", dest=target.item["dest"]))
+
+    if downloadable:
+        for task in downloadable:
+            if task.staged_path.exists():
+                task.staged_path.unlink()
+        total_size = sum(int(task.target.item["size"]) for task in downloadable)
+        with create_download_progress() as progress:
+            overall_task = progress.add_task(t("修复文件"), total=total_size)
+            for _plan_index, dest in url_errors:
+                emit_progress_log(progress, "ERROR", t("无法构建修复文件下载 URL: {dest}", dest=dest))
+
+            def repair_one(task: _RepairDownload) -> Tuple[bool, int, str]:
+                target = task.target
+                engine, item, final_path = target.engine, target.item, target.final_path
+                staged_path = task.staged_path
+                size = int(item["size"])
+                dest = item["dest"]
+                try:
+                    if not download_single_file(
+                        task.url, staged_path, size, progress, overall_task_id=overall_task, expected_md5=item["md5"]
+                    ):
+                        return False, target.plan_index, dest
+                    if not engine._is_file_verified(staged_path, size, item["md5"]):
+                        emit_progress_log(progress, "ERROR", t("修复文件校验失败: {dest}", dest=dest))
+                        if staged_path.exists():
+                            staged_path.unlink()
+                        return False, target.plan_index, dest
+                    if not _safe_replace_file(
+                        staged_path, final_path, lambda msg: emit_progress_log(progress, "ERROR", msg)
+                    ):
+                        return False, target.plan_index, dest
+                    return True, target.plan_index, dest
+                except Exception as e:
+                    emit_progress_log(progress, "ERROR", t("下载失败 {name}: {e}", name=Path(dest).name, e=e))
+                    if staged_path.exists():
+                        staged_path.unlink()
+                    return False, target.plan_index, dest
+
+            with ThreadPoolExecutor(max_workers=min(2, len(downloadable))) as executor:
+                futures = [executor.submit(repair_one, task) for task in downloadable]
+                for future in as_completed(futures):
+                    success, plan_index, dest = future.result()
+                    if success:
+                        repair_count += 1
+                        emit_progress_log(progress, "INFO", t("修复成功: {dest}", dest=dest))
+                    else:
+                        fail_count += 1
+                        failed_plans.add(plan_index)
+                        emit_progress_log(progress, "ERROR", t("修复失败: {dest}", dest=dest))
+    else:
+        for _plan_index, dest in url_errors:
+            logger.error(t("无法构建修复文件下载 URL: {dest}", dest=dest))
+
+    logger.info(t("修复完成: 成功={ok}, 失败={failed}", ok=repair_count, failed=fail_count))
+    if fail_count == 0:
+        for engine, plan in plans:
+            engine._update_local_version(plan["target"] or plan["index"])
+        return True
+    first_failed = min(failed_plans) if failed_plans else len(plans)
+    for plan_index, (engine, plan) in enumerate(plans):
+        if plan_index >= first_failed:
+            break
+        engine._update_local_version(plan["target"] or plan["index"])
+    return False

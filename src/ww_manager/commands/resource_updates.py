@@ -32,8 +32,9 @@ from ww_manager.incremental import (
     _is_diff_resource,
     _resource_rel_path,
     apply_workers,
+    verify_engines,
 )
-from ww_manager.ui.progress import GroupActivityTracker, create_apply_progress
+from ww_manager.ui.progress import GroupActivityTracker, create_apply_progress, create_download_progress
 from ww_manager.ui.report import report_apply
 
 logger = logging.getLogger("WW_Manager")
@@ -43,6 +44,51 @@ HISTORY = PACK_HISTORY
 
 def _digest(data: Dict) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def _check_cached_packs(engines: List["PackIncrementalManager"], progress: Optional[Any] = None) -> None:
+    """一次校验多个分包的已下载缓存，坏传输包先按分块修复。"""
+    entries = []
+    plans = []
+    for engine in engines:
+        for item, candidates in engine._cache_check_plan():
+            keys = []
+            for slot, candidate in enumerate(candidates):
+                key = f"{engine.pack_name}/{item['dest']}#{slot}"
+                keys.append(key)
+                entries.append((key, candidate, item["size"], item["md5"]))
+            plans.append((engine, item, candidates, keys))
+
+    status = check_files(entries, progress=progress, description=t("校验文件")) if entries else {}
+    res_bases: Dict[Any, Optional[str]] = {}
+    for engine, item, candidates, keys in plans:
+        if any(status.get(key) == "ok" for key in keys):
+            continue
+        if item.get("chunkInfos"):
+            if engine not in res_bases:
+                res_bases[engine] = engine._full_resource_base()
+            url = (
+                engine._build_krpdiff_url(item["dest"])
+                if _is_diff_resource(item["dest"])
+                else engine._build_resource_url(item, res_bases[engine])
+            )
+        else:
+            url = None
+        if url:
+            for slot, candidate in enumerate(candidates):
+                if candidate.is_file() and _repair_file(
+                    url, candidate, item["chunkInfos"], item["md5"], cancelled=download_cancelled
+                ):
+                    status[keys[slot]] = "ok"
+                    break
+        if not any(status.get(key) == "ok" for key in keys):
+            raise ConfigError(
+                t(
+                    "{pack} 下载缓存缺失或损坏: {dest}；请重跑 ww incremental",
+                    pack=engine.pack_name,
+                    dest=item["dest"],
+                )
+            )
 
 
 class UpdaterDeps(Protocol):
@@ -196,12 +242,10 @@ class PackIncrementalManager(IncrementalManager):
         self.validate_index(self.index_file)
         return super().get_group_infos()
 
-    def check_downloaded_files(self) -> None:
-        """应用任一包之前，校验所有包的传输文件或已经就绪的正式文件。"""
-        resources = self.entry["index"].get("resource", [])
+    def _cache_check_plan(self) -> List[tuple]:
+        """每个缓存文件及其可接受的候选路径（传输缓存或已就绪的正式文件）。"""
         plan = []
-        entries = []
-        for index, item in enumerate(resources):
+        for item in self.entry["index"].get("resource", []):
             dest = item["dest"]
             if _is_diff_resource(dest):
                 candidates = [self.download_dir / _resource_rel_path(dest)]
@@ -210,40 +254,8 @@ class PackIncrementalManager(IncrementalManager):
                     _game_path(self.game_folder, dest),
                     self._get_staged_complete_path(self.download_dir, dest),
                 ]
-            entries += [(f"{index}-{slot}", path, item["size"], item["md5"]) for slot, path in enumerate(candidates)]
             plan.append((item, candidates))
-
-        # 整批并发校验：原本每个候选文件都在循环里单线程现算 MD5。
-        status = check_files(entries, description=t("校验 {pack} 缓存", pack=self.pack_name))
-
-        def verified(index: int, candidates: list) -> bool:
-            return any(status.get(f"{index}-{slot}") == "ok" for slot in range(len(candidates)))
-
-        for index, (item, candidates) in enumerate(plan):
-            if verified(index, candidates):
-                continue
-            # 先按分块 md5 修坏块，不把用户挡去整包重下。
-            url = (
-                self._build_krpdiff_url(item["dest"])
-                if _is_diff_resource(item["dest"])
-                else self._build_resource_url(item, self._full_resource_base())
-            )
-            if item.get("chunkInfos") and url:
-                for slot, candidate in enumerate(candidates):
-                    if candidate.is_file() and _repair_file(
-                        url, candidate, item["chunkInfos"], item["md5"], cancelled=download_cancelled
-                    ):
-                        # _repair_file 返回 True 时已自行比对过整文件 MD5，不必再读一遍。
-                        status[f"{index}-{slot}"] = "ok"
-                        break
-            if not verified(index, candidates):
-                raise ConfigError(
-                    t(
-                        "{pack} 下载缓存缺失或损坏: {dest}；请重跑 ww incremental",
-                        pack=self.pack_name,
-                        dest=item["dest"],
-                    )
-                )
+        return plan
 
     def _update_local_version(self, version_or_data):
         version = self.entry["to_version"]
@@ -441,6 +453,7 @@ class ResourceUpdater:
                 raise ConfigError(t("分包资源尚未全部下载成功，请先重跑 ww incremental"))
             self._validate_sources(plan)
             # 全部缓存预检通过，才能修改第一个包，避免 common 更新后才发现 UHD 缓存不符。
+            check_engines = []
             for name, entry in plan["packs"].items():
                 if self.owner.resource_pack_version(name) == entry["to_version"]:
                     continue
@@ -464,7 +477,10 @@ class ResourceUpdater:
                     or _digest(index) != entry["index_sha256"]
                 ):
                     raise ConfigError(t("{name} 缓存版本或索引与更新计划不匹配，未开始应用", name=name))
-                engine.check_downloaded_files()
+                check_engines.append(engine)
+            if check_engines:
+                with create_download_progress() as check_progress:
+                    _check_cached_packs(check_engines, check_progress)
             engines = []
             stats = ApplyStats()
             for name in ("common", plan["tier"]):
@@ -565,6 +581,7 @@ class ResourceUpdater:
         self._validate_sources(plan)
         if any(self.owner.resource_pack_version(name) != entry["to_version"] for name, entry in plan["packs"].items()):
             raise ConfigError(t("当前版本与上次更新记录不符，拒绝使用旧记录修复或回退版本"))
+        engines = []
         for name, entry in plan["packs"].items():
             if entry["from_version"] == entry["to_version"]:
                 logger.info(t("{name}: 无可更新文件", name=name))
@@ -574,6 +591,5 @@ class ResourceUpdater:
             if not entry["index"].get("groupInfos") and not entry["index"].get("resource"):
                 logger.info(t("{name}: 无可校验新文件", name=name))
                 continue
-            if not engine.verify_new_version():
-                return False
-        return True
+            engines.append(engine)
+        return verify_engines(engines) if engines else True

@@ -26,6 +26,7 @@ from ww_manager.incremental.appliers import (
 )
 from ww_manager.incremental.engine import (
     IncrementalManager,
+    verify_engines,
 )
 from ww_manager.incremental.engine import (
     _is_diff_resource as _is_diff_resource,
@@ -61,4 +62,5 @@ __all__ = [
     "get_hpatchz_path",
     "get_krpatch_path",
     "report_apply",
+    "verify_engines",
 ]

@@ -21,6 +21,7 @@ from typer.testing import CliRunner
 
 from ww_manager.base.download import download_single_file
 from ww_manager.base.paths import TIER_CONTENT_DIRS, tier_content_dir
+from ww_manager.base.verify import check_files
 from ww_manager.cli import app
 from ww_manager.commands import resource as resource_cmd
 from ww_manager.commands.resource_updates import ResourceUpdater
@@ -955,6 +956,43 @@ class ResourceTierTests(unittest.TestCase):
         dest = "Client/Content/HD/test.pak"
         self.server.resources = [item(dest)]
         self.manager.sync_files(tier="hd")
+        self.assertEqual((self.root / dest).read_bytes(), GOOD)
+
+    def test_sync_downloads_common_and_tier_in_one_batch(self):
+        self.prepare_split_hd_sync()
+        dest = "Client/Content/HD/test.pak"
+        self.server.resources = [item(dest)]
+        calls = []
+        original = self.manager._batch_download
+
+        def record(tasks, cache=None):
+            calls.append(list(tasks))
+            return original(tasks, cache)
+
+        with patch.object(self.manager, "_batch_download", side_effect=record):
+            self.manager.sync_files(tier="hd")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual({task["path"].name for task in calls[0]}, {"common.pak", "test.pak"})
+        self.assertEqual((self.root / dest).read_bytes(), GOOD)
+
+    def test_sync_rechecks_common_and_tier_in_one_pass(self):
+        self.prepare_split_hd_sync()
+        dest = "Client/Content/HD/test.pak"
+        self.server.resources = [item(dest)]
+        seen = []
+        real_check = check_files
+
+        def record(entries, **kwargs):
+            entries = list(entries)
+            seen.append(len(entries))
+            return real_check(entries, **kwargs)
+
+        with (
+            patch("ww_manager.commands.sync.check_files", side_effect=record),
+            patch("ww_manager.commands.resource.check_files", side_effect=record),
+        ):
+            self.manager.sync_files(tier="hd")
+        self.assertEqual(seen, [2, 2])
         self.assertEqual((self.root / dest).read_bytes(), GOOD)
 
     def test_sync_repairs_corrupt_file_by_chunk(self):

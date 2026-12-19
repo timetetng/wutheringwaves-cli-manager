@@ -350,6 +350,20 @@ class ResourceUpdateTests(unittest.TestCase):
         self.assertNotIn("已保存索引到缓存", text)
         self.assertNotIn("正在保存索引", text)
 
+    def test_apply_checks_pack_caches_in_one_pass(self):
+        self.assertTrue(self.updater.download())
+        seen = []
+        real_check = updates_module.check_files
+
+        def record(entries, **kwargs):
+            seen.append(len(list(entries)))
+            return real_check(entries, **kwargs)
+
+        with patch.object(updates_module, "check_files", side_effect=record):
+            self.assertTrue(self.updater.apply())
+        self.assertEqual(len(seen), 1)
+        self.assertGreaterEqual(seen[0], 4)
+
     def test_second_pack_failure_resumes_without_reapplying_common(self):
         self.assertTrue(self.updater.download())
         original = PackIncrementalManager.migrate_outputs
@@ -584,6 +598,37 @@ class ResourceUpdateTests(unittest.TestCase):
             self.assertTrue(self.owner.apply_incremental())
         self.assertEqual(self.read_json("launcherDownloadConfig.json")["version"], TARGET)
         self.assertFalse((self.root / PLAN).exists())
+
+    def test_verify_checks_pack_files_in_one_pass(self):
+        self.assertTrue(self.updater.download())
+        self.assertTrue(self.updater.apply())
+        self.put(destination("common"), OLD)
+        self.put(destination("uhd"), OLD)
+        seen = []
+        real_check = engine_module.check_files
+
+        def record(entries, **kwargs):
+            seen.append(len(list(entries)))
+            return real_check(entries, **kwargs)
+
+        with patch.object(engine_module, "check_files", side_effect=record):
+            self.assertTrue(self.owner.verify_new_version())
+        self.assertEqual(seen, [2])
+        self.assertEqual((self.root / destination("common")).read_bytes(), NEW)
+        self.assertEqual((self.root / destination("uhd")).read_bytes(), NEW)
+
+    def test_verify_failure_preserves_prior_pack_registration(self):
+        self.assertTrue(self.updater.download())
+        self.assertTrue(self.updater.apply())
+        self.put(destination("common"), OLD)
+        self.put(destination("uhd"), OLD)
+        state = self.owner._read_resource_state()
+        state["incomplete"] = ["common", "uhd"]
+        self.owner._write_local_json(".ww_manager/state.json", state)
+        del self.server.payloads[f"/files/{destination('uhd')}"]
+        self.assertFalse(self.owner.verify_new_version())
+        self.assertEqual(self.owner._read_resource_state()["incomplete"], ["uhd"])
+        self.assertEqual((self.root / destination("common")).read_bytes(), NEW)
 
     def test_pending_verify_cannot_promote_version(self):
         self.assertTrue(self.updater.download())
@@ -856,7 +901,7 @@ class ResourceUpdateTests(unittest.TestCase):
         self.assertNotIn("/files/uhd.krpdiff", self.server.requested)
         self.assertEqual(staged.read_bytes(), diff)
 
-    def test_check_downloaded_files_repairs_bad_transport_by_chunk(self):
+    def test_check_cached_packs_repairs_bad_transport_by_chunk(self):
         # 应用前的缓存复核也走分块修复，不因一个坏块把用户挡去整包重下。
         diff = bytes(range(256)) * 4
         digest = lambda data: hashlib.md5(data, usedforsecurity=False).hexdigest()  # noqa: E731
@@ -890,7 +935,7 @@ class ResourceUpdateTests(unittest.TestCase):
             return True
 
         with patch("ww_manager.commands.resource_updates._repair_file", side_effect=fake_repair):
-            engine.check_downloaded_files()
+            updates_module._check_cached_packs([engine])
         self.assertEqual(calls, [2])
         self.assertEqual(staged.read_bytes(), diff)
 
