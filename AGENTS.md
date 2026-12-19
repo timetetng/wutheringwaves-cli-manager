@@ -54,6 +54,7 @@ tests/test_layers.py 用 ast 检查 import，越界即失败。config.py 是纯�
 - game/resource_state.py — 档位安装状态读取与版本解析
 - game/manifests.py — 两份资源清单的差异集合
 - game/logs.py — 客户端日志解密、抽卡链接
+- game/schedule.py — 版本日历与官方更新公告解析、检测窗口与候选公告筛选
 - incremental/engine.py — 整包差分引擎：下载、校验、应用、迁移
 - incremental/protocol.py — 增量索引协议
 - incremental/appliers.py — krpatch 与 hpatchz 的获取和可用性检查

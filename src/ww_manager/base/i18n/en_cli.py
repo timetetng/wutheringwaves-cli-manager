@@ -183,6 +183,10 @@ MESSAGES: dict[str, str] = {
         "Skip the confirmation for selected items; uninstalling the game body still requires typing the server name"
     ),
     "清理失败: {err}": "Cleanup failed: {err}",
+    "维护尚未开始，预计 {time} 开始；请确认后再应用。": (
+        "Maintenance has not started yet; expected to start at {time}. Confirm before applying."
+    ),
+    "预下载尚未开启，预计 {time} 开放。": "Predownload is not open yet; expected to open at {time}.",
     "获取抽卡记录链接\n\n先在游戏中打开抽卡记录，再运行本命令。": (
         "Get the gacha record link\n\nOpen the gacha records in game first, then run this command."
     ),

@@ -18,6 +18,7 @@ from ww_manager.base.errors import NetworkError
 from ww_manager.base.notify import send_desktop_notification
 from ww_manager.cli import app
 from ww_manager.commands import incremental_reminder as reminder
+from ww_manager.game import schedule
 from ww_manager.game.official import pack_version_update_available, select_incremental_bundle
 from ww_manager.ui.reminder import render_incremental_reminder
 
@@ -114,6 +115,31 @@ class ReminderTestBase(unittest.TestCase):
         config_dir.start()
         self.addCleanup(config_dir.stop)
         self.cache_path = self.config_dir / reminder.CACHE_FILE_NAME
+        self.schedule_cache_path = self.config_dir / reminder.SCHEDULE_CACHE_FILE_NAME
+
+    def write_schedule(self, calendar_versions=None, notice=None, fetched_at=None, last_attempt_at=None, now=None):
+        now = time.time() if now is None else now
+        payload = {
+            "calendar": {
+                "fetched_at": now if fetched_at is None else fetched_at,
+                "last_attempt_at": now if last_attempt_at is None else last_attempt_at,
+                "versions": calendar_versions or {},
+            },
+            "notice": notice or {},
+        }
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        self.schedule_cache_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def read_schedule(self):
+        return json.loads(self.schedule_cache_path.read_text(encoding="utf-8"))
+
+    def calendar_versions(self, end, *, next_end=None):
+        current = schedule.normalize_version(SOURCE)
+        assert current is not None
+        versions = {current: {"start": end - 10 * 86400, "end": end}}
+        if next_end is not None:
+            versions["3.8"] = {"start": next_end - 10 * 86400, "end": next_end}
+        return versions
 
     def write_cache(self, entry):
         key = "|".join((str(self.game.resolve()), "cn", "uhd", SOURCE, SOURCE))
@@ -142,13 +168,37 @@ class CommandReminderTests(ReminderTestBase):
         self.write_cache({"checked_at": time.time(), "available": True, "target_version": TARGET})
         spawn, render = self.run_remind()
         spawn.assert_not_called()
-        render.assert_called_once_with(TARGET)
+        render.assert_called_once_with(TARGET, schedule_lines=[])
+
+    def test_fresh_available_cache_includes_schedule_lines(self):
+        now = time.time()
+        end = now + 86400
+        notice = {
+            "target_version": "3.8",
+            "article_id": 22,
+            "title": "《鸣潮》3.8版本更新维护预告",
+            "maintenance_start": end,
+            "maintenance_end": end + 7 * 3600,
+            "predownload_at": now - 60,
+            "has_predownload": True,
+            "fetched_at": now,
+            "last_attempt_at": now,
+        }
+        self.write_schedule(self.calendar_versions(end), notice, now=now)
+        self.write_cache({"checked_at": now, "available": True, "target_version": TARGET})
+        spawn, render = self.run_remind()
+        spawn.assert_not_called()
+        self.assertEqual(render.call_args.args[0], TARGET)
+        lines = render.call_args.kwargs["schedule_lines"]
+        self.assertTrue(any("下一版本：3.8" in line for line in lines))
+        self.assertTrue(any("预下载：" in line for line in lines))
+        self.assertTrue(any("维护时间：" in line for line in lines))
 
     def test_fresh_available_without_version_still_renders(self):
         self.write_cache({"checked_at": time.time(), "available": True})
         spawn, render = self.run_remind()
         spawn.assert_not_called()
-        render.assert_called_once_with("")
+        render.assert_called_once_with("", schedule_lines=[])
 
     def test_fresh_unavailable_cache_is_silent(self):
         self.write_cache({"checked_at": time.time(), "available": False})
@@ -197,21 +247,108 @@ class CommandReminderTests(ReminderTestBase):
         spawn.assert_not_called()
         render.assert_not_called()
 
+    def test_outside_window_does_not_read_reminder_cache_or_spawn(self):
+        now = time.time()
+        end = now + 10 * 86400
+        self.write_schedule(self.calendar_versions(end), now=now)
+        self.write_cache({"checked_at": now, "available": True, "target_version": TARGET})
+        with patch.object(reminder, "_load_cache") as load:
+            spawn, render = self.run_remind()
+        load.assert_not_called()
+        spawn.assert_not_called()
+        render.assert_not_called()
+
+    def test_after_maintenance_end_stops_detection(self):
+        now = time.time()
+        self.write_schedule(self.calendar_versions(now - 60), now=now)
+        self.write_cache({"checked_at": now, "available": True})
+        spawn, render = self.run_remind()
+        spawn.assert_not_called()
+        render.assert_not_called()
+
+    def test_future_predownload_suppresses_detection(self):
+        now = time.time()
+        end = now + 86400
+        notice = {
+            "target_version": "3.8",
+            "article_id": 22,
+            "title": "《鸣潮》3.8版本更新维护预告",
+            "maintenance_start": end,
+            "maintenance_end": end + 7 * 3600,
+            "predownload_at": now + 1800,
+            "has_predownload": True,
+            "fetched_at": now,
+            "last_attempt_at": now,
+        }
+        self.write_schedule(self.calendar_versions(end), notice, now=now)
+        self.write_cache({"checked_at": now, "available": True})
+        spawn, render = self.run_remind()
+        spawn.assert_not_called()
+        render.assert_not_called()
+
+    def test_passed_predownload_invalidates_old_cache(self):
+        now = time.time()
+        end = now + 86400
+        predownload_at = now - 100
+        notice = {
+            "target_version": "3.8",
+            "article_id": 22,
+            "title": "《鸣潮》3.8版本更新维护预告",
+            "maintenance_start": end,
+            "maintenance_end": end + 7 * 3600,
+            "predownload_at": predownload_at,
+            "has_predownload": True,
+            "fetched_at": now - 3600,
+            "last_attempt_at": now - 3600,
+        }
+        self.write_schedule(self.calendar_versions(end), notice, now=now)
+        self.write_cache({"checked_at": now - 200, "attempted_at": now - 400, "available": False})
+        spawn, render = self.run_remind()
+        spawn.assert_called_once()
+        render.assert_not_called()
+
+    def test_notice_without_predownload_falls_back_to_detection(self):
+        now = time.time()
+        end = now + 86400
+        notice = {
+            "target_version": "3.8",
+            "article_id": 22,
+            "title": "《鸣潮》3.8版本更新维护预告",
+            "maintenance_start": end,
+            "maintenance_end": end + 7 * 3600,
+            "predownload_at": None,
+            "has_predownload": False,
+            "fetched_at": now,
+            "last_attempt_at": now,
+        }
+        self.write_schedule(self.calendar_versions(end), notice, now=now)
+        spawn, render = self.run_remind()
+        spawn.assert_called_once()
+        render.assert_not_called()
+
 
 class WorkerTests(ReminderTestBase):
-    def refresh(self, bundle=None, error=None, desktop=False):
+    def refresh(self, bundle=None, error=None, desktop=False, calendar_fetch=None, notice_fetch=None, now=None):
         fetch = Mock(return_value=bundle) if error is None else Mock(side_effect=error)
         send = Mock(return_value=True)
+        calendar_fetch = calendar_fetch or Mock(return_value={})
+        notice_fetch = notice_fetch or Mock(return_value=None)
         with (
             stub_settings(**{"remind.desktop": desktop}),
             patch.object(reminder, "_fetch_bundle_config", fetch),
+            patch.object(reminder, "_fetch_calendar_windows", calendar_fetch),
+            patch.object(reminder, "_fetch_notice", notice_fetch),
             patch.object(reminder, "send_desktop_notification", send),
+            patch(
+                "ww_manager.commands.incremental_reminder.time.time",
+                return_value=time.time() if now is None else now,
+            ),
         ):
             reminder.refresh_and_notify(self.game, "cn")
-        return fetch, send
+        return fetch, send, calendar_fetch, notice_fetch
 
     def test_refresh_caches_available_and_signature(self):
-        fetch, send = self.refresh(formal_bundle())
+        fetch, send, _calendar, _notice = self.refresh(formal_bundle())
         fetch.assert_called_once_with("cn")
         send.assert_not_called()
         entry = next(iter(self.read_cache()["entries"].values()))
@@ -227,17 +364,176 @@ class WorkerTests(ReminderTestBase):
         self.assertNotIn("available", entry)
 
     def test_desktop_notification_sent_once_per_signature(self):
-        _, send = self.refresh(formal_bundle(), desktop=True)
+        _, send, _calendar, _notice = self.refresh(formal_bundle(), desktop=True)
         send.assert_called_once_with("[鸣潮] 3.8.0 可下载增量包！", "使用 ww predownload 下载")
         entry = next(iter(self.read_cache()["entries"].values()))
         self.assertEqual(entry["notified_signature"], entry["signature"])
         self.assertEqual(entry["target_version"], TARGET)
-        _, send_again = self.refresh(formal_bundle(), desktop=True)
+        _, send_again, _calendar, _notice = self.refresh(formal_bundle(), desktop=True)
         send_again.assert_not_called()
 
     def test_desktop_notification_disabled_by_default(self):
-        _, send = self.refresh(formal_bundle(), desktop=False)
+        _, send, _calendar, _notice = self.refresh(formal_bundle(), desktop=False)
         send.assert_not_called()
+
+    def test_outside_window_skips_bundle(self):
+        now = time.time()
+        end = now + 10 * 86400
+        self.write_schedule(self.calendar_versions(end), now=now)
+        fetch, _send, calendar_fetch, notice_fetch = self.refresh(formal_bundle(), now=now)
+        fetch.assert_not_called()
+        calendar_fetch.assert_not_called()
+        notice_fetch.assert_not_called()
+
+    def test_outside_window_does_not_read_reminder_cache(self):
+        now = time.time()
+        end = now + 10 * 86400
+        self.write_schedule(self.calendar_versions(end), now=now)
+        with patch.object(reminder, "_load_cache") as load:
+            self.refresh(formal_bundle(), now=now)
+        load.assert_not_called()
+
+    def test_calendar_failure_falls_back_and_retries_after_day(self):
+        now = time.time()
+        calendar_fetch = Mock(return_value={})
+        fetch, _send, _calendar, _notice = self.refresh(formal_bundle(), calendar_fetch=calendar_fetch, now=now)
+        fetch.assert_called_once()
+        calendar_fetch.assert_called_once()
+        cached = self.read_schedule()["calendar"]
+        self.assertEqual(cached["last_attempt_at"], now)
+        self.assertEqual(cached["versions"], {})
+        self.refresh(formal_bundle(), calendar_fetch=calendar_fetch, now=now + 60)
+        calendar_fetch.assert_called_once()
+        self.refresh(formal_bundle(), calendar_fetch=calendar_fetch, now=now + reminder.CALENDAR_RETRY_COOLDOWN + 1)
+        self.assertEqual(calendar_fetch.call_count, 2)
+
+    def test_missing_current_version_with_recent_attempt_refreshes_once(self):
+        now = time.time()
+        self.write_schedule(
+            {"3.6": {"start": now - 10 * 86400, "end": now - 86400}},
+            fetched_at=now,
+            last_attempt_at=now,
+            now=now,
+        )
+        calendar_fetch = Mock(return_value={})
+        self.refresh(formal_bundle(), calendar_fetch=calendar_fetch, now=now)
+        calendar_fetch.assert_called_once()
+        cached = self.read_schedule()["calendar"]
+        self.assertEqual(cached["pending_version"], schedule.normalize_version(SOURCE))
+        self.refresh(formal_bundle(), calendar_fetch=calendar_fetch, now=now + 60)
+        calendar_fetch.assert_called_once()
+
+    def test_calendar_success_writes_windows_and_skips_outside_bundle(self):
+        now = time.time()
+        end = now + 10 * 86400
+        key = schedule.normalize_version(SOURCE)
+        assert key is not None
+        windows = {key: schedule.VersionWindow(key, end - 10 * 86400, end)}
+        fetch, _send, _calendar, _notice = self.refresh(
+            formal_bundle(), calendar_fetch=Mock(return_value=windows), now=now
+        )
+        fetch.assert_not_called()
+        cached = self.read_schedule()["calendar"]
+        self.assertEqual(cached["last_attempt_at"], now)
+        self.assertEqual(cached["versions"][key], {"start": end - 10 * 86400, "end": end})
+
+    def test_in_window_fetches_notice_and_gates_before_predownload(self):
+        now = time.time()
+        end = now + 86400
+        self.write_schedule(self.calendar_versions(end, next_end=end + 30 * 86400), now=now)
+        ref = schedule.ArticleRef(22, "3.8", "《鸣潮》3.8版本更新维护预告", now - 3600)
+        parsed = schedule.AnnouncementSchedule(end, end + 7 * 3600, now + 3600)
+        notice_fetch = Mock(return_value=(ref, parsed))
+        fetch, _send, _calendar, _notice = self.refresh(formal_bundle(), notice_fetch=notice_fetch, now=now)
+        fetch.assert_not_called()
+        notice_fetch.assert_called_once_with(SOURCE, "3.8", end, now)
+        cached_notice = self.read_schedule()["notice"]
+        self.assertEqual(cached_notice["target_version"], "3.8")
+        self.assertEqual(cached_notice["article_id"], 22)
+        self.assertTrue(cached_notice["has_predownload"])
+        self.assertEqual(cached_notice["predownload_at"], now + 3600)
+        self.refresh(formal_bundle(), notice_fetch=notice_fetch, now=now + 60)
+        notice_fetch.assert_called_once()
+
+    def test_notice_failure_falls_back_and_retries_after_six_hours(self):
+        now = time.time()
+        end = now + 86400
+        self.write_schedule(self.calendar_versions(end, next_end=end + 30 * 86400), now=now)
+        notice_fetch = Mock(return_value=None)
+        fetch, _send, _calendar, _notice = self.refresh(formal_bundle(), notice_fetch=notice_fetch, now=now)
+        fetch.assert_called_once()
+        notice_fetch.assert_called_once()
+        self.assertEqual(self.read_schedule()["notice"]["last_attempt_at"], now)
+        self.refresh(formal_bundle(), notice_fetch=notice_fetch, now=now + 60)
+        notice_fetch.assert_called_once()
+        self.refresh(formal_bundle(), notice_fetch=notice_fetch, now=now + reminder.NOTICE_RETRY_COOLDOWN + 1)
+        self.assertEqual(notice_fetch.call_count, 2)
+
+    def test_notice_without_predownload_falls_back_without_refetch(self):
+        now = time.time()
+        end = now + 86400
+        self.write_schedule(self.calendar_versions(end, next_end=end + 30 * 86400), now=now)
+        ref = schedule.ArticleRef(22, "3.8", "《鸣潮》3.8版本更新维护预告", now - 3600)
+        parsed = schedule.AnnouncementSchedule(end, end + 7 * 3600, None)
+        notice_fetch = Mock(return_value=(ref, parsed))
+        fetch, _send, _calendar, _notice = self.refresh(formal_bundle(), notice_fetch=notice_fetch, now=now)
+        fetch.assert_called_once()
+        cached_notice = self.read_schedule()["notice"]
+        self.assertFalse(cached_notice["has_predownload"])
+        self.assertIsNone(cached_notice["predownload_at"])
+        self.refresh(formal_bundle(), notice_fetch=notice_fetch, now=now + 60)
+        notice_fetch.assert_called_once()
+
+    def test_notice_passed_predownload_falls_back_to_bundle(self):
+        now = time.time()
+        end = now + 86400
+        self.write_schedule(self.calendar_versions(end, next_end=end + 30 * 86400), now=now)
+        ref = schedule.ArticleRef(22, "3.8", "《鸣潮》3.8版本更新维护预告", now - 3600)
+        parsed = schedule.AnnouncementSchedule(end, end + 7 * 3600, now - 60)
+        notice_fetch = Mock(return_value=(ref, parsed))
+        fetch, _send, _calendar, _notice = self.refresh(formal_bundle(), notice_fetch=notice_fetch, now=now)
+        fetch.assert_called_once()
+        notice_fetch.assert_called_once()
+
+    def test_fetch_notice_limits_detail_requests_to_two_candidates(self):
+        now = time.time()
+        end = now + 86400
+        menu = [
+            {"articleId": 1, "articleTitle": "《鸣潮》3.8版本更新维护预告", "createTime": "2026-11-01 12:00:00"},
+            {"articleId": 2, "articleTitle": "《鸣潮》3.9版本更新维护预告", "createTime": "2026-11-01 12:00:00"},
+            {"articleId": 3, "articleTitle": "《鸣潮》4.0版本更新维护预告", "createTime": "2026-11-01 12:00:00"},
+        ]
+        calls = []
+
+        def fake_request(url, **_kwargs):
+            calls.append(url)
+            if url == reminder.ARTICLE_MENU_URL:
+                return menu
+            return {}
+
+        with patch.object(reminder, "request_json", side_effect=fake_request):
+            result = reminder._fetch_notice(SOURCE, "3.8", end, now)
+        self.assertIsNone(result)
+        detail_calls = [url for url in calls if url != reminder.ARTICLE_MENU_URL]
+        self.assertEqual(len(detail_calls), 2)
+        self.assertIn("article/1.json", detail_calls[0])
+        self.assertIn("article/2.json", detail_calls[1])
+
+    def test_fetch_calendar_tries_mirrors_until_one_succeeds(self):
+        good = {"3.7": {"start": "2026-11-01 04:00", "end": "2026-11-01 11:00"}}
+        responses = iter([None, good])
+        urls = []
+
+        def fake_request(url, **_kwargs):
+            urls.append(url)
+            return next(responses)
+
+        with patch.object(reminder, "request_json", side_effect=fake_request):
+            windows = reminder._fetch_calendar_windows()
+        self.assertIn("3.7", windows)
+        self.assertEqual(len(urls), 2)
+        self.assertEqual(urls[0], reminder.CALENDAR_URLS[0])
+        self.assertEqual(urls[1], reminder.CALENDAR_URLS[1])
 
 
 class SpawnTests(unittest.TestCase):
@@ -313,6 +609,56 @@ class RenderTests(unittest.TestCase):
         output = buffer.getvalue()
         self.assertIn("鸣潮有可下载的增量包", output)
         self.assertIn("使用 ww predownload 下载", output)
+
+    def test_reminder_text_includes_schedule_lines(self):
+        from ww_manager.ui.reminder import incremental_reminder_text
+
+        title, body = incremental_reminder_text(TARGET, ["下一版本：3.8", "预下载：2026-12-20 10:00（UTC+8）"])
+        self.assertIn(TARGET, title)
+        self.assertIn("使用 ww predownload 下载", body)
+        self.assertIn("下一版本：3.8", body)
+        self.assertIn("预下载：2026-12-20 10:00（UTC+8）", body)
+
+
+class ScheduleHintTests(ReminderTestBase):
+    def test_notice_hint_formats_target_predownload_and_maintenance(self):
+        now = time.time()
+        end = now + 86400
+        notice = {
+            "target_version": "3.8",
+            "article_id": 22,
+            "title": "《鸣潮》3.8版本更新维护预告",
+            "maintenance_start": end,
+            "maintenance_end": end + 7 * 3600,
+            "predownload_at": end - 2 * 86400,
+            "has_predownload": True,
+            "fetched_at": now,
+            "last_attempt_at": now,
+        }
+        self.write_schedule(self.calendar_versions(end), notice, now=now)
+        hint = reminder.load_schedule_hint(self.game, "cn")
+        assert hint is not None
+        self.assertEqual(reminder.schedule_target_text(hint), "3.8")
+        self.assertIn("（UTC+8）", reminder.schedule_predownload_text(hint))
+        self.assertIn("~", reminder.schedule_maintenance_text(hint))
+        self.assertTrue(any("下一版本：3.8" in line for line in reminder.schedule_hint_lines(hint)))
+
+    def test_calendar_only_hint_marks_predownload_not_open(self):
+        now = time.time()
+        end = now + 86400
+        self.write_schedule(self.calendar_versions(end, next_end=end + 30 * 86400), now=now)
+        hint = reminder.load_schedule_hint(self.game, "cn")
+        assert hint is not None
+        self.assertEqual(reminder.schedule_target_text(hint), "3.8")
+        self.assertEqual(reminder.schedule_predownload_text(hint), "未开启")
+        self.assertIsNone(hint.maintenance_end)
+
+    def test_missing_hint_uses_no_schedule_texts(self):
+        self.assertIsNone(reminder.load_schedule_hint(self.game, "cn"))
+        self.assertEqual(reminder.schedule_target_text(None), "暂无日程")
+        self.assertEqual(reminder.schedule_predownload_text(None), "暂无日程")
+        self.assertEqual(reminder.schedule_maintenance_text(None), "暂无日程")
+        self.assertEqual(reminder.schedule_hint_lines(None), [])
 
 
 class DesktopNotificationToolTests(unittest.TestCase):

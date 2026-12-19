@@ -4,6 +4,7 @@ import logging
 import os
 import sys
 import threading
+import time
 import webbrowser
 from enum import Enum
 from importlib import metadata
@@ -265,6 +266,7 @@ def status(ctx: typer.Context):
             incomplete=state.get("incomplete", []),
             tool_version=__version__,
             latest=load_app_config().get("latest_available_version"),
+            schedule_hint=incremental_reminder.load_schedule_hint(path, server),
         )
     except (WWError, OSError, ValueError) as e:
         typer.secho(t("读取状态失败: {err}", err=e), fg="red")
@@ -465,9 +467,36 @@ def _run_incremental(
         typer.secho(t("未知的参数: {action}。直接运行进行下载，应用更新请使用 'apply'。", action=action), fg="red")
         raise typer.Exit(1)
 
+    applying = action == "apply" or apply_flag
+    hint = incremental_reminder.load_schedule_hint(path, server)
+    if hint is None:
+        if applying:
+            typer.secho(t("维护时间：暂无日程"), fg="cyan")
+        else:
+            typer.secho(t("预下载：未开启"), fg="cyan")
+    else:
+        for line in incremental_reminder.schedule_hint_lines(hint):
+            typer.secho(line, fg="cyan")
+        if applying and hint.maintenance_start > time.time():
+            typer.secho(
+                t(
+                    "维护尚未开始，预计 {time} 开始；请确认后再应用。",
+                    time=incremental_reminder.schedule_time_text(hint.maintenance_start),
+                ),
+                fg="yellow",
+            )
+        elif not applying and hint.predownload_at is not None and time.time() < hint.predownload_at:
+            typer.secho(
+                t(
+                    "预下载尚未开启，预计 {time} 开放。",
+                    time=incremental_reminder.schedule_time_text(hint.predownload_at),
+                ),
+                fg="yellow",
+            )
+
     try:
         mgr = WGameManager(path, server)
-        if action == "apply" or apply_flag:
+        if applying:
             typer.confirm(
                 t("确定要应用增量更新吗？\n这将会修改现有的游戏文件，请确保游戏目前已维护或更新完毕。"),
                 abort=True,

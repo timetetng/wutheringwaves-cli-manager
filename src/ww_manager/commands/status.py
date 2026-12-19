@@ -8,7 +8,13 @@ from rich.table import Table
 
 from ww_manager.base.i18n import t
 from ww_manager.base.versions import newer_version
+from ww_manager.commands.incremental_reminder import (
+    schedule_maintenance_text,
+    schedule_predownload_text,
+    schedule_target_text,
+)
 from ww_manager.config import APPID_TO_SERVER
+from ww_manager.game.schedule import ScheduleHint
 from ww_manager.game.tiers import TIER_NAMES, tier_name, tier_state_label
 from ww_manager.ui.console import console as shared_console
 
@@ -21,6 +27,7 @@ def render_status(
     tool_version: str,
     incomplete: Iterable[str] = (),
     latest: Optional[str] = None,
+    schedule_hint: Optional[ScheduleHint] = None,
     console: Optional[Console] = None,
 ) -> None:
     """把「装在哪、哪个服、什么版本、默认哪个档位」打成一张表。"""
@@ -43,6 +50,12 @@ def render_status(
     table.add_row(t("游戏版本"), str(launcher_data.get("version", t("未知"))))
     table.add_row(t("当前默认档位"), tier_note)
     table.add_row(t("工具版本"), version_note)
+    if schedule_hint is None:
+        table.add_row(t("更新日程"), t("暂无日程"))
+    else:
+        table.add_row(t("下一版本"), schedule_target_text(schedule_hint))
+        table.add_row(t("预下载"), schedule_predownload_text(schedule_hint))
+        table.add_row(t("维护时间"), schedule_maintenance_text(schedule_hint))
     (console or shared_console).print(table, markup=False)
 
 

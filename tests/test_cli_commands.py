@@ -2,6 +2,7 @@
 
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import ClassVar
@@ -11,6 +12,7 @@ import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
 from typer.testing import CliRunner
 
 from ww_manager.cli import app
+from ww_manager.game import schedule
 
 LINK = "https://aki-gm-resources.aki-game.com/aki/gacha/index.html#/record?record_id=abc"
 
@@ -145,11 +147,75 @@ class StatusCommandTests(CommandTestBase):
             result = self.runner.invoke(app, ["status"])
         self.assertIn("可更新：ww update", result.output)
 
+    def test_status_shows_schedule_hint(self):
+        self.write_launcher_config({"appId": "10003", "version": "3.0.1"})
+        start = time.time() + 86400
+        hint = schedule.ScheduleHint("3.8", start, start + 3600, start - 100)
+        with (
+            patch("ww_manager.cli.WGameManager", return_value=self.manager),
+            patch("ww_manager.cli.incremental_reminder.load_schedule_hint", return_value=hint),
+        ):
+            result = self.runner.invoke(app, ["status"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("下一版本", result.output)
+        self.assertIn("3.8", result.output)
+        self.assertIn("预下载", result.output)
+        self.assertIn("维护时间", result.output)
+
     def test_non_object_launcher_config_fails_cleanly(self):
         (self.root / "launcherDownloadConfig.json").write_text("[1, 2]", encoding="utf-8")
         result = self.runner.invoke(app, ["status"])
         self.assertEqual(result.exit_code, 1)
         self.assertIn("读取状态失败", result.output)
+
+
+class PredownloadHintTests(CommandTestBase):
+    def invoke(self, hint, *args, input=None):
+        manager = Mock()
+        manager.download_incremental.return_value = True
+        manager.apply_incremental.return_value = True
+        with (
+            patch("ww_manager.cli.get_game_path", return_value=self.root),
+            patch("ww_manager.cli.detect_server", return_value="cn"),
+            patch("ww_manager.cli.WGameManager", return_value=manager),
+            patch("ww_manager.cli.incremental_reminder.load_schedule_hint", return_value=hint),
+            patch("ww_manager.cli.incremental_reminder.remind_after_command"),
+            patch("ww_manager.cli.update_reminder.remind_after_command"),
+        ):
+            result = self.runner.invoke(app, ["--path", str(self.root), "predownload", *args], input=input)
+        return result, manager
+
+    def test_download_prints_schedule_and_predownload_warning(self):
+        now = time.time()
+        start = now + 86400
+        hint = schedule.ScheduleHint("3.8", start, start + 3600, now + 3600)
+        result, manager = self.invoke(hint)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("下一版本：3.8", result.output)
+        self.assertIn("预下载尚未开启，预计", result.output)
+        self.assertNotIn("仍可尝试", result.output)
+        manager.download_incremental.assert_called_once()
+
+    def test_apply_prints_maintenance_warning(self):
+        now = time.time()
+        start = now + 86400
+        hint = schedule.ScheduleHint("3.8", start, start + 3600, start - 86400)
+        result, manager = self.invoke(hint, "apply", input="y\n")
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("维护尚未开始，预计", result.output)
+        manager.apply_incremental.assert_called_once()
+
+    def test_download_without_schedule_hint_marks_predownload_not_open(self):
+        result, manager = self.invoke(None)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("预下载：未开启", result.output)
+        manager.download_incremental.assert_called_once()
+
+    def test_apply_without_schedule_hint_shows_no_maintenance_schedule(self):
+        result, manager = self.invoke(None, "apply", input="y\n")
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("维护时间：暂无日程", result.output)
+        manager.apply_incremental.assert_called_once()
 
 
 if __name__ == "__main__":

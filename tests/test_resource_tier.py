@@ -822,8 +822,8 @@ class ResourceTierTests(unittest.TestCase):
         self.manager.download_full()
         result = self.invoke("status")
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertEqual(len(result.output.strip().splitlines()), 5)
-        for text in (str(self.root), "bilibili", "3.8.0", "当前默认档位", "HD · 高清"):
+        self.assertEqual(len(result.output.strip().splitlines()), 6)
+        for text in (str(self.root), "bilibili", "3.8.0", "当前默认档位", "HD · 高清", "更新日程"):
             self.assertIn(text, result.output)
         self.assertNotIn("未校验", result.output)
         self.assertNotIn("SD", result.output)
