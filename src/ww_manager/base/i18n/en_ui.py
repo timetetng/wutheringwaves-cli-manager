@@ -23,6 +23,8 @@ MESSAGES: dict[str, str] = {
     "选项 key 不能重复": "Option keys must be unique",
     "快捷键不能重复，也不能覆盖导航键": "Shortcuts must be unique and must not shadow navigation keys",
     "无法确认：{reason}。请选择其它项或按 Esc 取消。": "Cannot confirm: {reason}. Pick another entry or press Esc to cancel.",
+    # --- ui/progress.py ---
+    "等待中": "Waiting",
     # --- ui/report.py ---
     "失败组: {groups}": "Failed groups: {groups}",
     "有 {count} 个增量包应用存在失败。请运行 'ww sync' 修复。": "{count} packages failed to apply; run 'ww sync' to repair",

@@ -5,13 +5,20 @@ import logging
 import re
 import unittest
 from io import StringIO
+from types import SimpleNamespace
+from typing import cast
 
 from rich.console import Console
-from rich.progress import Progress, TextColumn
+from rich.progress import Progress, Task, TextColumn
 
 from ww_manager.ui.console import console as shared_console
 from ww_manager.ui.logging import ConsoleLogHandler, render_log, setup_logging
-from ww_manager.ui.progress import create_apply_progress, create_download_progress, emit_progress_log
+from ww_manager.ui.progress import (
+    WaitingSpeedColumn,
+    create_apply_progress,
+    create_download_progress,
+    emit_progress_log,
+)
 
 
 def capture() -> tuple[Console, StringIO]:
@@ -207,6 +214,13 @@ class ProgressConsoleTests(unittest.TestCase):
     def test_progress_uses_shared_console(self) -> None:
         self.assertIs(create_download_progress().console, shared_console)
         self.assertIs(create_apply_progress().console, shared_console)
+
+    def test_speed_column_waits_before_samples_exist(self) -> None:
+        column = WaitingSpeedColumn()
+        waiting = cast(Task, SimpleNamespace(finished_speed=None, speed=None))
+        moving = cast(Task, SimpleNamespace(finished_speed=None, speed=2_000_000))
+        self.assertEqual(column.render(waiting).plain, "等待中")
+        self.assertEqual(column.render(moving).plain, "2.0 MB/s")
 
     def test_emit_progress_log_reuses_rendering(self) -> None:
         console, buffer = capture()

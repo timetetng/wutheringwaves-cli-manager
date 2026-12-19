@@ -17,7 +17,9 @@ from ww_manager.base.download import (
     DownloadSession,
     _download_block,
     _download_segmented,
+    _segment_block_size,
     _segment_done_bytes,
+    _segment_thread_count,
     _StallGuard,
     _watch_stalls,
     download_single_file,
@@ -220,6 +222,41 @@ class ResumeProgressTests(unittest.TestCase):
         advances = [kwargs["advance"] for task, kwargs in progress.updates if task == 0 and "advance" in kwargs]
         self.assertEqual(advances[0], 2048, "续传应先按已完成块给总进度打底")
         self.assertEqual(sum(advances), size, "打底 + 新下载应正好等于文件大小")
+
+
+class SegmentBlockSizeTests(unittest.TestCase):
+    def test_adaptive_block_size_covers_small_files(self) -> None:
+        self.assertEqual(_segment_block_size(32 * 1024 * 1024, 16), 2 * 1024 * 1024, "32 MiB 应切成 16 块")
+        self.assertEqual(_segment_block_size(64 * 1024 * 1024, 16), 4 * 1024 * 1024)
+        self.assertEqual(_segment_block_size(128 * 1024 * 1024, 16), 8 * 1024 * 1024)
+
+    def test_adaptive_block_size_respects_bounds(self) -> None:
+        self.assertEqual(_segment_block_size(1024 * 1024, 16), 2 * 1024 * 1024, "下限为 2 MiB")
+        self.assertEqual(_segment_block_size(1024**3, 16), 16 * 1024 * 1024, "上限为 16 MiB")
+
+    def test_explicit_block_size_overrides_adaptive(self) -> None:
+        session = DownloadSession(segments=16, block_size=1024)
+        self.assertEqual(session.block_size_for(1024**3), 1024)
+        self.assertEqual(DownloadSession(segments=16).block_size_for(64 * 1024 * 1024), 4 * 1024 * 1024)
+
+
+class SegmentThreadCountTests(unittest.TestCase):
+    def test_connection_budget_is_shared_across_active_files(self) -> None:
+        session = DownloadSession(segments=16, max_connections=16)
+        self.assertEqual(_segment_thread_count(session, 100), 16)
+        for expected in (16, 8, 5, 4):
+            session.enter_segmented()
+            self.assertEqual(_segment_thread_count(session, 100), expected)
+        for _ in range(4):
+            session.enter_segmented()
+        self.assertEqual(_segment_thread_count(session, 100), 2)
+        for _ in range(8):
+            session.enter_segmented()
+        self.assertEqual(_segment_thread_count(session, 100), 1)
+        for _ in range(15):
+            session.exit_segmented()
+        self.assertEqual(session.active_segmented(), 1)
+        self.assertEqual(_segment_thread_count(session, 1), 1)
 
 
 class SingleFileMessageTests(unittest.TestCase):

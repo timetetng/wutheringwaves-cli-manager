@@ -23,7 +23,6 @@ from rich.progress import (
     TaskID,
     TextColumn,
     TimeRemainingColumn,
-    TransferSpeedColumn,
 )
 
 from ww_manager.base.chunk_repair import repair_file as _repair_file
@@ -70,6 +69,7 @@ from ww_manager.incremental.scheduler import DownloadBatch, apply_workers, run_a
 from ww_manager.ui.console import console as shared_console
 from ww_manager.ui.progress import (
     GroupActivityTracker,
+    WaitingSpeedColumn,
     create_apply_progress,
     emit_progress_log,
 )
@@ -1768,7 +1768,7 @@ class IncrementalManager:
             BarColumn(bar_width=40),
             "[progress.percentage]{task.percentage:>3.1f}%",
             DownloadColumn(),
-            TransferSpeedColumn(),
+            WaitingSpeedColumn(),
             TimeRemainingColumn(),
             transient=True,
             console=shared_console,

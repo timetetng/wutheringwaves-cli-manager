@@ -95,9 +95,11 @@ class RecordingProgress:
 
     def __init__(self):
         self.tasks = []
+        self.add_calls = []
         self.updates = []
 
     def add_task(self, description=None, total=None, **kwargs):
+        self.add_calls.append({"description": description, "total": total, **kwargs})
         self.tasks.append(total)
         return len(self.tasks) - 1
 
@@ -238,6 +240,43 @@ class DownloadSegmentTests(unittest.TestCase):
         advances = [kwargs["advance"] for task, kwargs in recorded.updates if task == 1 and "advance" in kwargs]
         self.assertEqual(sum(advances), len(PAYLOAD), "总进度条被重复累加")
         self.assertLessEqual(max(self._cumulative(advances)), len(PAYLOAD), "总进度条走过了头")
+
+    def test_progress_row_is_created_on_first_received_bytes(self):
+        """文件进度行在收到第一批数据前不创建，避免等待连接期间显示空速度。"""
+        recorded = RecordingProgress()
+        dest = self.root / "lazy.pak"
+        payload = os.urandom(64 * 1024)
+        observed = []
+
+        def fake_segmented(url, temp_file, expected_size, report_bytes, session=None, on_stall=None):
+            observed.append(("before", list(recorded.tasks)))
+            report_bytes(16 * 1024)
+            observed.append(("after", list(recorded.tasks)))
+            report_bytes(expected_size - 16 * 1024)
+            temp_file.write_bytes(payload)
+            return True
+
+        self.server.payload = payload
+        self.server.allow_range = True
+        with (
+            stub_settings(**{"download.segment_threshold": 1024}),
+            patch.object(download, "probe_range_support", return_value=len(payload)),
+            patch.object(download, "_download_segmented", side_effect=fake_segmented),
+        ):
+            self.assertTrue(
+                download_single_file(
+                    self.url,
+                    dest,
+                    len(payload),
+                    progress=recorded,  # type: ignore[arg-type]
+                    overall_task_id=1,
+                    expected_md5=md5(payload),
+                )
+            )
+        self.assertEqual(observed, [("before", []), ("after", [len(payload)])])
+        self.assertEqual(recorded.add_calls[0].get("completed"), 0, "新文件进度行应从 0 开始")
+        own = [kwargs["advance"] for task, kwargs in recorded.updates if task == 0 and "advance" in kwargs]
+        self.assertEqual(sum(own), len(payload))
 
     def test_progress_does_not_reach_full_when_verification_keeps_failing(self):
         """每次尝试都校验失败时，总进度条不能停在 100%。

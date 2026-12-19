@@ -22,6 +22,8 @@ from rich.progress import (
 from rich.progress_bar import ProgressBar
 from rich.text import Text
 
+from ww_manager.base.i18n import t
+
 # 日志与进度条共用一个 Console，日志才能排在进度条上方打印而不是把画面打散。
 from ww_manager.ui.console import console as shared_console
 from ww_manager.ui.logging import render_log
@@ -71,6 +73,16 @@ class RainbowTaskProgress(Progress):
         return super().add_task(description, *args, **kwargs)
 
 
+class WaitingSpeedColumn(TransferSpeedColumn):
+    """速度尚未算出时显示等待文案。"""
+
+    def render(self, task: Task) -> Text:
+        speed = task.finished_speed or task.speed
+        if speed is None:
+            return Text(t("等待中"), style="progress.data.speed")
+        return super().render(task)
+
+
 def create_download_progress(transient: bool = True) -> Progress:
     """创建下载进度条"""
     return RainbowTaskProgress(
@@ -78,7 +90,7 @@ def create_download_progress(transient: bool = True) -> Progress:
         RainbowBarColumn(bar_width=40),
         "[progress.percentage]{task.percentage:>3.1f}%",
         DownloadColumn(),
-        TransferSpeedColumn(),
+        WaitingSpeedColumn(),
         TimeRemainingColumn(),
         expand=True,
         transient=transient,

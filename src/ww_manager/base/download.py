@@ -29,7 +29,8 @@ logger = logging.getLogger("WW_Manager")
 
 # 分段与停滞参数见 settings.OPTIONS 的 download.* 项。
 SEGMENT_BLOCK_SIZE = 16 * 1024 * 1024
-READ_SIZE = 1024 * 1024
+MIN_SEGMENT_BLOCK_SIZE = 2 * 1024 * 1024
+READ_SIZE = 256 * 1024
 # 对端不断连接、只把数据拖成细流时，socket 超时（单次 recv 上限）不会触发，整块会一直
 # 等下去并占住连接预算。这里按窗口统计速率：低于 max(下限, 峰值 2%) 即判停滞并重开连接。
 
@@ -71,6 +72,7 @@ class DownloadSession:
         self._cancel = threading.Event()
         self._active_lock = threading.Lock()
         self._active = 0
+        self._segmented = 0
         self._bytes = 0
         self._epoch = 0
 
@@ -88,9 +90,11 @@ class DownloadSession:
             return int(settings.get("download.segment_threshold"))
         return self._segment_threshold
 
-    @property
-    def block_size(self) -> int:
-        return SEGMENT_BLOCK_SIZE if self._block_size is None else self._block_size
+    def block_size_for(self, expected_size: int) -> int:
+        """该文件的分段块大小；显式指定时直接使用，否则按文件大小与分段数自适应。"""
+        if self._block_size is not None:
+            return self._block_size
+        return _segment_block_size(expected_size, self.segments)
 
     @property
     def read_size(self) -> int:
@@ -157,6 +161,20 @@ class DownloadSession:
     def exit(self) -> None:
         with self._active_lock:
             self._active -= 1
+
+    def enter_segmented(self) -> None:
+        """登记一个正在进行的文件分段下载。"""
+        with self._active_lock:
+            self._segmented += 1
+
+    def exit_segmented(self) -> None:
+        with self._active_lock:
+            self._segmented -= 1
+
+    def active_segmented(self) -> int:
+        """返回当前同时进行的分段下载文件数。"""
+        with self._active_lock:
+            return self._segmented
 
 
 class _DownloadCancelled(Exception):
@@ -441,6 +459,19 @@ def _download_block(
                         raise DownloadStalled(stalled)
 
 
+def _segment_block_size(expected_size: int, segments: int) -> int:
+    """按文件大小与分段数计算块大小，结果限制在上下限之间。"""
+    target = (expected_size + max(1, segments) - 1) // max(1, segments)
+    floor = min(SEGMENT_BLOCK_SIZE, MIN_SEGMENT_BLOCK_SIZE)
+    return max(floor, min(SEGMENT_BLOCK_SIZE, target))
+
+
+def _segment_thread_count(session: DownloadSession, pending: int) -> int:
+    """按活跃分段文件数平分连接预算，计算单文件的工作线程数。"""
+    per_file = max(1, session.max_connections // max(1, session.active_segmented()))
+    return max(1, min(session.segments, per_file, pending))
+
+
 def _download_segmented(
     url: str,
     temp_file: Path,
@@ -460,7 +491,7 @@ def _download_segmented(
     if expected_size <= 0:
         return False
     if block is None:
-        block = session.block_size
+        block = session.block_size_for(expected_size)
     total_blocks = (expected_size + block - 1) // block
     done = _prepare_segment_state(temp_file, expected_size, block)
     pending = [index for index in range(total_blocks) if index not in done]
@@ -472,10 +503,11 @@ def _download_segmented(
     lock = threading.Lock()
     errors: List[Exception] = []
     semaphore = session.slots
-    threads_count = max(1, min(session.segments, session.max_connections, len(pending)))
     state_stream = state_path.open("a", encoding="utf-8")
     closed = False
+    session.enter_segmented()
     try:
+        threads_count = _segment_thread_count(session, len(pending))
 
         def worker() -> None:
             while True:
@@ -561,6 +593,7 @@ def _download_segmented(
         with lock:
             closed = True
             state_stream.close()
+        session.exit_segmented()
 
     if session.cancelled():
         raise KeyboardInterrupt
@@ -608,10 +641,8 @@ def download_single_file(
     dest.parent.mkdir(parents=True, exist_ok=True)
     session.enter()
 
-    task_id = None
-    if progress:
-        # 配色由传入的 Progress 决定（ui.progress 会按任务号上色），引擎只提供文件名。
-        task_id = progress.add_task(description=dest.name, total=expected_size if expected_size > 0 else None)
+    task_id: Optional[TaskID] = None
+    task_completed = 0
 
     temp_file = dest.with_suffix(dest.suffix + ".temp")
     # 总进度条按每个文件当前的字节数累加：reported 是本文件已经计入总条的量，
@@ -622,6 +653,18 @@ def download_single_file(
     reported = 0
     progress_lock = threading.Lock()
 
+    def _ensure_task(completed: int) -> None:
+        """进度行延迟到收到第一批数据时再创建，避免等待连接期间显示空速度。"""
+        nonlocal task_id
+        if progress is None or task_id is not None:
+            return
+        # 配色由传入的 Progress 决定（ui.progress 会按任务号上色），引擎只提供文件名。
+        task_id = progress.add_task(
+            description=dest.name,
+            total=expected_size if expected_size > 0 else None,
+            completed=completed,
+        )
+
     def _advance_overall(delta: int) -> None:
         nonlocal reported
         if progress is None or overall_task_id is None or delta == 0:
@@ -629,12 +672,19 @@ def download_single_file(
         progress.update(overall_task_id, advance=delta)
         reported += delta
 
-    def update_progress(completed: int) -> None:
+    def update_progress(completed: int, *, received: bool = False) -> None:
+        """更新本文件与总进度；received 为真表示该量来自本次收到的数据。"""
+        nonlocal task_completed
         if not progress:
             return
         with progress_lock:
             if expected_size > 0:
                 completed = max(0, min(completed, expected_size))
+            delta = completed - task_completed
+            previous = task_completed
+            task_completed = completed
+            if received and delta > 0:
+                _ensure_task(previous)
             if task_id is not None:
                 progress.update(task_id, completed=completed)
             _advance_overall(completed - reported)
@@ -645,11 +695,15 @@ def download_single_file(
         不封顶的话，一次「下载完整 → MD5 不符 → 丢弃重下」会让总条多走一整份文件。
         expected_size <= 0 表示大小未知，此时无从封顶，按原样累加。
         """
+        nonlocal task_completed
         if not progress:
             return
         with progress_lock:
+            if delta > 0:
+                _ensure_task(task_completed)
             if task_id is not None:
                 progress.update(task_id, advance=delta)
+            task_completed += delta
             if expected_size > 0:
                 delta = min(delta, expected_size - reported)
             _advance_overall(delta)
@@ -722,7 +776,9 @@ def download_single_file(
                 if resume_support and expected_size >= session.segment_threshold:
                     remote_size = probe_range_support(url)
                     if remote_size == expected_size:
-                        update_progress(_segment_done_bytes(temp_file, expected_size, session.block_size))
+                        update_progress(
+                            _segment_done_bytes(temp_file, expected_size, session.block_size_for(expected_size))
+                        )
                         if not _download_segmented(
                             url, temp_file, expected_size, report_bytes, session=session, on_stall=note_stall
                         ):
@@ -767,9 +823,9 @@ def download_single_file(
                             stream.write(chunk)
                             resume_byte += len(chunk)
                             if expected_size > 0:
-                                update_progress(min(resume_byte, expected_size))
+                                update_progress(min(resume_byte, expected_size), received=True)
                             else:
-                                update_progress(resume_byte)
+                                update_progress(resume_byte, received=True)
                             stalled = guard.add(len(chunk))
                             if stalled:
                                 raise DownloadStalled(stalled)
