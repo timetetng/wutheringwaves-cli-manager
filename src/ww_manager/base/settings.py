@@ -121,6 +121,18 @@ OPTIONS: Tuple[Option, ...] = (
         choices=("full", "patch", "auto"),
         description="国际服切换的缓存策略：full 完整缓存，patch 补丁缓存，auto 按文件系统选择",
     ),
+    Option(
+        "remind.incremental",
+        BOOL,
+        True,
+        description="更新提醒",
+    ),
+    Option(
+        "remind.desktop",
+        BOOL,
+        False,
+        description="更新通知提醒",
+    ),
 )
 
 _BY_KEY: Dict[str, Option] = {opt.key: opt for opt in OPTIONS}

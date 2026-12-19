@@ -1,5 +1,4 @@
 # core.py
-import json
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -45,10 +44,17 @@ from ww_manager.config import (
     SERVER_CONFIGS,
     resource_config_urls,
 )
+from ww_manager.game import resource_state
 from ww_manager.game.hashes import MD5Cache
 from ww_manager.game.official import base_manifest, normalize_channel_index, tier_manifest
-from ww_manager.game.servers import channel_urls, fetch_channel_info, fetch_index, pick_cdn_node
-from ww_manager.game.tiers import DEFAULT_TIER, RESOURCE_TIERS, validate_tier
+from ww_manager.game.servers import (
+    channel_urls,
+    fetch_channel_info,
+    fetch_index,
+    is_valid_bundle_config,
+    pick_cdn_node,
+)
+from ww_manager.game.tiers import RESOURCE_TIERS, validate_tier
 from ww_manager.ui.progress import create_download_progress
 
 logger = logging.getLogger("WW_Manager")
@@ -201,22 +207,11 @@ class WGameManager:
         # 3.8 起 index 自带 resourcePacks；已取到的渠道配置直接复用，避免重复请求。
         if config_url is None and isinstance(self._launcher_info, dict):
             cached = self._launcher_info
-            if (
-                isinstance(cached.get("resourcePacks"), dict)
-                and cached["resourcePacks"]
-                and isinstance(cached.get("cdnList"), list)
-                and cached["cdnList"]
-            ):
+            if is_valid_bundle_config(cached):
                 return cached
         for url in (config_url,) if config_url else resource_config_urls(self.server_type):
             data = self._http_get_json(url)
-            if (
-                isinstance(data, dict)
-                and isinstance(data.get("resourcePacks"), dict)
-                and data["resourcePacks"]
-                and isinstance(data.get("cdnList"), list)
-                and data["cdnList"]
-            ):
+            if is_valid_bundle_config(data):
                 return data
         raise NetworkError(t("无法获取有效的官方画质配置，请检查网络或更新工具后重试"))
 
@@ -240,25 +235,7 @@ class WGameManager:
 
     def _read_resource_state(self) -> Dict[str, Any]:
         """档位选择由工具显式维护，不从目录或游戏启动参数推断。"""
-        path = self._managed_path(STATE)
-        if not path.exists():
-            return {"active_tier": DEFAULT_TIER, "versions": {}, "incomplete": []}
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or data.get("active_tier") not in (*RESOURCE_TIERS, None):
-                raise ValueError(t("当前档位非法"))
-            if not isinstance(data.get("versions"), dict) or not isinstance(data.get("incomplete", []), list):
-                raise ValueError(t("分包版本记录非法"))
-            # 老版本写过的文件可能没有这个键：缺字段等同于「没选档位」，而不是损坏。
-            # 不能只靠上面的 .get() 放行——调用方都是直接下标访问，缺键会抛 KeyError，
-            # 那不是 WWError，cli 一层接不住。
-            data.setdefault("active_tier", None)
-            data.setdefault("incomplete", [])
-            if any(not isinstance(v, str) or not v for v in data["versions"].values()):
-                raise ValueError(t("分包版本必须为非空字符串"))
-            return data
-        except (OSError, ValueError) as e:
-            raise ConfigError(t("无法读取档位选择记录: {e}", e=e)) from e
+        return resource_state.read_resource_state(self)
 
     def _record_resource_pack(self, pack: str, version: str, incomplete: bool = False) -> None:
         state = self._read_resource_state()
@@ -274,10 +251,10 @@ class WGameManager:
         self._write_local_json(STATE, state)
 
     def current_resource_tier(self) -> str:
-        return resource_cmd.current_resource_tier(self)
+        return resource_state.current_resource_tier(self)
 
     def resource_pack_version(self, pack: str) -> Optional[str]:
-        return resource_cmd.resource_pack_version(self, pack)
+        return resource_state.resource_pack_version(self, pack)
 
     def checkout_cache_usage(self) -> Tuple[int, int, int]:
         """当前 diff_cache 的文件数、逻辑大小和 btrfs 独占空间。"""

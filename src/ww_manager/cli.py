@@ -17,9 +17,9 @@ from ww_manager.base import settings
 from ww_manager.base.appconfig import load_app_config, update_app_config
 from ww_manager.base.http import request_json
 from ww_manager.base.i18n import set_language, t
-from ww_manager.base.versions import parse_version
+from ww_manager.base.versions import newer_version, parse_version
 from ww_manager.commands import clean as clean_commands
-from ww_manager.commands import interactive
+from ww_manager.commands import incremental_reminder, interactive, update_reminder
 from ww_manager.commands import log as log_commands
 from ww_manager.commands import status as status_commands
 from ww_manager.commands import update as update_commands
@@ -44,12 +44,11 @@ def check_pypi_version_silent():
             return
         latest_version = data["info"]["version"]
 
-        latest_v = parse_version(latest_version)
-        current_v = parse_version(__version__)
-
         config = load_app_config()
-        if latest_v > current_v:
+        if newer_version(__version__, latest_version) is not None:
+            previous_latest = config.get("latest_available_version")
             update_app_config(latest_available_version=latest_version)
+            update_reminder.notify_desktop_update(latest_version, previous_latest)
         elif "latest_available_version" in config:
             update_app_config(latest_available_version=None)
     except Exception:
@@ -60,13 +59,9 @@ def get_help_text_with_version():
     """命令组说明：名称、版本号与可用的更新提示。"""
     help_text = t("鸣潮命令行管理器 v{version}", version=__version__)
     config = load_app_config()
-    latest = config.get("latest_available_version")
-    if latest:
-        try:
-            if parse_version(latest) > parse_version(__version__):
-                help_text += t(" [bold yellow](最新版本 {version} 可用！)[/bold yellow]", version=latest)
-        except Exception:
-            pass
+    latest = newer_version(__version__, config.get("latest_available_version"))
+    if latest is not None:
+        help_text += t(" [bold yellow](最新版本 {version} 可用！)[/bold yellow]", version=latest)
     return help_text
 
 
@@ -166,6 +161,10 @@ def main(
 
     ctx.ensure_object(dict)
     ctx.obj["game_path"] = final_path
+    ctx.call_on_close(
+        lambda: incremental_reminder.remind_after_command(ctx.obj.get("game_path"), ctx.invoked_subcommand)
+    )
+    ctx.call_on_close(lambda: update_reminder.remind_after_command(__version__, ctx.invoked_subcommand))
 
 
 # --- Commands ---

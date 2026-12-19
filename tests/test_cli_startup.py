@@ -17,10 +17,13 @@ class PyPiCheckTests(unittest.TestCase):
         self.config: dict = {}
         load = patch("ww_manager.cli.load_app_config", return_value=self.config)
         updater = patch("ww_manager.cli.update_app_config", side_effect=self._apply)
+        notifier = patch("ww_manager.cli.update_reminder.notify_desktop_update")
         load.start()
         self.update: MagicMock = updater.start()
+        self.notify: MagicMock = notifier.start()
         self.addCleanup(load.stop)
         self.addCleanup(updater.stop)
+        self.addCleanup(notifier.stop)
 
     def _apply(self, **changes: object) -> None:
         for key, value in changes.items():
@@ -34,12 +37,20 @@ class PyPiCheckTests(unittest.TestCase):
             cli.check_pypi_version_silent()
         self.assertEqual(self.config["latest_available_version"], "9.9.9")
         self.update.assert_called_once_with(latest_available_version="9.9.9")
+        self.notify.assert_called_once_with("9.9.9", None)
+
+    def test_known_older_marker_is_passed_to_notification(self):
+        self.config["latest_available_version"] = "0.0.1"
+        with patch("ww_manager.cli.request_json", return_value={"info": {"version": "9.9.9"}}):
+            cli.check_pypi_version_silent()
+        self.notify.assert_called_once_with("9.9.9", "0.0.1")
 
     def test_same_or_older_version_clears_the_marker(self):
         self.config["latest_available_version"] = "0.0.1"
         with patch("ww_manager.cli.request_json", return_value={"info": {"version": "0.0.1"}}):
             cli.check_pypi_version_silent()
         self.assertNotIn("latest_available_version", self.config)
+        self.notify.assert_not_called()
 
     def test_nothing_cached_when_already_current(self):
         with patch("ww_manager.cli.request_json", return_value={"info": {"version": "0.0.1"}}):
@@ -50,11 +61,13 @@ class PyPiCheckTests(unittest.TestCase):
         with patch("ww_manager.cli.request_json", return_value=None):
             cli.check_pypi_version_silent()
         self.update.assert_not_called()
+        self.notify.assert_not_called()
 
     def test_network_failure_is_silent(self):
         with patch("ww_manager.cli.request_json", side_effect=OSError("断网")):
             cli.check_pypi_version_silent()
         self.update.assert_not_called()
+        self.notify.assert_not_called()
 
 
 class AutoCompletionTests(unittest.TestCase):

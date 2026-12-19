@@ -6,7 +6,7 @@
 
 import re
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from ww_manager.base.errors import ConfigError, IncrementalError
 from ww_manager.base.i18n import t
@@ -40,6 +40,83 @@ def normalize_channel_index(data: Dict[str, Any]) -> Dict[str, Any]:
         },
     }
     return data
+
+
+def _version_tuple(version: str) -> Optional[tuple[int, ...]]:
+    if not re.fullmatch(r"\d+(?:\.\d+)*", version):
+        return None
+    return tuple(map(int, version.split(".")))
+
+
+def version_is_downgrade(current: str, target: str) -> bool:
+    """两个版本号都是数字点时判断是否降级；其它版本号一律不按降级处理。"""
+    current_parts = _version_tuple(current)
+    target_parts = _version_tuple(target)
+    if current_parts is None or target_parts is None:
+        return False
+    return target_parts < current_parts
+
+
+def pack_version_update_available(current: Optional[str], config: Any) -> bool:
+    """按单个分包配置判断当前版本是否有可下载更新。"""
+    if not current or not isinstance(config, dict):
+        return False
+    target = config.get("version")
+    if not isinstance(target, str) or not target or current == target:
+        return False
+    if version_is_downgrade(current, target):
+        return False
+    patches = config.get("patchConfig", [])
+    return isinstance(patches, list) and any(
+        isinstance(patch, dict) and patch.get("version") == current and patch.get("indexFile") for patch in patches
+    )
+
+
+def select_incremental_bundle(
+    bundle: Any, current_versions: Mapping[str, Optional[str]], tier: str
+) -> Optional[tuple[Dict[str, Any], bool, Tuple[str, ...]]]:
+    """选择正式或预下载配置；返回 (bundle, 是否预下载, 需要比较的包名)。
+
+    正式版仍有增量可下时先走正式版；仅正式无更新时才消费预下载配置。
+    不存在的配置返回 None；结构不支持的预下载配置抛 ConfigError。
+    """
+    if not isinstance(bundle, dict) or not isinstance(bundle.get("resourcePacks"), dict):
+        return None
+    names = ("common", tier)
+    is_predownload = False
+    pre = bundle.get("predownload")
+    if pre is not None:
+        formal = bundle["resourcePacks"]
+        formal_done = all(
+            isinstance(formal.get(name), dict) and current_versions.get(name) == formal[name].get("version")
+            for name in names
+        )
+        if formal_done:
+            if not (
+                isinstance(pre, dict)
+                and isinstance(pre.get("resourcePacks"), dict)
+                and isinstance(pre.get("bundles"), dict)
+                and isinstance(pre["bundles"].get(tier.upper()), dict)
+                and all(
+                    isinstance(pre["resourcePacks"].get(name), dict)
+                    and isinstance(pre["resourcePacks"][name].get("version"), str)
+                    and pre["resourcePacks"][name]["version"]
+                    and isinstance(pre["resourcePacks"][name].get("patchConfig"), list)
+                    for name in names
+                )
+            ):
+                raise ConfigError(
+                    t(
+                        "此预下载配置的格式可能未适配，请到 GitHub 提交 issue: https://github.com/timetetng/wutheringwaves-cli-manager/issues"
+                    )
+                )
+            # 预下载结构与顶层 resourcePacks 同构：复用外层 cdnList，目标换成预下载通道。
+            bundle = {"cdnList": bundle.get("cdnList", []), **pre}
+            is_predownload = True
+    selected = bundle.get("resourcePacks", {}) if isinstance(bundle, dict) else {}
+    if not any(pack_version_update_available(current_versions.get(name), selected.get(name)) for name in names):
+        return None
+    return bundle, is_predownload, names
 
 
 def base_manifest(resources: Any, tier: str, managed_path: Callable[[str], Path]) -> List[dict]:

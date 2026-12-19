@@ -24,6 +24,7 @@ from ww_manager.base.paths import (
 )
 from ww_manager.base.paths import game_path as _game_path
 from ww_manager.base.verify import check_files
+from ww_manager.game.official import select_incremental_bundle, version_is_downgrade
 from ww_manager.incremental import (
     ApplyStats,
     DownloadBatch,
@@ -301,38 +302,12 @@ class ResourceUpdater:
         if not isinstance(bundle, dict) or not isinstance(bundle.get("resourcePacks"), dict):
             raise ConfigError(t("当前渠道没有分包更新配置"))
         tier = self.owner.current_resource_tier()
-        is_predownload = False
-        pre = bundle.get("predownload")
-        if pre is not None:
-            # 正式版仍有增量可下时先走正式版；仅正式无更新时才消费预下载配置。
-            formal = bundle["resourcePacks"]
-            formal_done = all(
-                isinstance(formal.get(name), dict)
-                and self.owner.resource_pack_version(name) == formal[name].get("version")
-                for name in ("common", tier)
-            )
-            if formal_done:
-                if not (
-                    isinstance(pre, dict)
-                    and isinstance(pre.get("resourcePacks"), dict)
-                    and isinstance(pre.get("bundles"), dict)
-                    and isinstance(pre["bundles"].get(tier.upper()), dict)
-                    and all(
-                        isinstance(pre["resourcePacks"].get(name), dict)
-                        and isinstance(pre["resourcePacks"][name].get("version"), str)
-                        and pre["resourcePacks"][name]["version"]
-                        and isinstance(pre["resourcePacks"][name].get("patchConfig"), list)
-                        for name in ("common", tier)
-                    )
-                ):
-                    raise ConfigError(
-                        t(
-                            "此预下载配置的格式可能未适配，请到 GitHub 提交 issue: https://github.com/timetetng/wutheringwaves-cli-manager/issues"
-                        )
-                    )
-                # 预下载结构与顶层 resourcePacks 同构：复用外层 cdnList，目标换成预下载通道。
-                bundle = {"cdnList": bundle.get("cdnList", []), **pre}
-                is_predownload = True
+        versions = {name: self.owner.resource_pack_version(name) for name in ("common", tier)}
+        selected = select_incremental_bundle(bundle, versions, tier)
+        if selected is not None:
+            bundle, is_predownload, _names = selected
+        else:
+            is_predownload = False
         bundles = bundle.get("bundles", {})
         if not isinstance(bundles, dict) or not isinstance(bundles.get(tier.upper(), {}), dict):
             raise ConfigError(t("分包安装记录配置错误"))
@@ -369,9 +344,7 @@ class ResourceUpdater:
             if not isinstance(config, dict) or not isinstance(config.get("version"), str) or not config["version"]:
                 raise ConfigError(t("当前渠道的 {name} 更新配置尚未开放", name=name))
             target = config["version"]
-            if all(re.fullmatch(r"\d+(?:\.\d+)*", v) for v in (current, target)) and tuple(
-                map(int, target.split("."))
-            ) < tuple(map(int, current.split("."))):
+            if version_is_downgrade(current, target):
                 raise ConfigError(
                     t(
                         "{name} 线上目标 {target} 低于本地 {current}，拒绝降级",

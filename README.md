@@ -155,10 +155,14 @@ ww resource --help
 ww config lang en            # 切换英文界面，取值 zh 或 en
 ww config download.workers 12
 ww config checkout.cache_mode patch   # 国际服缓存策略，取值 full、patch、auto
+ww config remind.incremental false    # 关闭命令结束时的更新提醒
+ww config remind.desktop true         # 额外开启 Linux 桌面通知
 ww config --unset lang
 ```
 
 环境变量优先于 `~/.config/ww_manager/config.json`，配置文件优先于默认值。标准输出不是终端时退为制表符分隔的纯文本，加 `--json` 输出结构化数据。
+
+命令结束时会检查本地缓存的游戏增量包和工具新版本，有更新时在交互终端显示提醒面板；`remind.incremental` 是提醒总开关，`remind.desktop` 控制是否额外发送 Linux 桌面通知。
 
 ## 增量更新与校验
 

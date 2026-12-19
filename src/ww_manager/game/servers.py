@@ -4,7 +4,7 @@
 
 from queue import Queue
 from threading import Thread
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypeGuard
 from urllib.parse import urljoin
 
 from ww_manager.game.official import normalize_channel_index
@@ -82,6 +82,17 @@ def index_url(info: Dict[str, Any], cdn: str) -> Optional[str]:
     """清单文件的完整 URL；配置里没写清单地址时返回 None。"""
     uri = index_file_uri(info)
     return urljoin(cdn, uri) if uri else None
+
+
+def is_valid_bundle_config(data: Any) -> TypeGuard[Dict[str, Any]]:
+    """官方画质配置是否同时包含资源包与 CDN 节点。"""
+    return (
+        isinstance(data, dict)
+        and isinstance(data.get("resourcePacks"), dict)
+        and bool(data["resourcePacks"])
+        and isinstance(data.get("cdnList"), list)
+        and bool(data["cdnList"])
+    )
 
 
 def index_sources(info: Dict[str, Any]) -> List[Tuple[str, str]]:

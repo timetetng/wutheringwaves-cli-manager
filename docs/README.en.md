@@ -155,10 +155,14 @@ ww resource --help
 ww config lang en            # switch the UI to English; values are zh and en
 ww config download.workers 12
 ww config checkout.cache_mode patch   # global cache mode: full, patch or auto
+ww config remind.incremental false    # disable update reminders after commands
+ww config remind.desktop true         # also enable Linux desktop notifications
 ww config --unset lang
 ```
 
 Environment variables take precedence over `~/.config/ww_manager/config.json`, and the file takes precedence over defaults. Output falls back to tab-separated plain text when stdout is not a terminal; add `--json` for structured output.
+
+When a command finishes, ww checks locally cached game incremental packages and newer tool versions, showing a reminder panel in interactive terminals when an update is available. `remind.incremental` is the master switch, and `remind.desktop` also sends a Linux desktop notification.
 
 ## Incremental updates and verification
 

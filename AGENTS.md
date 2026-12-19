@@ -37,6 +37,7 @@ tests/test_layers.py 用 ast 检查 import，越界即失败。config.py 是纯�
 - base/paths.py — 托管路径常量、清单路径规范化、游戏目录内路径解析、旧布局迁移表
 - base/fs.py — 游戏目录受限视图、原子写入、reflink 复制
 - base/http.py — 控制面请求、UA、重试
+- base/notify.py — Linux 桌面通知发送
 - base/download.py — 单文件分段下载、批量并行、断点续传、进度
 - base/verify.py — 文件与分块 md5 校验
 - base/chunk_repair.py — 按分块 md5 重取坏块
@@ -50,6 +51,7 @@ tests/test_layers.py 用 ast 检查 import，越界即失败。config.py 是纯�
 - game/launcher.py — 渠道判定
 - game/tiers.py — 档位顺序、中文名、安装状态码
 - game/hashes.py — 本地文件摘要缓存
+- game/resource_state.py — 档位安装状态读取与版本解析
 - game/manifests.py — 两份资源清单的差异集合
 - game/logs.py — 客户端日志解密、抽卡链接
 - incremental/engine.py — 整包差分引擎：下载、校验、应用、迁移
@@ -66,12 +68,15 @@ tests/test_layers.py 用 ast 检查 import，越界即失败。config.py 是纯�
 - commands/resource.py — 档位安装、校验、切换、移除
 - commands/resource_updates.py — 分包增量计划：下载、应用、校验
 - commands/incremental.py — 新旧引擎分流
+- commands/incremental_reminder.py — 增量包提醒缓存、后台检查与桌面通知
+- commands/update_reminder.py — 工具自身更新提醒与桌面通知
 - commands/interactive.py — 菜单与确认
 - commands/clean.py — 磁盘资源分类统计与删除
 - commands/status.py — 只读现状汇报，不发请求、不改文件
 - commands/log.py — 客户端日志取抽卡记录链接
 - commands/update.py — 按安装方式选升级路线：源码仓库 → AUR → uv tool
 - ui/config.py — ww config 的表格、纯文本与 JSON 输出
+- ui/reminder.py — 更新提醒的 Rich 面板
 - ui/progress.py — 进度条：一个总任务加每包一行子任务
 - ui/menu.py — 通用单选菜单，业务逻辑由调用方负责
 - ui/report.py — 一次 apply 结束后的统计文案

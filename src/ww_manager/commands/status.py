@@ -7,7 +7,7 @@ from rich.console import Console
 from rich.table import Table
 
 from ww_manager.base.i18n import t
-from ww_manager.base.versions import parse_version
+from ww_manager.base.versions import newer_version
 from ww_manager.config import APPID_TO_SERVER
 from ww_manager.game.tiers import TIER_NAMES, tier_name, tier_state_label
 from ww_manager.ui.console import console as shared_console
@@ -27,12 +27,8 @@ def render_status(
     app_id = str(launcher_data.get("appId", ""))
     version_note = tool_version
     # 只有字符串才算「记得住的最新版本」：配置可能被手改成数字，那种值不该被当真。
-    if isinstance(latest, str) and latest:
-        try:
-            if parse_version(latest) > parse_version(tool_version):
-                version_note = t("{current} → {latest}（可更新：ww update）", current=tool_version, latest=latest)
-        except (TypeError, ValueError):
-            pass
+    if (available := newer_version(tool_version, latest)) is not None:
+        version_note = t("{current} → {latest}（可更新：ww update）", current=tool_version, latest=available)
 
     tier_note = f"{active_tier.upper()} · {tier_name(active_tier)}" if active_tier in TIER_NAMES else t("未选择")
     # 登记与磁盘不一致时（切服后档位包没跟上、更新中断）必须显示出来，否则状态会谎报可用。

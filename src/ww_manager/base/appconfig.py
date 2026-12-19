@@ -29,6 +29,27 @@ CONFIG_DIR = get_config_dir()
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
 
+def cache_path(name: str) -> Path:
+    """用户级缓存文件路径，跟随当前配置目录。"""
+    return CONFIG_DIR / name
+
+
+def atomic_write_json(path: Path, data: Any, *, indent: int = 2, ensure_ascii: bool = True) -> None:
+    """原子写 JSON：同目录临时文件写完后替换目标文件。"""
+    temporary: Path | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
+        ) as f:
+            temporary = Path(f.name)
+            json.dump(data, f, indent=indent, ensure_ascii=ensure_ascii)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def load_app_config() -> Dict[str, Any]:
     if not CONFIG_FILE.exists():
         return {}
@@ -72,16 +93,7 @@ def save_app_config(config: Dict[str, Any]) -> None:
 
     写入方可能被随时回收（后台版本检查线程），所以不做就地覆盖。
     """
-    temporary = None
     try:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=CONFIG_DIR, prefix="config.", suffix=".tmp", delete=False
-        ) as f:
-            temporary = Path(f.name)
-            json.dump(config, f, indent=2)
-        temporary.replace(CONFIG_FILE)
+        atomic_write_json(CONFIG_FILE, config, indent=2)
     except Exception as e:
         logging.getLogger("WW_Manager").error(t("无法保存配置 {path}: {e}", path=CONFIG_FILE, e=e))
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)

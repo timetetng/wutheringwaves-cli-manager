@@ -50,6 +50,7 @@ commands 下只有 checkout 是子包，其余用例各占一个模块。
             errors.py
             fs.py
             http.py
+            notify.py
             i18n/
                 __init__.py
                 en_checkout.py
@@ -67,6 +68,7 @@ commands 下只有 checkout 是子包，其余用例各占一个模块。
             logs.py
             manifests.py
             official.py
+            resource_state.py
             servers.py
             tiers.py
         incremental/
@@ -81,6 +83,7 @@ commands 下只有 checkout 是子包，其余用例各占一个模块。
             logging.py
             menu.py
             progress.py
+            reminder.py
             report.py
         commands/
             checkout/
@@ -91,6 +94,7 @@ commands 下只有 checkout 是子包，其余用例各占一个模块。
                 use_case.py
             clean.py
             incremental.py
+            incremental_reminder.py
             interactive.py
             log.py
             resource.py
@@ -98,6 +102,7 @@ commands 下只有 checkout 是子包，其余用例各占一个模块。
             status.py
             sync.py
             update.py
+            update_reminder.py
 
 ## 依赖规则
 

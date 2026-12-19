@@ -276,6 +276,13 @@ MESSAGES: dict[str, str] = {
     "使用 CDN: {node}": "Using CDN: {node}",
     "准备下载 {count} 个文件，总大小: {size}": "Preparing {count} files, total {size}",
     "资源档位配置地址为空": "Resource tier config URL is empty",
+    # --- commands/incremental_reminder.py ---
+    "鸣潮有可下载的增量包": "Incremental package available for Wuthering Waves",
+    "[鸣潮] {version} 可下载增量包！": "[WuWa] {version} incremental package available!",
+    "使用 ww predownload 下载": "Download it with ww predownload",
+    # --- commands/update_reminder.py ---
+    "[ww-manager] {version} 可更新！": "[ww-manager] {version} update available!",
+    "使用 ww update 更新": "Update with ww update",
     "正在获取资源档位配置...": "Reading the resource tier config...",
     "无法获取有效的官方画质配置，请检查网络或更新工具后重试": (
         "Could not read a valid tier config. Check the network or update this tool, then retry."

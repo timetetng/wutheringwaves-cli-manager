@@ -81,6 +81,8 @@ MESSAGES: dict[str, str] = {
         "Cache mode for global-server switches: full keeps complete caches, "
         "patch keeps patches only, auto picks from the filesystem"
     ),
+    "更新提醒": "Update reminder",
+    "更新通知提醒": "Update notification",
     "未知配置项 {key}": "Unknown setting {key}",
     "写入 {path} 失败": "Failed to write {path}",
     "环境变量 {env}={raw} 不是整数，忽略": "Env var {env}={raw} is not an integer; ignored",

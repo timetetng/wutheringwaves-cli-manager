@@ -105,38 +105,6 @@ def download_resource_tier(
     deps._install_resource_tier(tier, prepared, force_check_md5, force_space=force_space)
 
 
-def current_resource_tier(deps: ResourceDeps) -> str:
-    tier = deps._read_resource_state()["active_tier"]
-    if tier is None:
-        raise ConfigError(t("当前档位已被移除，请先运行 ww resource <tier> 选择档位"))
-    return tier
-
-
-def resource_pack_version(deps: ResourceDeps, pack: str) -> Optional[str]:
-    state = deps._read_resource_state()
-    versions = state["versions"]
-    if pack in versions and (pack != "common" or state.get("common_server") == deps.server_type):
-        return versions[pack]
-    cfg = deps._read_local_config()
-    if pack == "common" or (pack == "hd" and state["active_tier"] == "hd"):
-        # 旧安装默认 HD；显式选择其它档位后不能假定 HD 也已安装。
-        return cfg.get("version")
-    record = cfg.get("bundles", {}).get(pack.upper(), {})
-    marker = deps._managed_path(tier_marker(pack))
-    try:
-        data = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
-        if (
-            isinstance(data, dict)
-            and isinstance(record, dict)
-            and data.get("packName") == pack
-            and data.get("version") == record.get("version")
-        ):
-            return record.get("version")
-    except (OSError, ValueError):
-        pass
-    return None
-
-
 def _resource_download_tasks(
     deps: ResourceDeps,
     tier: str,
