@@ -9,7 +9,14 @@ from typing import Any, Dict, List, Optional, Protocol
 
 from ww_manager.base.chunk_repair import repair_file as _repair_file
 from ww_manager.base.download import download_cancelled
-from ww_manager.base.errors import ConfigError, IncrementalError, NetworkError, WWError, as_context
+from ww_manager.base.errors import (
+    ConfigError,
+    IncrementalError,
+    NetworkError,
+    WWError,
+    as_context,
+    official_manifest_hint,
+)
 from ww_manager.base.i18n import t
 from ww_manager.base.paths import (
     CACHE_DIR,
@@ -21,6 +28,8 @@ from ww_manager.base.paths import (
     PACKS_SUBDIR,
     TIER_CONTENT_DIRS,
     VERSION_INFO,
+    is_saved_versioned_tier_path,
+    is_saved_video_tier_path,
 )
 from ww_manager.base.paths import game_path as _game_path
 from ww_manager.base.verify import check_files
@@ -155,30 +164,65 @@ class PackIncrementalManager(IncrementalManager):
 
     def validate_index(self, index: Any) -> None:
         """先整单验证，安装目标必须归属本包；传输用 krpdiff 仅存隔离缓存。"""
+        hint: Optional[str] = None
+
+        def fail(message: str) -> ConfigError:
+            nonlocal hint
+            if hint is None:
+                hint = official_manifest_hint()
+            return ConfigError(message + hint)
+
         if not isinstance(index, dict) or not any(k in index for k in ("resource", "groupInfos", "deleteFiles")):
-            raise ConfigError(t("{pack} 的补丁索引格式还不支持", pack=self.pack_name))
+            raise fail(t("{pack} 的补丁索引格式还不支持，游戏文件未改动。", pack=self.pack_name))
         outputs = set()
 
-        def path(dest, installed=True):
+        def out_of_bounds(dest: str) -> ConfigError:
+            return fail(
+                t(
+                    "{pack} 清单越界: {dest}（该路径不在 {pack} 分包允许访问的目录内）。",
+                    pack=self.pack_name,
+                    dest=dest,
+                )
+            )
+
+        def path(dest, *, installed=True, versions=()):
+            def invalid_path() -> ConfigError:
+                return fail(
+                    t(
+                        "非法补丁路径: {dest}（路径必须是游戏目录内的相对路径，不能包含 ..、盘符或空字节）。",
+                        dest=repr(dest),
+                    )
+                )
+
             if not isinstance(dest, str) or dest.startswith(("/", "\\")):
-                raise ConfigError(t("非法补丁路径: {dest}", dest=repr(dest)))
-            rel = _resource_rel_path(dest)
+                raise invalid_path()
+            try:
+                rel = _resource_rel_path(dest)
+            except IncrementalError:
+                raise invalid_path() from None
             if not rel.parts or any(":" in p or "\x00" in p for p in rel.parts):
-                raise ConfigError(t("非法补丁路径: {dest}", dest=repr(dest)))
+                raise invalid_path()
             if installed:
                 prefix = tuple(p.lower() for p in rel.parts[:3])
                 if self.pack_name == "common":
                     if prefix[:2] == ("client", "content") and len(prefix) > 2 and prefix[2] in TIER_CONTENT_DIRS:
-                        raise ConfigError(t("common 清单越界到档位目录: {dest}", dest=dest))
+                        raise fail(t("common 清单越界到档位目录: {dest}。", dest=dest))
                     if rel.parts[0].startswith((".", "wwm_", "launcherDownloadConfig")):
-                        raise ConfigError(t("common 清单试图覆盖管理记录: {dest}", dest=dest))
+                        raise fail(t("common 清单试图覆盖管理记录: {dest}。", dest=dest))
                 elif prefix == ("client", "saved", "resources"):
-                    # 3.7.0+ 官方把版本化可选包放 Client/Saved/Resources/<版本>/；档位包仅可写本包目标版本目录。
-                    # 前缀统一按小写比较。
-                    if len(rel.parts) < 4 or rel.parts[3] != self.entry["to_version"]:
-                        raise ConfigError(t("{pack} 清单越界: {dest}", pack=self.pack_name, dest=dest))
+                    # 3.7.0+ 官方把版本化可选包放 Client/Saved/Resources/<版本>/；档位包只可访问
+                    # 本包源版本或目标版本目录下带 _<TIER> 的条目，以及 4.0 起的
+                    # Client/Saved/Resources/Video/<档位>/。
+                    allowed_video = is_saved_video_tier_path(rel, self.pack_name)
+                    allowed_versioned = (
+                        len(rel.parts) >= 5
+                        and rel.parts[3] in versions
+                        and is_saved_versioned_tier_path(rel, self.pack_name)
+                    )
+                    if not allowed_video and not allowed_versioned:
+                        raise out_of_bounds(dest)
                 elif len(rel.parts) < 4 or prefix != ("client", "content", self.pack_name):
-                    raise ConfigError(t("{pack} 清单越界: {dest}", pack=self.pack_name, dest=dest))
+                    raise out_of_bounds(dest)
                 self.owner._managed_path(rel.as_posix())
                 self.owner._managed_path(rel.as_posix() + ".bak")
             # 下载、迁移、修复三个阶段的临时路径也不得经过软链接。
@@ -191,52 +235,60 @@ class PackIncrementalManager(IncrementalManager):
             if installed:
                 target = self.game_folder / rel
                 if target.exists() and not target.is_file():
-                    raise ConfigError(t("补丁目标不是普通文件: {dest}", dest=dest))
+                    raise ConfigError(
+                        t(
+                            "补丁目标不是普通文件: {dest}；请检查游戏目录中该路径是否被同名目录占用，移走后重试",
+                            dest=dest,
+                        )
+                    )
             return rel.as_posix().lower()
 
-        def file(item, installed=True, output=False):
+        def file(item, installed=True, output=False, versions=()):
             if not isinstance(item, dict):
-                raise ConfigError(t("补丁文件记录不是对象"))
-            dest = path(item.get("dest"), installed)
+                raise fail(t("补丁文件记录不是对象。"))
+            dest = path(item.get("dest"), installed=installed, versions=versions)
             size, md5 = item.get("size"), item.get("md5")
             if not isinstance(size, int) or isinstance(size, bool) or size < 0:
-                raise ConfigError(t("补丁文件大小非法: {item}", item=item))
+                raise fail(t("补丁文件大小非法: {item}。", item=item))
             if not isinstance(md5, str) or not re.fullmatch(r"[0-9a-fA-F]{32}", md5):
-                raise ConfigError(t("补丁文件 MD5 非法: {item}", item=item))
+                raise fail(t("补丁文件 MD5 非法: {item}。", item=item))
             if output:
                 if dest in outputs:
-                    raise ConfigError(t("补丁输出路径重复: {dest}", dest=item["dest"]))
+                    raise fail(t("补丁输出路径重复: {dest}。", dest=item["dest"]))
                 outputs.add(dest)
 
         for key in ("resource", "groupInfos", "deleteFiles"):
             if not isinstance(index.get(key, []), list):
-                raise ConfigError(t("补丁索引 {key} 必须为数组", key=key))
+                raise fail(t("补丁索引 {key} 必须为数组。", key=key))
+        source_versions = (self.entry["from_version"], self.entry["to_version"])
         for item in index.get("resource", []):
             diff = isinstance(item, dict) and isinstance(item.get("dest"), str) and _is_diff_resource(item["dest"])
-            file(item, installed=not diff, output=not diff)
+            file(item, installed=not diff, output=not diff, versions=(self.entry["to_version"],))
         transfers = {item["dest"] for item in index.get("resource", []) if _is_diff_resource(item["dest"])}
         for group in index.get("groupInfos", []):
             if not isinstance(group, dict):
-                raise ConfigError(t("补丁组必须为对象"))
+                raise fail(t("补丁组必须为对象。"))
             path(group.get("dest"), installed=False)
             for key in ("srcFiles", "dstFiles"):
                 if not isinstance(group.get(key), list) or not group[key]:
-                    raise ConfigError(t("补丁组 {key} 为空或格式尚不支持", key=key))
+                    raise fail(t("补丁组 {key} 为空或格式尚不支持。", key=key))
+                versions = source_versions if key == "srcFiles" else (self.entry["to_version"],)
                 for item in group[key]:
                     # 完整资源可覆盖同一 dst 的差分输出，原引擎已定义此优先级。
-                    file(item)
+                    file(item, versions=versions)
             if group["dest"] not in transfers:
-                raise ConfigError(t("差分组缺少带大小和 MD5 的传输记录: {dest}", dest=group["dest"]))
+                raise fail(t("差分组缺少带大小和 MD5 的传输记录: {dest}。", dest=group["dest"]))
         group_outputs = {}
         for group in index.get("groupInfos", []):
             for item in group["dstFiles"]:
-                dest = path(item["dest"])
+                dest = path(item["dest"], versions=(self.entry["to_version"],))
                 if dest in group_outputs:
-                    raise ConfigError(t("差分组输出路径重复: {dest}", dest=item["dest"]))
+                    raise fail(t("差分组输出路径重复: {dest}。", dest=item["dest"]))
                 group_outputs[dest] = item
         for dest in index.get("deleteFiles", []):
-            if path(dest) in outputs or path(dest) in group_outputs:
-                raise ConfigError(t("补丁同时写入并删除同一路径: {dest}", dest=dest))
+            rel = path(dest, versions=source_versions)
+            if rel in outputs or rel in group_outputs:
+                raise fail(t("补丁同时写入并删除同一路径: {dest}。", dest=dest))
 
     def get_group_infos(self):
         self.validate_index(self.index_file)

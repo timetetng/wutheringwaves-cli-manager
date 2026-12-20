@@ -158,6 +158,9 @@ class ResourceTierTests(unittest.TestCase):
         config = patch("ww_manager.cli.load_app_config", return_value={"latest_available_version": "999.0"})
         config.start()
         self.addCleanup(config.stop)
+        schedule = patch("ww_manager.cli.incremental_reminder.load_schedule_hint", return_value=None)
+        schedule.start()
+        self.addCleanup(schedule.stop)
 
     def put(self, relative, data):
         path = self.root / relative
@@ -305,6 +308,44 @@ class ResourceTierTests(unittest.TestCase):
             self.manager.download_resource_tier("uhd")
         self.assertFalse((self.root / stale).exists())
 
+    def test_saved_resources_other_tier_rejected(self):
+        stale = "Client/Saved/Resources/3.8.0/Option_Pack_X_SD/Base/pakchunk1.pak"
+        self.server.resources = [item(stale)]
+        with self.assertRaisesRegex(ConfigError, "本版本 Saved/Resources"):
+            self.manager.download_resource_tier("uhd")
+        self.assertFalse((self.root / stale).exists())
+
+    def test_saved_video_directory_allowed(self):
+        dest = "Client/Saved/Resources/Video/uhd/Paks/518_1/Video_518_1-UHD-WindowsNoEditor.pak"
+        self.server.resources = [item(DEST), item(dest)]
+        self.manager.download_resource_tier("uhd")
+        self.assertEqual((self.root / dest).read_bytes(), GOOD)
+        self.registered()
+
+    def test_saved_video_directory_canonicalizes_case(self):
+        dest = "Client/Saved/Resources/Video/UHD/Paks/518_1/Video_518_1-UHD-WindowsNoEditor.pak"
+        self.server.resources = [item(DEST), item(dest)]
+        self.manager.download_resource_tier("uhd")
+        canonical = "Client/Saved/Resources/Video/uhd/Paks/518_1/Video_518_1-UHD-WindowsNoEditor.pak"
+        self.assertEqual((self.root / canonical).read_bytes(), GOOD)
+        self.assertFalse((self.root / dest).exists())
+        self.registered()
+
+    def test_manifest_missing_field_includes_cause_and_fix(self):
+        self.server.resources = [{"dest": DEST}]
+        with self.assertRaises(ConfigError) as caught:
+            self.manager.download_resource_tier("uhd")
+        self.assertIn("缺少字段", str(caught.exception))
+        self.assertIn("原因：", str(caught.exception))
+        self.assertIn("解决办法：", str(caught.exception))
+
+    def test_saved_video_other_tier_rejected(self):
+        stale = "Client/Saved/Resources/Video/sd/Paks/518_1/Video_518_1-SD-WindowsNoEditor.pak"
+        self.server.resources = [item(stale)]
+        with self.assertRaisesRegex(ConfigError, "本版本 Saved/Resources"):
+            self.manager.download_resource_tier("uhd")
+        self.assertFalse((self.root / stale).exists())
+
     def test_symlink_rejected_before_download(self):
         outside = self.root / "outside"
         outside.mkdir()
@@ -337,6 +378,8 @@ class ResourceTierTests(unittest.TestCase):
             "Client/Saved/Resources/3.8.0/Option_Pack_MZ_HD/a.pak",
             "Client/Saved/Resources/3.8.0/Resource_HD/a.pak",
             "Client/Saved/Resources/3.8.0/Option_Pack_MZ_SD/a.pak",
+            "Client/Saved/Resources/Video/hd/a.pak",
+            "Client/Saved/Resources/Video/sd/a.pak",
             ".ww_manager/diff_cache/global/Client/Content/HD/a.pak",
             ".ww_manager/diff_cache/global/Client/Content/UHD/a.pak",
             ".ww_manager/diff_cache/delta/global-cn/Client/Content/HD/patch.bin",
@@ -353,10 +396,17 @@ class ResourceTierTests(unittest.TestCase):
                     "Client/Content/HD",
                     "Client/Saved/Resources/3.8.0/Option_Pack_MZ_HD",
                     "Client/Saved/Resources/3.8.0/Resource_HD",
+                    "Client/Saved/Resources/Video/hd",
                     ".ww_manager/diff_cache/global/Client/Content/HD",
                 ]
             ),
         )
+
+    def test_tier_owned_paths_video_directory_case_insensitive(self):
+        self.put("Client/Saved/Resources/Video/HD/a.pak", b"x")
+        self.assertEqual(resource_cmd.tier_owned_paths(self.root, "hd"), ["Client/Saved/Resources/Video/HD"])
+        pattern = resource_cmd._tier_cache_key_pattern("hd")
+        self.assertIsNotNone(pattern.match("Client/Saved/Resources/Video/HD/a.pak"))
 
     def test_remove_clears_saved_packs_and_server_cache_copies(self):
         self.manager.download_resource_tier("uhd")
@@ -369,7 +419,9 @@ class ResourceTierTests(unittest.TestCase):
         removed = [
             self.put(f"{saved}/Option_Pack_MZ_UHD/a.pak", b"uhd"),
             self.put(f"{saved}/Resource_UHD/a.pak", b"uhd-manifest"),
+            self.put("Client/Saved/Resources/Video/uhd/a.pak", b"uhd-video"),
         ]
+        kept.append(self.put("Client/Saved/Resources/Video/sd/a.pak", b"sd-video"))
         for server in ("cn", "bilibili", "global"):
             removed.append(self.put(f".ww_manager/diff_cache/{server}/Client/Content/UHD/a.pak", b"uhd-cache"))
             removed.append(self.put(f".ww_manager/diff_cache/{server}/{saved}/Option_Pack_MZ_UHD/a.pak", b"x"))
@@ -387,7 +439,9 @@ class ResourceTierTests(unittest.TestCase):
             self.assertTrue(path.exists(), str(path))
         entries = self.read_json(".ww_manager/md5_cache.json")
         self.assertFalse([p for p in entries if "UHD" in p])
+        self.assertNotIn("Client/Saved/Resources/Video/uhd/a.pak", entries)
         self.assertIn(f"{saved}/Option_Pack_MZ_SD/a.pak", entries)
+        self.assertIn("Client/Saved/Resources/Video/sd/a.pak", entries)
 
     def test_remove_confirmation_and_idempotence(self):
         self.manager.download_resource_tier("uhd")
