@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Se
 from rich.progress import Progress, TaskID
 
 from ww_manager.base.download import (
+    DownloadSession,
     available_disk_space,
     check_space_requirement,
     download_single_file,
@@ -138,7 +139,8 @@ class IncrementalManager:
         self.api_data = api_data
         self.force_space = force_space
         self._space_check = space_check
-        self.cache_dir = game_folder / CACHE_DIR
+        self.tool_cache_dir = game_folder / CACHE_DIR
+        self.cache_dir = self.tool_cache_dir
         self.download_dir = game_folder / INCREMENTAL_DIR
         self.pack_name = pack_name
         if pack_name is not None:
@@ -343,6 +345,21 @@ class IncrementalManager:
             return
         # DownloadSpaceError 继承 DiskSpaceError，CLI 据此区分「腾空间」与「可重试」。
         check_space_requirement(tasks, available_disk_space(self.game_folder), self.force_space)
+
+    def staging_space_tasks(self, groups: Optional[List[Dict]] = None) -> List[dict]:
+        """返回差分组输出到 staging 的空间需求，供预下载流水线预检。"""
+        if groups is None:
+            groups = self.get_group_infos()
+        tasks = []
+        for group in groups:
+            for item in group.get("dstFiles", []):
+                tasks.append(
+                    {
+                        "path": self._get_staged_patch_path(self.download_dir, item["dest"]),
+                        "size": int(item["size"]),
+                    }
+                )
+        return tasks
 
     def _probe_download_state(self, *, refresh: bool = False) -> Dict[str, Any]:
         """一次算清「缓存里哪些已经好了」，后面所有判断都用这份结果。
@@ -592,10 +609,13 @@ class IncrementalManager:
         expected_md5: Optional[str] = None,
         progress: Optional[Progress] = None,
         overall_task_id: Optional[TaskID] = None,
+        session: Optional[DownloadSession] = None,
     ) -> bool:
         """复用通用下载器；expected_size <= 0 时只能靠 expected_md5 校验完整性。"""
         self.check_download_space([{"path": dest, "size": expected_size or None}])
-        return download_single_file(url, dest, expected_size, progress, overall_task_id, expected_md5=expected_md5)
+        return download_single_file(
+            url, dest, expected_size, progress, overall_task_id, expected_md5=expected_md5, session=session
+        )
 
     def _migrate_staged(
         self,
@@ -792,28 +812,31 @@ class IncrementalManager:
         report_apply(stats)
         return ok
 
-    def prepare_apply(self, label: Optional[str] = None) -> Optional[List[Dict]]:
+    def prepare_apply(self, label: Optional[str] = None, *, warn_failures: bool = False) -> Optional[List[Dict]]:
         """检查下载缓存与索引、选好补丁器，返回按输出总量降序排列的 group 列表。
 
         返回 None 表示本包当前不能应用（缺缓存、版本或服务器不符）；此时不应写任何游戏文件。
+        warn_failures 为 True 时失败原因只记录警告并省略应用开始日志，用于不改游戏目录的预生成流程。
         """
         tag = f"[{label}] " if label else ""
-        logger.info(t("{tag}正在准备应用增量更新...", tag=tag))
+        log_failure = logger.warning if warn_failures else logger.error
+        if not warn_failures:
+            logger.info(t("{tag}正在准备应用增量更新...", tag=tag))
         download_dir = self.download_dir
         version_file = download_dir / VERSION_INFO
 
         if not download_dir.exists() or not version_file.exists():
-            logger.error(t("{tag}未找到增量更新包，请先执行 'ww incremental' 下载", tag=tag))
+            log_failure(t("{tag}未找到增量更新包，请先执行 'ww incremental' 下载", tag=tag))
             return None
 
         try:
             version_info = json.loads(version_file.read_text())
         except Exception:
-            logger.error(t("{tag}增量更新版本信息损坏", tag=tag))
+            log_failure(t("{tag}增量更新版本信息损坏", tag=tag))
             return None
 
         if version_info.get("server") != self.server_type:
-            logger.error(
+            log_failure(
                 t(
                     "{tag}服务器不匹配: 预期 {expected}, 实际 {actual}",
                     tag=tag,
@@ -823,23 +846,24 @@ class IncrementalManager:
             )
             return None
 
-        logger.info(
-            t(
-                "{tag}开始应用增量更新: {source} -> {target}",
-                tag=tag,
-                source=version_info.get("from_version"),
-                target=version_info.get("to_version"),
+        if not warn_failures:
+            logger.info(
+                t(
+                    "{tag}开始应用增量更新: {source} -> {target}",
+                    tag=tag,
+                    source=version_info.get("from_version"),
+                    target=version_info.get("to_version"),
+                )
             )
-        )
         index_file = download_dir / INDEX_FILE
         if not index_file.exists():
-            logger.error(t("{tag}无法找到 indexFile.json", tag=tag))
+            log_failure(t("{tag}无法找到 indexFile.json", tag=tag))
             return None
 
         try:
             self._index_file = json.loads(index_file.read_text())
         except Exception:
-            logger.error(t("{tag}无法解析 indexFile.json", tag=tag))
+            log_failure(t("{tag}无法解析 indexFile.json", tag=tag))
             return None
 
         # 每次应用都从空状态开始：上一次失败留在 staging 的文件必须重新校验。
@@ -854,9 +878,9 @@ class IncrementalManager:
                 if not is_ok:
                     raise IncrementalError(error_msg)
                 logger.info(t("{tag}正在准备 hpatchz 工具...", tag=tag))
-                self.run.hpatchz_path = get_hpatchz_path(self.cache_dir)
+                self.run.hpatchz_path = get_hpatchz_path(self.tool_cache_dir)
             else:
-                raise IncrementalError(check_patch_applier(self.cache_dir)[1])
+                raise IncrementalError(check_patch_applier(self.tool_cache_dir)[1])
 
         # 大文件优先：按 group 输出总量降序，让最大的先启动。
         return sorted(group_infos, key=lambda g: self._get_group_size(g), reverse=True)
@@ -946,8 +970,11 @@ class IncrementalManager:
         log_warning,
         log_error,
         status_callback: Optional[Callable[[str], None]] = None,
+        *,
+        mutate_game: bool = True,
+        session: Optional[DownloadSession] = None,
     ) -> tuple:
-        """应用单个增量更新组"""
+        """应用单个增量更新组；mutate_game 为 False 时只写 staging，不改游戏目录。"""
         krpdiff_name = group.get("dest")
         src_files = group.get("srcFiles", [])
         dst_files = group.get("dstFiles", [])
@@ -966,7 +993,9 @@ class IncrementalManager:
             这段判断原本在 5 处一模一样地展开（源缺失/MD5 不符/krpatch 失败/hpatchz 失败/
             源不可用），改其中一处的返回值就会和其余几处不一致。
             """
-            failed_count = self._fallback_download_group(dst_files, download_dir, log_info, log_error, set_status)
+            failed_count = self._fallback_download_group(
+                dst_files, download_dir, log_info, log_error, set_status, session=session
+            )
             return krpdiff_name, "failed" if failed_count > 0 else "success"
 
         # 检查是否所有 dst 文件都已经是最新版本（跳过已完成的分组）
@@ -1045,6 +1074,15 @@ class IncrementalManager:
 
         # 从备份恢复
         if backup_path.exists() and not first_src_full.exists():
+            if not mutate_game:
+                set_status(t("源文件待恢复，回退下载 {count} 个文件", count=len(dst_files)))
+                log_warning(
+                    t(
+                        "源文件缺失且存在中断备份，预合并补丁不改游戏目录，回退下载 {count} 个文件",
+                        count=len(dst_files),
+                    )
+                )
+                return fallback_all()
             set_status(t("恢复中断文件"))
             try:
                 shutil.move(backup_path, first_src_full)
@@ -1069,7 +1107,7 @@ class IncrementalManager:
             output_dir.mkdir(parents=True, exist_ok=True)
 
             if self.run.applier == "krpatch" and self.run.krpatch_path is not None:
-                source_error = self._ensure_patch_sources(src_files)
+                source_error = self._ensure_patch_sources(src_files, mutate_game=mutate_game)
                 if source_error:
                     set_status(t("源文件不可用，回退下载 {count} 个文件", count=len(dst_files)))
                     log_warning(t("{error}，回退全量下载 {count} 个文件", error=source_error, count=len(dst_files)))
@@ -1123,7 +1161,7 @@ class IncrementalManager:
                 if dest_key in needs_fallback:
                     set_status(t("输出与官方校验不一致，回退下载 {index}/{count}", index=index, count=len(dst_files)))
                     log_warning(t("输出文件与官方 md5 不一致: {dest}, 回退下载", dest=dst_rel_path))
-                    if not self._download_full_file_to_stage(dst_info, staged_path, log_error):
+                    if not self._download_full_file_to_stage(dst_info, staged_path, log_error, session=session):
                         fail_count += 1
                         log_error(t("回退下载也失败: {dest}", dest=dst_rel_path))
                     continue
@@ -1131,7 +1169,7 @@ class IncrementalManager:
                 if not output_file.exists():
                     set_status(t("输出缺失，回退下载 {index}/{count}", index=index, count=len(dst_files)))
                     log_warning(t("输出文件未生成: {dest}, 回退下载", dest=dst_rel_path))
-                    if not self._download_full_file_to_stage(dst_info, staged_path, log_error):
+                    if not self._download_full_file_to_stage(dst_info, staged_path, log_error, session=session):
                         fail_count += 1
                         log_error(t("回退下载也失败: {dest}", dest=dst_rel_path))
                     continue
@@ -1142,7 +1180,7 @@ class IncrementalManager:
                     if not self._is_file_verified(output_file, int(dst_info["size"]), dst_info["md5"]):
                         set_status(t("输出校验失败，回退下载 {index}/{count}", index=index, count=len(dst_files)))
                         log_warning(t("输出文件校验失败: {dest}, 回退下载", dest=dst_rel_path))
-                        if not self._download_full_file_to_stage(dst_info, staged_path, log_error):
+                        if not self._download_full_file_to_stage(dst_info, staged_path, log_error, session=session):
                             fail_count += 1
                             log_error(t("回退下载也失败: {dest}", dest=dst_rel_path))
                         continue
@@ -1165,13 +1203,15 @@ class IncrementalManager:
         log_info,
         log_error,
         set_status: Callable[[str], None],
+        *,
+        session: Optional[DownloadSession] = None,
     ) -> int:
         """整组回退为完整文件下载，返回失败个数。"""
         failed_count = 0
         for index, dst_info in enumerate(dst_files, 1):
             set_status(t("回退下载 {index}/{count}", index=index, count=len(dst_files)))
             staged_path = self._get_staged_patch_path(download_dir, dst_info["dest"])
-            if not self._download_full_file_to_stage(dst_info, staged_path, log_error):
+            if not self._download_full_file_to_stage(dst_info, staged_path, log_error, session=session):
                 failed_count += 1
                 log_error(t("下载失败: {dest}", dest=dst_info["dest"]))
             else:
@@ -1183,6 +1223,8 @@ class IncrementalManager:
         dst_info: Dict,
         staged_path: Path,
         error_callback: Optional[Callable[[str], None]] = None,
+        *,
+        session: Optional[DownloadSession] = None,
     ) -> bool:
         """下载完整文件到指定缓存路径，不直接修改游戏目录"""
         dest = dst_info["dest"]
@@ -1213,6 +1255,7 @@ class IncrementalManager:
             expected_md5,
             error_callback=error_callback,
             suppress_success_log=True,
+            session=session,
         )
         if success:
             self.run.mark_staged_verified(dest)
@@ -1233,7 +1276,7 @@ class IncrementalManager:
         if forced not in ("", "auto", "krpatch"):
             logger.warning(t("未知的 WW_APPLIER={value}，按 auto 处理", value=forced))
 
-        krpatch = get_krpatch_path(self.cache_dir)
+        krpatch = get_krpatch_path(self.tool_cache_dir)
         if krpatch is not None:
             self.run.krpatch_path = krpatch
             return "krpatch"
@@ -1245,11 +1288,11 @@ class IncrementalManager:
         """统一容器/清单路径的比较键（都走 '/' 分隔的相对路径）。"""
         return _resource_rel_path(dest).as_posix()
 
-    def _ensure_patch_sources(self, src_files: List[Dict]) -> Optional[str]:
+    def _ensure_patch_sources(self, src_files: List[Dict], *, mutate_game: bool = True) -> Optional[str]:
         """krpatch 直接读游戏目录，动手前要确认真实源文件都在。
 
         返回 None 表示就绪；否则返回不能继续的原因（调用方整组回退全量下载）。
-        单文件分组的 .bak 恢复已在上面做过，这里补齐多文件分组的剩馀源文件。
+        mutate_game 为 False 时不从 .bak 恢复源文件，只返回缺失原因。
         """
         for src in src_files:
             rel_path = _resource_rel_path(src["dest"])
@@ -1259,6 +1302,8 @@ class IncrementalManager:
             backup = _backup_path(path)
             if not backup.exists():
                 return t("源文件缺失: {dest}", dest=src["dest"])
+            if not mutate_game:
+                return t("源文件缺失且存在中断备份: {dest}", dest=src["dest"])
             try:
                 shutil.move(backup, path)
             except OSError as e:
@@ -1696,16 +1741,17 @@ class IncrementalManager:
         url: str,
         dest: Path,
         expected_size: int,
-        expected_md5: str,
+        expected_md5: Optional[str],
         progress: Optional[Progress] = None,
         overall_task_id: Optional[TaskID] = None,
         error_callback: Optional[Callable[[str], None]] = None,
         suppress_success_log: bool = False,
+        session: Optional[DownloadSession] = None,
     ) -> bool:
         """下载单个文件并校验 MD5（大文件自动分段）；不给 progress 时不显示进度条。"""
         self.check_download_space([{"path": dest, "size": expected_size}])
 
-        def emit_error(msg: str):
+        def emit_error(msg: str) -> None:
             if error_callback:
                 error_callback(msg)
             elif progress is not None:
@@ -1713,8 +1759,16 @@ class IncrementalManager:
             else:
                 logger.error(msg)
 
-        if not download_single_file(url, dest, expected_size, progress, overall_task_id, expected_md5=expected_md5):
-            emit_error(t("下载失败 {name}", name=dest.name))
+        if not download_single_file(
+            url,
+            dest,
+            expected_size,
+            progress,
+            overall_task_id,
+            expected_md5=expected_md5,
+            log_error=emit_error,
+            session=session,
+        ):
             return False
         if not suppress_success_log:
             logger.info(t("修复成功: {name}", name=dest.name))

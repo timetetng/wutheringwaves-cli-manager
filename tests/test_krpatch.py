@@ -157,7 +157,7 @@ class KrpatchApplyTests(unittest.TestCase):
         timeout.start()
         self.addCleanup(timeout.stop)
 
-    def _record_fallback(self, engine, dst_info, staged_path, log_error):
+    def _record_fallback(self, engine, dst_info, staged_path, log_error, *, session=None):
         self.fallbacks.append(dst_info["dest"])
         staged_path.parent.mkdir(parents=True, exist_ok=True)
         staged_path.write_bytes(b"downloaded-full-file")
@@ -238,6 +238,45 @@ class KrpatchApplyTests(unittest.TestCase):
         self.assertEqual(self.fallbacks, [])
         self.assertFalse(backup.exists())
 
+    def test_staging_only_does_not_restore_backup_or_touch_game(self):
+        backup = self.game_path.with_suffix(self.game_path.suffix + ".bak")
+        self.game_path.rename(backup)
+        _, status = self.manager._apply_single_group(
+            self.group,
+            self.download_dir,
+            lambda _msg: None,
+            lambda _msg: None,
+            lambda _msg: None,
+            mutate_game=False,
+        )
+        self.assertEqual(status, "success")
+        self.assertEqual(self.fallbacks, [DST])
+        self.assertTrue(backup.exists())
+        self.assertFalse(self.game_path.exists())
+
+    def test_staging_only_does_not_restore_later_source_backup(self):
+        second_src = "Client/Content/HD/second.pak"
+        second_path = self.game / _resource_rel_path(second_src)
+        second_path.parent.mkdir(parents=True, exist_ok=True)
+        backup = second_path.with_suffix(second_path.suffix + ".bak")
+        backup.write_bytes(SRC_PAYLOAD)
+        group = {**self.group, "srcFiles": [file_item(SRC, SRC_PAYLOAD), file_item(second_src, SRC_PAYLOAD)]}
+        messages: list[str] = []
+        _, status = self.manager._apply_single_group(
+            group,
+            self.download_dir,
+            lambda _msg: None,
+            messages.append,
+            messages.append,
+            mutate_game=False,
+        )
+        self.assertEqual(status, "success")
+        self.assertEqual(self.fallbacks, [DST])
+        self.assertTrue(backup.exists())
+        self.assertFalse(second_path.exists())
+        self.assertFalse(self.marker.exists(), "源文件不完整时不应调用 krpatch")
+        self.assertTrue(any("源文件缺失且存在中断备份" in message for message in messages), messages)
+
     def test_timeout_falls_back(self):
         os.environ["FAKE_KRPATCH_MODE"] = "sleep"
         os.environ["WW_KRPATCH_TIMEOUT"] = "1"
@@ -290,6 +329,24 @@ class KrpatchSelectionTests(unittest.TestCase):
                 patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(False, "no wine")),
             ):
                 self.assertIsNone(manager._select_applier())
+
+    def test_pack_managers_share_tool_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp) / "game"
+            managers = [IncrementalManager(game, "cn", {}, "http://127.0.0.1:1/", pack) for pack in ("common", "sd")]
+            seen = []
+
+            def fake_get_krpatch(cache_dir):
+                seen.append(cache_dir)
+                return cache_dir / "krpatch"
+
+            with (
+                patch.dict(os.environ, {"WW_APPLIER": ""}),
+                patch("ww_manager.incremental.engine.get_krpatch_path", side_effect=fake_get_krpatch),
+            ):
+                for manager in managers:
+                    self.assertEqual(manager._select_applier(), "krpatch")
+            self.assertEqual(seen, [game / ".ww_manager/cache", game / ".ww_manager/cache"])
 
 
 if __name__ == "__main__":

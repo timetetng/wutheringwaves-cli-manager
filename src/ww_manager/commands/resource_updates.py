@@ -31,6 +31,7 @@ from ww_manager.base.paths import (
 )
 from ww_manager.base.paths import game_path as _game_path
 from ww_manager.base.verify import check_files
+from ww_manager.commands.incremental_reminder import load_schedule_hint, schedule_maintenance_text
 from ww_manager.game.official import select_incremental_bundle, version_is_downgrade
 from ww_manager.incremental import (
     ApplyStats,
@@ -463,7 +464,16 @@ class ResourceUpdater:
             plan["ready"] = True
             self.owner._write_local_json(PLAN, plan)
             if plan.get("predownload"):
-                logger.info(t("预下载完成；版本正式开放（维护结束）前请勿 apply"))
+                hint = load_schedule_hint(self.owner.game_folder, self.owner.server_type)
+                if hint is not None:
+                    logger.info(
+                        t(
+                            "预下载完成；维护时间 {time}，维护结束前请勿 apply",
+                            time=schedule_maintenance_text(hint),
+                        )
+                    )
+                else:
+                    logger.info(t("预下载完成；版本正式开放（维护结束）前请勿 apply"))
             return True
         except (OSError, WWError) as e:
             raise as_context(e, t("分包增量下载失败: {err}", err=e)) from e

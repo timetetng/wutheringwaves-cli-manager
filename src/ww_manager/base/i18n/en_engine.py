@@ -43,7 +43,6 @@ MESSAGES: dict[str, str] = {
     "无效的 Content-Range: {range}": "Invalid Content-Range: {range}",
     "下载失败 {name}: {e}": "Download failed {name}: {e}",
     "下载停滞：最近 {seconds} 秒只有 {rate} KiB/s，正在重建连接；本机网络与代理正常时，通常是 CDN 侧限速或线路中断": "Download stalled: only {rate} KiB/s in the last {seconds}s, reconnecting; with local network and proxy fine this is usually CDN rate limiting or a broken route",
-    "下载失败 {name}": "Download failed: {name}",
     # --- base/fs.py ---
     "源和目标不能是同一路径: {src}": "Source and destination are the same path: {src}",
     "这个路径是软链接，跳过: {path}": "Path is a symlink, skipping: {path}",
@@ -81,6 +80,10 @@ MESSAGES: dict[str, str] = {
     "所有连接都没有进展多久判定为卡住（秒）": "Seconds with no progress on any connection before it counts as stalled",
     "校验文件的并行度": "Parallelism for file verification",
     "应用增量包的并行度": "Parallelism for applying incremental packages",
+    "预下载时在下载期间并发预合并补丁并生成更新文件，不改游戏目录": (
+        "Merge patches concurrently while downloading during predownload to prepare update files "
+        "without touching the game directory"
+    ),
     "国际服切换的缓存策略：full 完整缓存，patch 补丁缓存，auto 按文件系统选择": (
         "Cache mode for global-server switches: full keeps complete caches, "
         "patch keeps patches only, auto picks from the filesystem"
@@ -297,6 +300,12 @@ MESSAGES: dict[str, str] = {
     "输出校验失败，回退下载 {index}/{count}": "Output verification failed; downloading {index}/{count} instead",
     "输出文件校验失败: {dest}, 回退下载": "Output file failed verification: {dest}; downloading instead",
     "修复文件校验失败: {dest}": "Repair file failed verification: {dest}",
+    "源文件待恢复，回退下载 {count} 个文件": "Source file needs recovery; downloading {count} files instead",
+    "源文件缺失且存在中断备份: {dest}": "Source file is missing with an interrupted backup: {dest}",
+    "源文件缺失且存在中断备份，预合并补丁不改游戏目录，回退下载 {count} 个文件": (
+        "Source file is missing with an interrupted backup; patch pre-merge does not touch the game "
+        "directory, downloading {count} files instead"
+    ),
     "修复成功: {dest}": "Repaired: {dest}",
     "修复失败: {dest}": "Repair failed: {dest}",
     "无法清理临时目录 {path}: {e}": "Cannot clean temporary directory {path}: {e}",
@@ -316,6 +325,9 @@ MESSAGES: dict[str, str] = {
     "完整文件 {done}/{total}": "{done}/{total} whole files",
     "下载资源 ({parts})": "Downloading ({parts})",
     "无需下载，所有增量更新资源已在本地就绪": "Nothing to download, all incremental resources are ready",
+    "[实验性] 可使用 'ww config incremental.pipeline_apply true' 开启预下载同时预合并补丁功能": (
+        "[Experimental] Run 'ww config incremental.pipeline_apply true' to merge patches while predownloading"
+    ),
     "待下载: {count} 个增量包 ({size} MB)": "To download: {count} packages ({size} MB)",
     "待下载完整文件: {count} 个 ({size} MB)": "Whole files to download: {count} ({size} MB)",
     "下载任务异常 {dest}: {e}": "Download task failed {dest}: {e}",
@@ -324,4 +336,19 @@ MESSAGES: dict[str, str] = {
     "下载完成: 增量包 {patch_done}/{patch_total}, 完整文件 {file_done}/{file_total}": "Download done: {patch_done}/{patch_total} packages, {file_done}/{file_total} whole files",
     "增量包下载完成: {done}/{total}": "Packages downloaded: {done}/{total}",
     "{tag}[bold cyan]应用增量包": "{tag}[bold cyan]Applying incremental packages",
+    "预合并补丁: {msg}": "patch pre-merge: {msg}",
+    "预检预合并补丁所需空间不足，本次只下载不预合并：{err}": (
+        "Not enough space for pre-merged patches; downloading only without pre-merging this time: {err}"
+    ),
+    "无法准备预合并补丁（{pack}），本次只下载：{err}": (
+        "Cannot prepare patch pre-merge ({pack}); downloading only this time: {err}"
+    ),
+    "已启用预合并补丁：{pack}（{count} 个差分组）": ("Patch pre-merge enabled for {pack} ({count} diff groups)"),
+    "预合并补丁异常 {dest}: {e}": "Patch pre-merge failed for {dest}: {e}",
+    "预合并补丁失败: {dest}；不影响下载，后续 --apply 会重试": (
+        "Patch pre-merge failed: {dest}; download is unaffected and --apply will retry"
+    ),
+    "预合并补丁失败 {count} 个，不影响下载；后续 --apply 会重试": (
+        "Patch pre-merge failed for {count} groups; download is unaffected and --apply will retry"
+    ),
 }

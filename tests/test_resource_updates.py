@@ -13,12 +13,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
+from settings_stub import stub_settings
 from typer.testing import CliRunner
 
+from ww_manager.base import settings
 from ww_manager.cli import app
 from ww_manager.commands import resource_updates as updates_module
 from ww_manager.commands.resource_updates import HISTORY, PLAN, PackIncrementalManager, ResourceUpdater
 from ww_manager.core import ConfigError, DiskSpaceError, NetworkError, WGameManager, WWError
+from ww_manager.game.schedule import ScheduleHint
 from ww_manager.game.tiers import TIER_UNFINISHED
 from ww_manager.incremental import engine as engine_module
 
@@ -85,6 +88,9 @@ class ResourceUpdateTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="ww-pack-update-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        pipeline_off = stub_settings(**{"incremental.pipeline_apply": False})
+        pipeline_off.start()
+        self.addCleanup(pipeline_off.stop)
         self.server.payloads = {}
         self.server.requested = []
         self.owner = WGameManager(self.root, "cn")
@@ -196,7 +202,15 @@ class ResourceUpdateTests(unittest.TestCase):
 
     def test_predownload_plan_uses_official_channel_when_formal_is_current(self):
         self.prepare_predownload()
-        self.assertTrue(self.updater.download())
+        with (
+            patch(
+                "ww_manager.commands.resource_updates.load_schedule_hint",
+                return_value=ScheduleHint("4.0", 0, 3600, None),
+            ),
+            self.assertLogs("WW_Manager", level="INFO") as logs,
+        ):
+            self.assertTrue(self.updater.download())
+        self.assertIn("维护时间 1970-01-01 08:00~09:00（UTC+8），维护结束前请勿 apply", "\n".join(logs.output))
         plan = self.read_json(PLAN)
         self.assertTrue(plan["predownload"])
         self.assertTrue(plan["ready"])
@@ -791,6 +805,153 @@ class ResourceUpdateTests(unittest.TestCase):
         self.assertEqual(calls[0][0:2], ("uhd", b"test-diff-transport"))
         self.assertEqual((self.root / destination("uhd")).read_bytes(), NEW)
         self.assertEqual((self.root / destination("hd")).read_bytes(), OLD)
+
+    def pipeline_enabled(self):
+        original = settings.get
+
+        def get(key):
+            return True if key == "incremental.pipeline_apply" else original(key)
+
+        return patch("ww_manager.incremental.scheduler.settings.get", side_effect=get)
+
+    def set_single_diff_index(self, diff_dest: str, transport: bytes) -> None:
+        self.server.payloads[f"/files/{diff_dest}"] = transport
+        self.set_index(
+            "uhd",
+            {
+                "resource": [file_item(diff_dest, transport)],
+                "groupInfos": [
+                    {
+                        "dest": diff_dest,
+                        "srcFiles": [file_item(destination("uhd"), OLD)],
+                        "dstFiles": [file_item(destination("uhd"), NEW)],
+                    }
+                ],
+            },
+        )
+
+    def simulate_patch(self, calls):
+        def apply_patch(engine, krpdiff, output, sources, **kwargs):
+            calls.append((engine.pack_name, krpdiff.read_bytes()))
+            target = output / destination("uhd")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(NEW)
+            return True
+
+        return apply_patch
+
+    def test_pipeline_prepares_staging_during_download_without_touching_game(self):
+        diff_dest = "update.krpdiff"
+        transport = b"test-diff-transport"
+        self.set_single_diff_index(diff_dest, transport)
+        calls = []
+
+        with (
+            self.pipeline_enabled(),
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch.object(PackIncrementalManager, "_run_hpatchz", autospec=True, side_effect=self.simulate_patch(calls)),
+        ):
+            self.assertTrue(self.updater.download())
+
+        self.assertEqual(calls, [("uhd", transport)])
+        self.assertEqual((self.root / destination("uhd")).read_bytes(), OLD, "预下载不能修改游戏目录")
+        plan = self.read_json(PLAN)
+        self.assertTrue(plan["ready"])
+        engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
+        staged = engine._get_staged_patch_path(engine.download_dir, destination("uhd"))
+        self.assertEqual(staged.read_bytes(), NEW)
+        krpdiff = engine.download_dir / diff_dest
+        self.assertEqual(krpdiff.read_bytes(), transport, "apply 前保留 krpdiff")
+
+        calls.clear()
+        with (
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch.object(PackIncrementalManager, "_run_hpatchz", autospec=True, side_effect=self.simulate_patch(calls)),
+        ):
+            self.assertTrue(self.updater.apply())
+        self.assertEqual(calls, [], "apply 应复用已校验的 staging 输出")
+        self.assertEqual((self.root / destination("uhd")).read_bytes(), NEW)
+        self.assertFalse(krpdiff.exists(), "apply 完成后清理 krpdiff")
+
+    def test_pipeline_staging_failure_warns_but_keeps_download_ready(self):
+        diff_dest = "update.krpdiff"
+        transport = b"test-diff-transport"
+        self.set_single_diff_index(diff_dest, transport)
+        del self.server.payloads[f"/files/{destination('uhd')}"]
+        with (
+            self.pipeline_enabled(),
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch.object(PackIncrementalManager, "_run_hpatchz", autospec=True, return_value=False),
+        ):
+            with self.assertNoLogs("WW_Manager", level="ERROR"), self.assertLogs("WW_Manager", level="WARNING") as logs:
+                self.assertTrue(self.updater.download())
+        self.assertIn("预合并补丁失败", "\n".join(logs.output))
+        self.assertTrue(self.read_json(PLAN)["ready"])
+        self.assertEqual((self.root / destination("uhd")).read_bytes(), OLD)
+
+    def test_pipeline_skips_staging_when_space_check_fails(self):
+        diff_dest = "update.krpdiff"
+        transport = b"test-diff-transport"
+        self.set_single_diff_index(diff_dest, transport)
+        original = self.owner._check_download_space
+
+        def check(tasks, force_space=False):
+            if any("krpdiff_temp" in str(task.get("path", "")) for task in tasks):
+                raise DiskSpaceError("staging space shortage")
+            return original(tasks, force_space)
+
+        with (
+            self.pipeline_enabled(),
+            patch.object(self.owner, "_check_download_space", side_effect=check),
+            patch(
+                "ww_manager.incremental.engine.check_hpatchz_requirements",
+                side_effect=AssertionError("空间不足不应初始化补丁器"),
+            ),
+        ):
+            with self.assertLogs("WW_Manager", level="WARNING") as logs:
+                self.assertTrue(self.updater.download())
+        self.assertIn("空间不足", "\n".join(logs.output))
+        plan = self.read_json(PLAN)
+        engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
+        self.assertFalse(engine._get_staged_patch_path(engine.download_dir, destination("uhd")).exists())
+        self.assertEqual((self.root / destination("uhd")).read_bytes(), OLD)
+
+    def test_pipeline_disabled_shows_experimental_hint(self):
+        diff_dest = "update.krpdiff"
+        transport = b"test-diff-transport"
+        self.set_single_diff_index(diff_dest, transport)
+        with self.assertLogs("WW_Manager", level="INFO") as logs:
+            self.assertTrue(self.updater.download())
+        self.assertIn("[实验性]", "\n".join(logs.output))
+        with self.assertLogs("WW_Manager", level="INFO") as logs:
+            self.assertTrue(self.updater.download())
+        self.assertIn("[实验性]", "\n".join(logs.output))
+
+    def test_pipeline_stages_cached_diff_when_download_has_no_pending_jobs(self):
+        diff_dest = "update.krpdiff"
+        transport = b"test-diff-transport"
+        self.set_single_diff_index(diff_dest, transport)
+        self.assertTrue(self.updater.download())
+        plan = self.read_json(PLAN)
+        engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
+        staged = engine._get_staged_patch_path(engine.download_dir, destination("uhd"))
+        self.assertFalse(staged.exists())
+
+        calls = []
+
+        with (
+            self.pipeline_enabled(),
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch.object(PackIncrementalManager, "_run_hpatchz", autospec=True, side_effect=self.simulate_patch(calls)),
+        ):
+            self.assertTrue(self.updater.download())
+        self.assertEqual(calls, [("uhd", transport)])
+        self.assertEqual(staged.read_bytes(), NEW)
+        self.assertEqual((self.root / destination("uhd")).read_bytes(), OLD)
 
     def prepare_bilibili(self):
         self.owner.server_type = "bilibili"

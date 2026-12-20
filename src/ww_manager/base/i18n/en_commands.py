@@ -131,6 +131,7 @@ MESSAGES: dict[str, str] = {
     "无对应缓存的切换补丁": "Switch patches without matching cache",
     "未应用的计划与分包": "Pending plans and pack transfers",
     "已应用的更新历史": "Applied update history",
+    "共享补丁器缓存": "Shared patch tool cache",
     "{tier} · {name}": "{tier} · {name}",
     "md5 摘要缓存": "md5 digest cache",
     "切换暂存目录": "Switch staging directory",
@@ -150,8 +151,8 @@ MESSAGES: dict[str, str] = {
         "Each server's full local files, plus the switch patches that touch them"
     ),
     "下载与计划缓存": "Download and plan cache",
-    "未应用的计划与分包传输缓存、已应用的更新历史": (
-        "Pending plans and pack transfer caches, plus applied update history"
+    "未应用的计划与分包传输缓存、已应用的更新历史与共享补丁器缓存": (
+        "Pending plans and pack transfer caches, applied update history, and shared patch tool caches"
     ),
     "画质档位": "Quality tiers",
     "已安装档位的内容目录、摘要与安装登记": "Installed tier content directories, digests and install records",
@@ -263,6 +264,9 @@ MESSAGES: dict[str, str] = {
     ),
     "预下载完成；版本正式开放（维护结束）前请勿 apply": (
         "Predownload finished; do not apply and do not start the game before the version is released (maintenance ends)"
+    ),
+    "预下载完成；维护时间 {time}，维护结束前请勿 apply": (
+        "Predownload finished; maintenance time is {time}; do not apply before maintenance ends"
     ),
     "分包增量下载失败: {err}": "Pack incremental download failed: {err}",
     "{name} 源版本已改变，拒绝应用旧计划: {current}": (

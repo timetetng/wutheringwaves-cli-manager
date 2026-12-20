@@ -7,6 +7,7 @@ import unittest
 from io import StringIO
 from types import SimpleNamespace
 from typing import cast
+from unittest.mock import patch
 
 from rich.console import Console
 from rich.progress import Progress, Task, TextColumn
@@ -14,6 +15,7 @@ from rich.progress import Progress, Task, TextColumn
 from ww_manager.ui.console import console as shared_console
 from ww_manager.ui.logging import ConsoleLogHandler, render_log, setup_logging
 from ww_manager.ui.progress import (
+    StageActivityTracker,
     WaitingSpeedColumn,
     create_apply_progress,
     create_download_progress,
@@ -234,6 +236,39 @@ class ProgressConsoleTests(unittest.TestCase):
         with self.assertLogs("WW_Manager", level="WARNING") as logs:
             emit_progress_log(None, "WARNING", "无进度条时的告警")
         self.assertIn("无进度条时的告警", "\n".join(logs.output))
+
+    def test_download_progress_keeps_stage_summary_and_active_rows(self) -> None:
+        buffer = StringIO()
+        console = Console(file=buffer, force_terminal=False, color_system=None, width=140)
+        with patch("ww_manager.ui.progress.shared_console", console):
+            progress = create_download_progress(transient=False)
+        progress.add_task("下载资源 (增量包 1/2)", total=100, completed=50, kind="download_overall")
+        progress.add_task("update_common.krpdiff", total=100, completed=10)
+        tracker = StageActivityTracker(progress, 2)
+        key = ("common", "update_common.krpdiff")
+        tracker.update_group(key, "common", "update_common.krpdiff", "缓存输出 1/1")
+        progress.add_task("pakchunk0-Windows.pak", total=100, completed=20)
+        tracker.update_summary(done=1, failed=0, running=1, queued=0)
+        console.print(progress.make_tasks_table(progress.tasks))
+        lines = [line.strip() for line in buffer.getvalue().splitlines()]
+        download_line = next(i for i, line in enumerate(lines) if "下载资源" in line)
+        summary_line = next(i for i, line in enumerate(lines) if "预合并补丁" in line)
+        file_line = next(i for i, line in enumerate(lines) if line.startswith("update_common.krpdiff"))
+        second_file_line = next(i for i, line in enumerate(lines) if line.startswith("pakchunk0-Windows.pak"))
+        group_line = next(i for i, line in enumerate(lines) if "common/update_common" in line)
+        self.assertLess(download_line, summary_line)
+        self.assertLess(summary_line, file_line)
+        self.assertLess(file_line, second_file_line)
+        self.assertLess(second_file_line, group_line)
+        summary = next(line for line in lines if "预合并补丁" in line)
+        self.assertIn("合并中 1", summary)
+        self.assertIn("1/2", summary)
+        group = next(line for line in lines if "common/update_common" in line)
+        self.assertIn("缓存输出 1/1", group)
+
+        tracker.finish_group(key)
+        self.assertEqual(tracker.active, {})
+        progress.remove_task(tracker.summary_task)
 
 
 if __name__ == "__main__":
