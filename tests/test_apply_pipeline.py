@@ -21,11 +21,13 @@ from unittest.mock import patch
 from rich.console import Console
 from rich.progress import Progress
 
+from ww_manager.base.download import DownloadSession, default_session
 from ww_manager.base.errors import IncrementalError
 from ww_manager.base.paths import INDEX_FILE, LAUNCHER_CONFIG, VERSION_INFO
 from ww_manager.incremental import _resource_rel_path
 from ww_manager.incremental.engine import IncrementalManager
 from ww_manager.incremental.run import ApplyStats
+from ww_manager.incremental.scheduler import StagingPipeline
 
 PATCH_NAME = "3.7.0_3.8.0_group_7_1720000000000.krpdiff"
 SRC = "Client/Content/HD/data.pak"  # 完整资源（补丁的输入）
@@ -179,6 +181,44 @@ class ApplyPipelineTests(unittest.TestCase):
         stats = ApplyStats()
         self.assertTrue(self.apply(stats, label="hd"))
         self.assertEqual(stats.packs, ["hd"])
+
+    def test_fallback_download_forwards_pipeline_session(self):
+        self.manager.prepare_apply()
+        group = self.manager.get_group_infos()[0]
+        (self.game / _resource_rel_path(SRC)).write_bytes(b"wrong")
+        session = DownloadSession()
+
+        with patch.object(self.manager, "_download_full_file_to_stage", return_value=False) as download:
+            result = self.manager._apply_single_group(
+                group,
+                self.download_dir,
+                lambda _msg: None,
+                lambda _msg: None,
+                lambda _msg: None,
+                mutate_game=False,
+                session=session,
+            )
+
+        self.assertEqual(result[1], "failed")
+        self.assertIs(download.call_args.kwargs["session"], session)
+
+    def test_download_and_verify_forwards_session(self):
+        session = DownloadSession()
+        dest = self.download_dir / "fallback.bin"
+        with patch("ww_manager.incremental.engine.download_single_file", return_value=True) as download:
+            self.assertTrue(
+                self.manager._download_and_verify("http://example.invalid/file", dest, 1, None, session=session)
+            )
+        self.assertIs(download.call_args.kwargs["session"], session)
+
+    def test_staging_pipeline_owns_cancellable_download_session(self):
+        pipeline = StagingPipeline([])
+        self.assertIsNot(pipeline.session, default_session)
+        pipeline.cancel()
+        self.assertTrue(pipeline.session.cancelled())
+        pipeline.session.enter()
+        self.assertTrue(pipeline.session.cancelled())
+        pipeline.session.exit()
 
     def test_missing_output_fails_without_touching_the_game(self):
         # 让 krpatch 的产物被丢弃、staging 也没有可复用输出

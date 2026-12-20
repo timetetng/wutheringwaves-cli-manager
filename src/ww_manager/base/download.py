@@ -615,6 +615,7 @@ def download_single_file(
     chunk_infos: Optional[List[dict]] = None,
     on_verified: Optional[Callable[[Path, str], None]] = None,
     session: Optional[DownloadSession] = None,
+    log_error: Optional[Callable[[str], None]] = None,
 ) -> bool:
     """
     下载单个文件，支持断点续传和进度显示
@@ -633,11 +634,13 @@ def download_single_file(
         chunk_infos: 可选的 chunkInfos；目标文件已存在但不合格时只重取坏块
         on_verified: 落盘后回调 (dest, md5)，把刚算过的摘要交给调用方，避免再读一遍
         session: 下载会话，提供取消标志、连接预算与分段参数；默认使用全局 session
+        log_error: 失败日志回调；默认直接记录 error 级日志
 
     Returns:
         是否成功
     """
     session = session or default_session
+    emit_error = log_error or logger.error
     dest.parent.mkdir(parents=True, exist_ok=True)
     session.enter()
 
@@ -730,7 +733,7 @@ def download_single_file(
             if expected_size > 0:
                 return True
             # 大小与摘要都不知道时无法判断完整性，不能拿存在当成功。
-            logger.error(t("{name} 下载大小与摘要均未知，拒绝使用无法校验的文件", name=dest.name))
+            emit_error(t("{name} 下载大小与摘要均未知，拒绝使用无法校验的文件", name=dest.name))
             return False
         digest = verify.safe_file_md5(temp_file)
         if digest is None:
@@ -855,7 +858,7 @@ def download_single_file(
                 if isinstance(e, DownloadStalled):
                     note_stall(str(e))
                 if attempt == 2:
-                    logger.error(t("下载失败 {name}: {e}", name=dest.name, e=e))
+                    emit_error(t("下载失败 {name}: {e}", name=dest.name, e=e))
                     return False
                 time.sleep(1 + attempt)
     finally:

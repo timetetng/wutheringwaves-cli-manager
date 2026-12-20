@@ -115,6 +115,12 @@ OPTIONS: Tuple[Option, ...] = (
     Option("verify.workers", INT, 8, env="WWM_VERIFY_WORKERS", minimum=1, maximum=32, description="校验文件的并行度"),
     Option("apply.workers", INT, 4, env="WWM_APPLY_WORKERS", minimum=1, maximum=16, description="应用增量包的并行度"),
     Option(
+        "incremental.pipeline_apply",
+        BOOL,
+        False,
+        description="预下载时在下载期间并发预合并补丁并生成更新文件，不改游戏目录",
+    ),
+    Option(
         "checkout.cache_mode",
         ENUM,
         "full",

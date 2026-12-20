@@ -61,6 +61,26 @@ class CleanTargetTests(unittest.TestCase):
                     (self.root / relative).resolve(),
                 )
 
+    def test_download_targets_include_shared_patch_tools(self):
+        for name in ("krpatch", "krpatch.version", "hpatchz.exe"):
+            self.put(f".ww_manager/cache/{name}", b"tool")
+        self.put(".ww_manager/cache/packs/common/krpatch", b"old")
+
+        targets = {target.key: target for target in clean.download_targets(self.root)}
+
+        self.assertEqual(
+            sorted(path.relative_to(self.root).as_posix() for path in targets["cache:tools"].paths),
+            [
+                ".ww_manager/cache/hpatchz.exe",
+                ".ww_manager/cache/krpatch",
+                ".ww_manager/cache/krpatch.version",
+            ],
+        )
+        self.assertTrue(any("cache/packs" in path.as_posix() for path in targets["download:history"].paths))
+        clean.remove_target(self.root, targets["cache:tools"])
+        self.assertFalse((self.tool / "cache/krpatch").exists())
+        self.assertFalse((self.tool / "cache/hpatchz.exe").exists())
+
     def test_server_targets_group_delta_by_side(self):
         for server in ("cn", "bilibili", "global"):
             self.put(f".ww_manager/diff_cache/{server}/Client/Content/Paks/a.pak")

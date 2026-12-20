@@ -47,7 +47,7 @@ CATEGORY_ORDER = (CATEGORY_SERVERS, CATEGORY_DOWNLOADS, CATEGORY_TIERS, CATEGORY
 # 类别标题与一句说明，菜单文案唯一来源。
 CATEGORY_LABELS: Dict[str, Tuple[str, str]] = {
     CATEGORY_SERVERS: ("服务器差异缓存", "各服在本地的完整文件，以及涉及它的切换补丁"),
-    CATEGORY_DOWNLOADS: ("下载与计划缓存", "未应用的计划与分包传输缓存、已应用的更新历史"),
+    CATEGORY_DOWNLOADS: ("下载与计划缓存", "未应用的计划与分包传输缓存、已应用的更新历史与共享补丁器缓存"),
     CATEGORY_TIERS: ("画质档位", "已安装档位的内容目录、摘要与安装登记"),
     CATEGORY_DIGEST: ("摘要缓存", "文件 md5 记录，删除后下次校验重新计算"),
     CATEGORY_TEMPS: ("临时文件", "中断遗留的暂存文件"),
@@ -74,6 +74,14 @@ CLEANUP_UNINSTALL = "uninstall"  # 只有一个服时，删它等于卸载游戏
 _DELTA_MANIFEST_VERSION = "version"
 _DIGEST_PREFIX = "md5_cache"
 _DIGEST_SUFFIX = ".json"
+_SHARED_TOOL_FILES = (
+    "krpatch",
+    "krpatch.exe",
+    "krpatch.download",
+    "krpatch.exe.download",
+    "krpatch.version",
+    "hpatchz.exe",
+)
 
 # 允许整目录删除的托管路径前缀。
 _REMOVABLE_PREFIXES = (SERVER_DIFF_CACHE_DIR, INCREMENTAL_DIR, CACHE_DIR)
@@ -294,11 +302,20 @@ def server_targets(game_dir: Path, active_server: Optional[str] = None) -> List[
 
 
 def download_targets(game_dir: Path) -> List[CleanTarget]:
-    """未应用的计划与分包、已应用的历史记录分两组。"""
-    return [
+    """未应用的计划与分包、已应用的历史记录与共享补丁器缓存分组。"""
+    targets = [
         CleanTarget("download:pending", t("未应用的计划与分包"), (game_dir / INCREMENTAL_DIR,)),
         CleanTarget("download:history", t("已应用的更新历史"), (game_dir / CACHE_DIR / PACKS_SUBDIR,)),
     ]
+    cache_dir = game_dir / CACHE_DIR
+    tool_paths = []
+    for name in _SHARED_TOOL_FILES:
+        path = cache_dir / name
+        if path.exists():
+            tool_paths.append(path)
+    if tool_paths:
+        targets.append(CleanTarget("cache:tools", t("共享补丁器缓存"), tuple(tool_paths)))
+    return targets
 
 
 def tier_target(game_dir: Path, tier: str) -> CleanTarget:

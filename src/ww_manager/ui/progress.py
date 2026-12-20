@@ -4,7 +4,7 @@ import logging
 import time
 from pathlib import Path
 from queue import Empty, Queue
-from typing import Dict, Optional
+from typing import Any, Dict, Iterable, NamedTuple, Optional
 
 from rich.progress import (
     BarColumn,
@@ -20,6 +20,7 @@ from rich.progress import (
     TransferSpeedColumn,
 )
 from rich.progress_bar import ProgressBar
+from rich.table import Column, Table
 from rich.text import Text
 
 from ww_manager.base.i18n import t
@@ -83,15 +84,129 @@ class WaitingSpeedColumn(TransferSpeedColumn):
         return super().render(task)
 
 
+KIND_DOWNLOAD_OVERALL = "download_overall"
+KIND_STAGE_OVERALL = "stage_overall"
+KIND_STAGE_GROUP = "stage_group"
+
+
+class _TaskRenderStyle(NamedTuple):
+    order: int
+    bar: str
+    percent: bool
+    download_bytes: bool
+    show_count: bool
+    speed: bool
+    remaining: bool
+    spinner: bool
+
+
+_DOWNLOAD_STYLE = _TaskRenderStyle(2, "download", True, True, False, True, True, False)
+_TASK_STYLES = {
+    KIND_DOWNLOAD_OVERALL: _TaskRenderStyle(0, "download", True, True, False, True, True, False),
+    KIND_STAGE_OVERALL: _TaskRenderStyle(1, "stage", False, False, True, False, False, False),
+    KIND_STAGE_GROUP: _TaskRenderStyle(3, "hidden", False, False, False, False, False, True),
+}
+
+
+def _task_style(task: Task) -> _TaskRenderStyle:
+    kind = task.fields.get("kind")
+    if isinstance(kind, str):
+        return _TASK_STYLES.get(kind, _DOWNLOAD_STYLE)
+    return _DOWNLOAD_STYLE
+
+
+class DownloadTaskProgress(RainbowTaskProgress):
+    """下载任务的稳定排序：总下载与预合并汇总固定在上方，动态明细在下方。"""
+
+    def make_tasks_table(self, tasks: Iterable[Task]) -> Table:
+        ordered = sorted(tasks, key=lambda task: _task_style(task).order)
+        return super().make_tasks_table(ordered)
+
+
+class DownloadDescriptionColumn(ProgressColumn):
+    """右侧对齐描述；预合并组行在描述前紧贴 spinner。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.spinner = SpinnerColumn("dots")
+
+    def render(self, task: Task) -> Text:
+        text = Text.from_markup(str(task.description))
+        if _task_style(task).spinner:
+            spinner = self.spinner.render(task)
+            if isinstance(spinner, Text):
+                return Text.assemble(spinner, " ", text)
+        return text
+
+    def get_table_column(self) -> Column:
+        return Column(no_wrap=True, justify="right")
+
+
+class StageAwareBarColumn(ProgressColumn):
+    """下载任务用彩虹条，预合并汇总条用绿色，组状态行不占条。"""
+
+    def __init__(self, bar_width: int = 40) -> None:
+        super().__init__()
+        self.download = RainbowBarColumn(bar_width=bar_width)
+        self.stage = BarColumn(bar_width=bar_width, complete_style="green", finished_style="green")
+
+    def render(self, task: Task) -> ProgressBar | Text:
+        style = _task_style(task)
+        if style.bar == "hidden":
+            return Text("")
+        if style.bar == "stage":
+            return self.stage.render(task)
+        return self.download.render(task)
+
+
+class StageAwarePercentageColumn(ProgressColumn):
+    """下载任务显示百分比，预合并任务不显示。"""
+
+    def render(self, task: Task) -> Text:
+        if not _task_style(task).percent or task.total is None:
+            return Text("")
+        return Text(f"{task.percentage or 0:>3.1f}%", style="progress.percentage")
+
+
+class StageAwareDownloadColumn(DownloadColumn):
+    """下载任务显示字节，预合并汇总显示已完成组数。"""
+
+    def render(self, task: Task) -> Text:
+        style = _task_style(task)
+        if style.show_count:
+            return Text(f"{int(task.completed)}/{int(task.total or 0)}", style="progress.percentage")
+        if not style.download_bytes:
+            return Text("")
+        return super().render(task)
+
+
+class StageAwareSpeedColumn(WaitingSpeedColumn):
+    """预合并任务不显示下载速度。"""
+
+    def render(self, task: Task) -> Text:
+        if not _task_style(task).speed:
+            return Text("")
+        return super().render(task)
+
+
+class StageAwareRemainingColumn(TimeRemainingColumn):
+    """预合并任务不显示下载剩余时间。"""
+
+    def render(self, task: Task) -> Text:
+        if not _task_style(task).remaining:
+            return Text("")
+        return super().render(task)
+
+
 def create_download_progress(transient: bool = True) -> Progress:
     """创建下载进度条"""
-    return RainbowTaskProgress(
-        TextColumn("{task.description}", justify="right"),
-        RainbowBarColumn(bar_width=40),
-        "[progress.percentage]{task.percentage:>3.1f}%",
-        DownloadColumn(),
-        WaitingSpeedColumn(),
-        TimeRemainingColumn(),
+    return DownloadTaskProgress(
+        DownloadDescriptionColumn(),
+        StageAwareBarColumn(bar_width=40),
+        StageAwarePercentageColumn(),
+        StageAwareDownloadColumn(),
+        StageAwareSpeedColumn(),
+        StageAwareRemainingColumn(),
         expand=True,
         transient=transient,
         console=shared_console,
@@ -139,28 +254,51 @@ class ApplyCountColumn(ProgressColumn):
         return Text(f"({int(task.completed)}/{int(task.total)})")
 
 
+def _resource_label(dest: Optional[str]) -> str:
+    return Path(dest).stem if dest else t("未知")
+
+
 def group_description(dest: Optional[str], stage: Optional[str] = None, color: str = "cyan") -> str:
-    label = Path(dest).stem if dest else "unknown"
+    label = _resource_label(dest)
     if stage:
         return f"[{color}]{label}[/{color}] [dim]{stage}[/dim]"
     return f"[{color}]{label}[/{color}]"
 
 
-class GroupActivityTracker:
+class _ActivityTracker:
+    """活跃子任务的颜色分配与任务表生命周期。"""
+
+    def __init__(self, progress: Progress) -> None:
+        self.progress = progress
+        self.active: Dict[Any, TaskID] = {}
+        self.color_map: Dict[Any, int] = {}
+        self.counter = 0
+
+    def _color(self, key: Any) -> str:
+        return RAINBOW_COLORS[self.color_map.get(key, 0) % len(RAINBOW_COLORS)]
+
+    def _finish(self, key: Any) -> None:
+        task_id = self.active.pop(key, None)
+        self.color_map.pop(key, None)
+        if task_id is not None:
+            self.progress.remove_task(task_id)
+
+    def close(self) -> None:
+        for task_id in list(self.active.values()):
+            self.progress.remove_task(task_id)
+        self.active.clear()
+        self.color_map.clear()
+
+
+class GroupActivityTracker(_ActivityTracker):
     """把工作线程上报的进度事件翻译成 Rich 子任务；多个分包共用一份，避免颜色与任务号冲突。"""
 
-    def __init__(self, progress: Progress):
-        self.progress = progress
+    def __init__(self, progress: Progress) -> None:
+        super().__init__(progress)
         self.events: Queue = Queue()
-        self.active: Dict[str, TaskID] = {}
-        self.color_map: Dict[str, int] = {}
-        self.counter = 0
 
     def push(self, kind: str, target: Optional[str], msg: Optional[str] = None) -> None:
         self.events.put((kind, target, msg))
-
-    def _color(self, target: str) -> str:
-        return RAINBOW_COLORS[self.color_map.get(target, 0) % len(RAINBOW_COLORS)]
 
     def drain(self) -> None:
         while True:
@@ -182,18 +320,59 @@ class GroupActivityTracker:
             elif kind == "log":
                 emit_progress_log(self.progress, target, msg)
             elif kind == "finish":
-                task_id = self.active.pop(target, None)
-                self.color_map.pop(target, None)
-                if task_id is not None:
-                    self.progress.remove_task(task_id)
+                self._finish(target)
 
     def close(self) -> None:
         """兜底清理仍显示的子任务，避免异常路径残留。"""
         self.drain()
-        for task_id in list(self.active.values()):
-            self.progress.remove_task(task_id)
-        self.active.clear()
-        self.color_map.clear()
+        super().close()
+
+
+def stage_group_description(pack: str, dest: str, status: str, color: str = "cyan") -> str:
+    label = _resource_label(dest)
+    name = f"[dim]{pack}/[/dim][{color}]{label}[/{color}]" if pack else f"[{color}]{label}[/{color}]"
+    return f"{name} [dim]{status}[/dim]" if status else name
+
+
+class StageActivityTracker(_ActivityTracker):
+    """把预合并总进度与每个活跃组的实时状态画到下载进度条下方。"""
+
+    def __init__(self, progress: Progress, total: int) -> None:
+        super().__init__(progress)
+        self.summary_task = progress.add_task(t("预合并补丁"), total=total, completed=0, kind=KIND_STAGE_OVERALL)
+
+    def update_summary(self, done: int, failed: int, running: int, queued: int) -> None:
+        parts = []
+        if running:
+            parts.append(t("合并中 {count}", count=running))
+        if queued:
+            parts.append(t("排队 {count}", count=queued))
+        if failed:
+            parts.append(t("失败 {count}", count=failed))
+        description = t("预合并补丁")
+        if parts:
+            description += t("（{parts}）", parts=t("，").join(parts))
+        self.progress.update(self.summary_task, completed=done, description=description)
+
+    def update_group(self, key: Any, pack: str, dest: str, status: str) -> None:
+        task_id = self.active.get(key)
+        if task_id is None:
+            self.color_map[key] = self.counter
+            self.counter += 1
+            task_id = self.progress.add_task(
+                stage_group_description(pack, dest, status, self._color(key)),
+                total=None,
+                kind=KIND_STAGE_GROUP,
+            )
+            self.active[key] = task_id
+        else:
+            self.progress.update(
+                task_id,
+                description=stage_group_description(pack, dest, status, self._color(key)),
+            )
+
+    def finish_group(self, key: Any) -> None:
+        self._finish(key)
 
 
 def create_apply_progress() -> Progress:

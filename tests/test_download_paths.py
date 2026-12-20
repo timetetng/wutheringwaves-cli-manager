@@ -220,6 +220,10 @@ class DownloadPathTests(unittest.TestCase):
         self.assertFalse(inc._download_and_verify(url, bad, len(BIG), "0" * 32))
         self.assertFalse(bad.exists(), "校验失败的完整文件不得留在正式路径")
 
+        no_md5 = self.game / "complete-no-md5.pak"
+        self.assertTrue(inc._download_and_verify(url, no_md5, len(BIG), None))
+        self.assertEqual(no_md5.read_bytes(), BIG)
+
     def test_incremental_orchestration_end_to_end(self):
         """ww incremental 编排层：增量包与完整文件同批下载到缓存目录。"""
         patch_name = "Client/Content/Paks/group0.krpdiff"

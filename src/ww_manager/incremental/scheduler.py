@@ -3,19 +3,27 @@
 - run_apply_jobs —— 应用阶段的线程池，作业为 (engine, group)。
 - DownloadBatch —— 一条命令里的全部待下载资源（common + 画质包），
   共用一条进度条与一个线程池。
+- StagingPipeline —— 下载期间并发生成 staging 输出的可选流水线。
 """
 
+from __future__ import annotations
+
 import logging
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from pathlib import Path
+from queue import Empty, Queue
+from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Sequence, Union
 
 from rich.progress import Progress, TaskID
 
 from ww_manager.base import settings
-from ww_manager.base.download import cancel_downloads
+from ww_manager.base.download import DownloadSession, cancel_downloads
+from ww_manager.base.errors import DiskSpaceError, WWError
 from ww_manager.base.i18n import t
 from ww_manager.ui.progress import (
+    KIND_DOWNLOAD_OVERALL,
     GroupActivityTracker,
+    StageActivityTracker,
     create_download_progress,
     emit_progress_log,
 )
@@ -107,6 +115,265 @@ def run_apply_jobs(
     return results
 
 
+class _DownloadJob(NamedTuple):
+    engine: "IncrementalManager"
+    kind: str
+    dest: str
+    path: Path
+    size: int
+    url: str
+    expected_md5: Optional[str]
+
+
+class _DownloadOutcome(NamedTuple):
+    engine: "IncrementalManager"
+    kind: str
+    dest: str
+
+
+class _StageStatus(NamedTuple):
+    key: tuple[str, str]
+    pack: str
+    dest: str
+    msg: str
+
+
+class _StageLog(NamedTuple):
+    msg: str
+
+
+def _download_jobs(pairs: Sequence[tuple["IncrementalManager", Dict[str, Any]]]) -> List[_DownloadJob]:
+    jobs: List[_DownloadJob] = []
+    for engine, plan in pairs:
+        for group, path, url, size, md5 in plan["patch_jobs"]:
+            dest = group.get("dest") or ""
+            jobs.append(_DownloadJob(engine, "patch", dest, path, int(size) if size else 0, url, md5))
+        for task in plan["complete_jobs"]:
+            jobs.append(
+                _DownloadJob(
+                    engine,
+                    "complete",
+                    task["dest"],
+                    task["path"],
+                    int(task.get("size") or 0),
+                    task["url"],
+                    task["md5"],
+                )
+            )
+    return jobs
+
+
+def _download_space_tasks(pairs: Sequence[tuple["IncrementalManager", Dict[str, Any]]]) -> List[dict]:
+    return [{"path": job.path, "size": job.size or None} for job in _download_jobs(pairs)]
+
+
+class _PipelineDownloadSession(DownloadSession):
+    """预合并阶段独立下载会话：取消后不会被后续 enter 清除。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._stopped = False
+
+    def cancel(self) -> None:
+        self._stopped = True
+        super().cancel()
+
+    def enter(self) -> None:
+        super().enter()
+        if self._stopped:
+            super().cancel()
+
+
+class StagingPipeline:
+    """在下载期间并发生成 staging 输出的流水线，只修改下载缓存，不改游戏目录。"""
+
+    def __init__(self, pairs: Sequence[tuple["IncrementalManager", Dict[str, Any]]]):
+        self.pairs = pairs
+        self.session = _PipelineDownloadSession()
+        self.groups: Dict["IncrementalManager", Dict[str, Dict]] = {}
+        self.total = 0
+        self.done = 0
+        self.failed = 0
+        self.progress: Optional[Progress] = None
+        self.view: Optional[StageActivityTracker] = None
+        self.executor: Optional[ThreadPoolExecutor] = None
+        self.futures: Dict[Any, tuple["IncrementalManager", str]] = {}
+        self.messages: "Queue[Union[_StageStatus, _StageLog]]" = Queue()
+        self.scheduled: set[tuple[str, str]] = set()
+
+    def prepare(self) -> None:
+        """预检空间并初始化各分包的补丁器；不可用时记录警告并保持空流水线。"""
+
+        def skip_engine(engine: "IncrementalManager", err: Exception) -> None:
+            logger.warning(t("无法准备预合并补丁（{pack}），本次只下载：{err}", pack=engine.result_key, err=err))
+
+        groups_by_engine: Dict["IncrementalManager", List[Dict]] = {}
+        staging_tasks: List[dict] = []
+        for engine, _plan in self.pairs:
+            try:
+                groups = engine.get_group_infos()
+                if not groups:
+                    continue
+                tasks = engine.staging_space_tasks(groups)
+            except (WWError, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+                skip_engine(engine, e)
+                continue
+            groups_by_engine[engine] = groups
+            staging_tasks.extend(tasks)
+        if not groups_by_engine:
+            return
+        first_engine = next(iter(groups_by_engine))
+        try:
+            first_engine.check_download_space(_download_space_tasks(self.pairs) + staging_tasks)
+        except (DiskSpaceError, OSError) as e:
+            logger.warning(t("预检预合并补丁所需空间不足，本次只下载不预合并：{err}", err=e))
+            return
+
+        for engine, _groups in groups_by_engine.items():
+            try:
+                prepared = engine.prepare_apply(label=engine.pack_name, warn_failures=True)
+                group_map = {}
+                for group in prepared or []:
+                    dest = group.get("dest") if isinstance(group, dict) else None
+                    if isinstance(dest, str) and dest:
+                        group_map[dest] = group
+            except (WWError, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+                skip_engine(engine, e)
+                continue
+            if not group_map:
+                continue
+            self.groups[engine] = group_map
+            self.total += len(group_map)
+            logger.info(t("已启用预合并补丁：{pack}（{count} 个差分组）", pack=engine.result_key, count=len(group_map)))
+
+    def attach(self, progress: Progress) -> None:
+        self.progress = progress
+        self.view = StageActivityTracker(progress, self.total)
+        if self.groups:
+            self.executor = ThreadPoolExecutor(max_workers=apply_workers())
+
+    def schedule_cached(self) -> None:
+        if self.executor is None:
+            return
+        pending_patch_dests = {
+            engine: {payload[0].get("dest") for payload in plan["patch_jobs"]} for engine, plan in self.pairs
+        }
+        for engine, groups in self.groups.items():
+            pending = pending_patch_dests.get(engine, set())
+            for dest, group in groups.items():
+                if dest not in pending:
+                    self._submit(engine, group)
+
+    def on_patch_done(self, engine: "IncrementalManager", dest: Optional[str]) -> None:
+        if self.executor is None or dest is None:
+            return
+        group = self.groups.get(engine, {}).get(dest)
+        if group is not None:
+            self._submit(engine, group)
+
+    def _submit(self, engine: "IncrementalManager", group: Dict) -> None:
+        assert self.executor is not None
+        dest = group.get("dest")
+        if dest is None:
+            return
+        key = (engine.result_key, dest)
+        if key in self.scheduled:
+            return
+        self.scheduled.add(key)
+        pack = engine.result_key
+
+        def status_callback(msg: str) -> None:
+            self.messages.put(_StageStatus(key, pack, dest, msg))
+
+        def log_warning(msg: str) -> None:
+            self.messages.put(_StageLog(t("预合并补丁: {msg}", msg=msg)))
+
+        def log_info(_msg: str) -> None:
+            pass
+
+        future = self.executor.submit(
+            engine._apply_single_group,
+            group,
+            engine.download_dir,
+            log_info,
+            log_warning,
+            log_warning,
+            status_callback,
+            mutate_game=False,
+            session=self.session,
+        )
+        self.futures[future] = (engine, dest)
+        self._update_summary()
+
+    def poll(self, timeout: float) -> None:
+        self._drain()
+        if self.futures:
+            done, _pending = wait(list(self.futures), timeout=timeout, return_when=FIRST_COMPLETED)
+            for future in done:
+                engine, dest = self.futures.pop(future)
+                key = (engine.result_key, dest)
+                try:
+                    _group_dest, result = future.result()
+                except Exception as e:
+                    # 工作线程边界：预合并的任何异常都转成告警，不中断主下载流程。
+                    self._emit_warning(t("预合并补丁异常 {dest}: {e}", dest=dest, e=e))
+                    result = "failed"
+                self._drain()
+                if self.view is not None:
+                    self.view.finish_group(key)
+                if result in ("failed", "partial_failed"):
+                    self.failed += 1
+                    self._emit_warning(t("预合并补丁失败: {dest}；不影响下载，后续 --apply 会重试", dest=dest))
+                self.done += 1
+                self._update_summary()
+        self._drain()
+        self._update_summary()
+
+    def finish(self) -> None:
+        while self.futures:
+            self.poll(0.2)
+        self._drain()
+        self._update_summary()
+
+    def cancel(self) -> None:
+        self.session.cancel()
+        for future in self.futures:
+            future.cancel()
+
+    def shutdown(self, interrupted: bool) -> None:
+        if self.executor is not None:
+            self.executor.shutdown(wait=not interrupted, cancel_futures=interrupted)
+            self.executor = None
+        if self.view is not None:
+            self.view.close()
+            self.view = None
+
+    def _update_summary(self) -> None:
+        if self.view is None:
+            return
+        running = len(self.view.active)
+        queued = max(0, len(self.scheduled) - self.done - running)
+        self.view.update_summary(self.done, self.failed, running, queued)
+
+    def _emit_warning(self, msg: str) -> None:
+        if self.progress is None:
+            logger.warning(msg)
+        else:
+            emit_progress_log(self.progress, "WARNING", msg)
+
+    def _drain(self) -> None:
+        while True:
+            try:
+                item = self.messages.get_nowait()
+            except Empty:
+                break
+            if isinstance(item, _StageStatus):
+                if self.view is not None:
+                    self.view.update_group(item.key, item.pack, item.dest, item.msg)
+            else:
+                self._emit_warning(item.msg)
+
+
 class DownloadBatch:
     """一次命令里的全部待下载资源：多个分包共用一条进度条与一个线程池，按作业大小降序提交。"""
 
@@ -123,6 +390,7 @@ class DownloadBatch:
         self.total_bytes = sum(p["total_bytes"] for p in plans)
         self.failed_patches: List[str] = []
         self.failed_complete_files: List[str] = []
+        self.staging: Optional[StagingPipeline] = None
 
     def has_pending(self) -> bool:
         return any(p["patch_jobs"] or p["complete_jobs"] for _engine, p in self.pairs)
@@ -133,19 +401,18 @@ class DownloadBatch:
             parts.append(t("完整文件 {done}/{total}", done=self.complete_done, total=self.complete_total))
         return t("下载资源 ({parts})", parts=t("，").join(parts))
 
-    def _jobs(self) -> List[tuple]:
-        jobs = []
-        for engine, plan in self.pairs:
-            for payload in plan["patch_jobs"]:
-                jobs.append((engine, "patch", payload[3] or 0, payload))
-            for task in plan["complete_jobs"]:
-                jobs.append((engine, "complete", task.get("size") or 0, task))
+    def _jobs(self) -> List[_DownloadJob]:
+        jobs = _download_jobs(self.pairs)
         # 大作业先跑：否则最后只剩最大的几个在收尾。
-        jobs.sort(key=lambda job: job[2], reverse=True)
+        jobs.sort(key=lambda job: job.size, reverse=True)
         return jobs
 
     def run(self) -> bool:
-        if not self.has_pending():
+        pipeline_enabled = bool(settings.get("incremental.pipeline_apply"))
+        has_pending = self.has_pending()
+        if not pipeline_enabled:
+            logger.info(t("[实验性] 可使用 'ww config incremental.pipeline_apply true' 开启预下载同时预合并补丁功能"))
+        if not has_pending and not pipeline_enabled:
             logger.info(t("无需下载，所有增量更新资源已在本地就绪"))
             return True
 
@@ -158,58 +425,104 @@ class DownloadBatch:
             size = sum(p["pending_complete_bytes"] for _engine, p in self.pairs) / 1024 / 1024
             logger.info(t("待下载完整文件: {count} 个 ({size} MB)", count=n_complete, size=f"{size:.2f}"))
 
+        if pipeline_enabled:
+            pipeline = StagingPipeline(self.pairs)
+            pipeline.prepare()
+            if pipeline.total:
+                self.staging = pipeline
+        if not has_pending and self.staging is None:
+            logger.info(t("无需下载，所有增量更新资源已在本地就绪"))
+            return True
+
         progress = create_download_progress()
         executor = ThreadPoolExecutor(max_workers=self.MAX_WORKERS)
         interrupted = False
         try:
             with progress:
-                overall_task = progress.add_task(self.describe(), total=self.total_bytes or None)
-                futures = {}
-                for engine, kind, _size, payload in self._jobs():
-                    if kind == "patch":
-                        group, path, url, size, md5 = payload
-                        future = executor.submit(engine._download_file, url, path, size, md5, progress, overall_task)
-                        futures[future] = ("patch", group.get("dest"))
-                    else:
+                overall_task = progress.add_task(
+                    self.describe(), total=self.total_bytes or None, kind=KIND_DOWNLOAD_OVERALL
+                )
+                if self.staging is not None:
+                    self.staging.attach(progress)
+                    self.staging.schedule_cached()
+                futures: Dict[Any, _DownloadOutcome] = {}
+                for job in self._jobs():
+                    engine = job.engine
+                    if job.kind == "patch":
                         future = executor.submit(
-                            engine._download_and_verify,
-                            payload["url"],
-                            payload["path"],
-                            payload["size"],
-                            payload["md5"],
+                            engine._download_file,
+                            job.url,
+                            job.path,
+                            job.size,
+                            job.expected_md5,
                             progress,
                             overall_task,
                         )
-                        futures[future] = ("complete", payload["dest"])
+                        outcome = _DownloadOutcome(engine, "patch", job.dest)
+                    else:
+                        future = executor.submit(
+                            engine._download_and_verify,
+                            job.url,
+                            job.path,
+                            job.size,
+                            job.expected_md5,
+                            progress,
+                            overall_task,
+                        )
+                        outcome = _DownloadOutcome(engine, "complete", job.dest)
+                    futures[future] = outcome
 
                 try:
-                    for future in as_completed(futures):
-                        kind, dest = futures[future]
-                        try:
-                            ok = bool(future.result())
-                        except Exception as e:
-                            emit_progress_log(progress, "ERROR", t("下载任务异常 {dest}: {e}", dest=dest, e=e))
-                            ok = False
-                        if ok:
-                            if kind == "patch":
-                                self.patch_done += 1
+                    pending = set(futures)
+                    while pending:
+                        done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                        for future in done:
+                            outcome = futures[future]
+                            engine, kind, dest = outcome.engine, outcome.kind, outcome.dest
+                            try:
+                                ok = bool(future.result())
+                            except Exception as e:
+                                emit_progress_log(progress, "ERROR", t("下载任务异常 {dest}: {e}", dest=dest, e=e))
+                                ok = False
+                            if ok:
+                                if kind == "patch":
+                                    self.patch_done += 1
+                                    if self.staging is not None:
+                                        self.staging.on_patch_done(engine, dest)
+                                else:
+                                    self.complete_done += 1
+                            elif kind == "patch":
+                                self.failed_patches.append(dest)
                             else:
-                                self.complete_done += 1
-                        elif kind == "patch":
-                            self.failed_patches.append(dest)
-                        else:
-                            self.failed_complete_files.append(dest)
-                        progress.update(overall_task, description=self.describe())
+                                self.failed_complete_files.append(dest)
+                            if self.staging is not None:
+                                self.staging.poll(0)
+                            progress.update(overall_task, description=self.describe())
+                        if self.staging is not None:
+                            self.staging.poll(0)
+                    if self.staging is not None:
+                        self.staging.finish()
                 except KeyboardInterrupt:
                     # 先让在飞的下载停手；未开始的任务直接取消，不等待 socket 超时。
                     interrupted = True
                     cancel_downloads()
                     for future in futures:
                         future.cancel()
+                    if self.staging is not None:
+                        self.staging.cancel()
                     raise
         finally:
+            if self.staging is not None:
+                self.staging.shutdown(interrupted)
             executor.shutdown(wait=not interrupted, cancel_futures=interrupted)
 
+        if self.staging is not None and self.staging.failed:
+            logger.warning(
+                t(
+                    "预合并补丁失败 {count} 个，不影响下载；后续 --apply 会重试",
+                    count=self.staging.failed,
+                )
+            )
         if self.failed_patches:
             logger.error(t("增量包下载失败: {items}", items=self.failed_patches))
         if self.failed_complete_files:
