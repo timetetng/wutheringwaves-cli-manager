@@ -18,11 +18,9 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Se
 
 from rich.progress import Progress, TaskID
 
-from ww_manager.base.chunk_repair import repair_file as _repair_file
 from ww_manager.base.download import (
     available_disk_space,
     check_space_requirement,
-    download_cancelled,
     download_single_file,
 )
 from ww_manager.base.errors import ConfigError, IncrementalError
@@ -78,25 +76,6 @@ def _calculate_file_md5(file_path: Path) -> str:
         return file_md5(file_path)
     except OSError as e:
         raise IncrementalError(t("无法校验文件 {path}: {e}", path=file_path, e=e)) from e
-
-
-def _repair_transport(path: Path, url: str, md5: Optional[str], info: Dict[str, Any]) -> bool:
-    """按 chunkInfos 就地修复传输文件；不可修或未完全修好时返回 False。
-
-    只用 md5 与 chunkInfos，不需要整份大小。
-    """
-    chunks = info.get("chunkInfos") if isinstance(info, dict) else None
-    if not chunks or not path.is_file():
-        return False
-    return _repair_file(url, path, chunks, md5, cancelled=download_cancelled)
-
-
-def _repair_chunked(path: Path, url: Optional[str], item: Dict[str, Any], md5: Optional[str]) -> bool:
-    """按 chunkInfos 修复已存在的完整资源文件（含游戏目录内的正式文件）。"""
-    chunks = item.get("chunkInfos")
-    if not chunks or not url or not path.is_file():
-        return False
-    return _repair_file(url, path, chunks, md5, cancelled=download_cancelled)
 
 
 def _backup_path(path: Path) -> Path:
@@ -529,10 +508,6 @@ class IncrementalManager:
                 skipped_groups.append(krpdiff_name)
                 continue
             if krpdiff_path.exists():
-                # 官方给了 100 MiB 分块 md5：先只补坏块，补不上（或 CDN 不支持 Range）再整包重下。
-                if _repair_transport(krpdiff_path, krpdiff_url, expected_md5, krpdiff_info):
-                    skipped_groups.append(krpdiff_name)
-                    continue
                 logger.info(t("文件大小或 MD5 异常，重新下载: {pack}", pack=krpdiff_name))
                 krpdiff_path.unlink()
 
@@ -569,17 +544,6 @@ class IncrementalManager:
                 if ready.get(game_path.as_posix()) == "ok" or ready.get(staged_path.as_posix()) == "ok":
                     complete_ready_count += 1
                     continue
-                # 分块 md5 可用时先补坏块：1.5 GB 的 pak 丢一个块不该整份重下。
-                if item.get("chunkInfos"):
-                    restore_url = self._build_resource_url(item, res_base)
-                    repaired = False
-                    for candidate in (staged_path, game_path):
-                        if candidate.is_file() and _repair_chunked(candidate, restore_url, item, expected_md5):
-                            complete_ready_count += 1
-                            repaired = True
-                            break
-                    if repaired:
-                        continue
                 if staged_path.exists():
                     logger.info(t("缓存完整文件校验失败，将重新下载: {dest}", dest=item["dest"]))
                     staged_path.unlink()

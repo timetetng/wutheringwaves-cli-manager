@@ -143,14 +143,16 @@ def tier_download_tasks(deps: TierTaskDeps, prepared: dict, status: Dict[object,
         if status.get(item["dest"]) == "ok":
             continue
         source = f"{prepared['base'].strip('/')}/{item['source']}"
-        tasks.append(
-            {
-                "url": quote(urljoin(prepared["cdn"], source), safe=":/"),
-                "path": deps._managed_path(item["dest"]),
-                "size": item["size"],
-                "md5": item["md5"],
-            }
-        )
+        path = deps._managed_path(item["dest"])
+        task = {
+            "url": quote(urljoin(prepared["cdn"], source), safe=":/"),
+            "path": path,
+            "size": item["size"],
+            "md5": item["md5"],
+        }
+        if item.get("chunkInfos") and path.is_file():
+            task["chunkInfos"] = item["chunkInfos"]
+        tasks.append(task)
     return tasks
 
 

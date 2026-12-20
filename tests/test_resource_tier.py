@@ -209,6 +209,21 @@ class ResourceTierTests(unittest.TestCase):
         self.assertEqual((self.root / DEST).read_bytes(), GOOD)
         self.registered()
 
+    def test_corrupt_tier_file_repaired_by_chunk(self):
+        half = len(GOOD) // 2
+        chunks = [
+            {"start": 0, "end": half - 1, "md5": md5(GOOD[:half])},
+            {"start": half, "end": len(GOOD) - 1, "md5": md5(GOOD[half:])},
+        ]
+        bad = bytearray(GOOD)
+        bad[half] ^= 0xFF
+        self.put(DEST, bytes(bad))
+        self.server.resources = [{**item(), "chunkInfos": chunks}]
+        self.server.requests.clear()
+        self.manager.download_resource_tier("uhd", force_check_md5=True)
+        self.assertEqual((self.root / DEST).read_bytes(), GOOD)
+        self.assertIn(("/files/" + DEST, f"bytes={half}-{len(GOOD) - 1}"), self.server.requests)
+
     def test_corrupt_complete_temp_not_promoted(self):
         self.put(DEST + ".temp", b"x" * len(GOOD))
         self.manager.download_resource_tier("uhd", force_check_md5=True)

@@ -103,7 +103,12 @@ def _bad_of(path: Path, chunks: List[Chunk]) -> List[Chunk]:
     return [chunk for chunk, digest in zip(chunks, digests, strict=True) if digest != chunk[2]]
 
 
-def _fetch_range(url: str, start: int, end: int) -> Optional[bytes]:
+def _fetch_range(
+    url: str,
+    start: int,
+    end: int,
+    on_bytes: Optional[Callable[[int], None]] = None,
+) -> Optional[bytes]:
     """取一段字节；服务端不支持 Range 或长度不符时返回 None，由调用方整文件重下。"""
     headers = {"User-Agent": USER_AGENT, "Range": f"bytes={start}-{end}"}
     try:
@@ -122,6 +127,8 @@ def _fetch_range(url: str, start: int, end: int) -> Optional[bytes]:
                 if not block:
                     break
                 buffer.extend(block)
+                if on_bytes is not None:
+                    on_bytes(len(block))
             if len(buffer) != expected:
                 logger.debug(
                     t(
@@ -148,12 +155,14 @@ def repair_file(
     label: Optional[str] = None,
     cancelled: Optional[Callable[[], bool]] = None,
     on_verified: Optional[Callable[[Path, str], None]] = None,
+    on_bytes: Optional[Callable[[int], None]] = None,
 ) -> bool:
     """就地重取坏块并复验；返回 True 表示文件现在与清单一致。
 
-    调用前文件可以不存在、被截断或内容损坏；任一分块取不到就返回 False，
-    由调用方退回整文件下载。整文件名单 md5 优先，没有 md5 时以各分块 md5 为准。
-    on_verified 会在修复好的摘要算完时回调 (path, md5)，供缓存直接复用这份结果。
+    调用前文件可以不存在、被截断或内容损坏；任一分块取不到或全部分块都需重取
+    时返回 False，由调用方退回整文件下载。整文件名单 md5 优先，没有 md5 时以各
+    分块 md5 为准。on_verified 会在修复好的摘要算完时回调 (path, md5)，
+    on_bytes 在每收到一段分块数据时回调字节数。
     """
     name = label or path.name
     normalized = normalize_chunks(chunks)
@@ -169,6 +178,9 @@ def repair_file(
     if not bad:
         # 分块全对但整文件名单不同，说明分块表与清单不是同一版，不能认为修好了。
         return expected_md5 is None or whole_md5 == expected_md5.lower()
+    if len(bad) == len(normalized):
+        logger.debug(t("{name}: 全部分块都需重取，改为整文件下载", name=name))
+        return False
     # 文件比清单短说明尾部整段缺失，补齐这些块才能让大小恢复。
     repaired_mib = sum(end - start + 1 for start, end, _ in bad) // 1048576
     logger.info(
@@ -185,7 +197,7 @@ def repair_file(
             for start, end, digest in bad:
                 if cancelled and cancelled():
                     raise KeyboardInterrupt
-                payload = _fetch_range(url, start, end)
+                payload = _fetch_range(url, start, end, on_bytes)
                 if payload is None or verify.digest_of(payload) != digest:
                     return False
                 stream.seek(start)

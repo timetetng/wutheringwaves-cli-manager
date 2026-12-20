@@ -755,9 +755,23 @@ def download_single_file(
         if chunk_infos and expected_size > 0 and dest.is_file() and not dest.is_symlink():
             from .chunk_repair import repair_file
 
-            if repair_file(url, dest, chunk_infos, expected_md5, cancelled=session.cancelled, on_verified=on_verified):
+            try:
+                repaired = repair_file(
+                    url,
+                    dest,
+                    chunk_infos,
+                    expected_md5,
+                    cancelled=session.cancelled,
+                    on_verified=on_verified,
+                    on_bytes=report_bytes,
+                )
+            except BaseException:
+                update_progress(0)
+                raise
+            if repaired:
                 update_progress(expected_size)
                 return True
+            update_progress(0)
 
         for attempt in range(3):
             try:
