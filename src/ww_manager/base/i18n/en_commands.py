@@ -159,8 +159,18 @@ MESSAGES: dict[str, str] = {
     "文件 md5 记录，删除后下次校验重新计算": "File md5 records; recomputed on the next check after deletion",
     "临时文件": "Temporary files",
     "中断遗留的暂存文件": "Staging files left behind by an interruption",
+    # --- base/errors.py ---
+    "\n原因：官方资源清单包含当前工具未适配的路径或格式，常见于官方更新了资源目录结构。"
+    "\n解决办法：请先升级 ww-manager 后重试；若已是最新版，请携带完整错误信息到 GitHub 提交 issue: {url}": (
+        "\nCause: the official resource manifest contains a path or format this tool does not support; "
+        "the official resource layout may have changed.\n"
+        "Fix: upgrade ww-manager and retry; if already on the latest version, "
+        "report the full error at GitHub: {url}"
+    ),
     # --- commands/resource_updates.py ---
-    "{pack} 的补丁索引格式还不支持": ("{pack} patch index format is not supported yet; no game files were modified"),
+    "{pack} 的补丁索引格式还不支持，游戏文件未改动。": (
+        "{pack} patch index format is not supported yet; no game files were modified."
+    ),
     "{pack} 废弃资源未能全部删除，未登记新版本": (
         "{pack} obsolete resources were not all deleted; the new version was not recorded"
     ),
@@ -179,21 +189,31 @@ MESSAGES: dict[str, str] = {
     "当前版本与上次更新记录不符，拒绝使用旧记录修复或回退版本": (
         "The current version does not match the last update record; refusing to repair or roll back from it"
     ),
-    "非法补丁路径: {dest}": "Invalid patch path: {dest}",
-    "补丁文件记录不是对象": "The patch file record is not an object",
-    "补丁文件大小非法: {item}": "Invalid patch file size: {item}",
-    "补丁文件 MD5 非法: {item}": "Invalid patch file MD5: {item}",
-    "补丁索引 {key} 必须为数组": "Patch index {key} must be an array",
-    "补丁组必须为对象": "A patch group must be an object",
-    "补丁组 {key} 为空或格式尚不支持": "Patch group {key} is empty or its format is not supported yet",
-    "差分组缺少带大小和 MD5 的传输记录: {dest}": ("The diff group lacks a transfer record with size and MD5: {dest}"),
-    "差分组输出路径重复: {dest}": "Duplicate diff group output path: {dest}",
-    "补丁同时写入并删除同一路径: {dest}": "The patch both writes and deletes the same path: {dest}",
-    "补丁目标不是普通文件: {dest}": "The patch target is not a regular file: {dest}",
-    "补丁输出路径重复: {dest}": "Duplicate patch output path: {dest}",
-    "common 清单越界到档位目录: {dest}": "The common manifest reaches into a tier directory: {dest}",
-    "common 清单试图覆盖管理记录: {dest}": "The common manifest tries to overwrite a management record: {dest}",
-    "{pack} 清单越界: {dest}": "The {pack} manifest is out of bounds: {dest}",
+    "非法补丁路径: {dest}（路径必须是游戏目录内的相对路径，不能包含 ..、盘符或空字节）。": (
+        "Invalid patch path: {dest} (the path must be relative to the game directory and cannot contain .., "
+        "drive letters, or NUL bytes)."
+    ),
+    "补丁文件记录不是对象。": "The patch file record is not an object.",
+    "补丁文件大小非法: {item}。": "Invalid patch file size: {item}.",
+    "补丁文件 MD5 非法: {item}。": "Invalid patch file MD5: {item}.",
+    "补丁索引 {key} 必须为数组。": "Patch index {key} must be an array.",
+    "补丁组必须为对象。": "A patch group must be an object.",
+    "补丁组 {key} 为空或格式尚不支持。": "Patch group {key} is empty or its format is not supported yet.",
+    "差分组缺少带大小和 MD5 的传输记录: {dest}。": (
+        "The diff group lacks a transfer record with size and MD5: {dest}."
+    ),
+    "差分组输出路径重复: {dest}。": "Duplicate diff group output path: {dest}.",
+    "补丁同时写入并删除同一路径: {dest}。": "The patch both writes and deletes the same path: {dest}.",
+    "补丁目标不是普通文件: {dest}；请检查游戏目录中该路径是否被同名目录占用，移走后重试": (
+        "The patch target is not a regular file: {dest}; check whether a directory with the same name "
+        "occupies that path in the game directory and move it away before retrying"
+    ),
+    "补丁输出路径重复: {dest}。": "Duplicate patch output path: {dest}.",
+    "common 清单越界到档位目录: {dest}。": "The common manifest reaches into a tier directory: {dest}.",
+    "common 清单试图覆盖管理记录: {dest}。": ("The common manifest tries to overwrite a management record: {dest}."),
+    "{pack} 清单越界: {dest}（该路径不在 {pack} 分包允许访问的目录内）。": (
+        "The {pack} manifest is out of bounds: {dest} (the path is outside the directories the {pack} pack may access)."
+    ),
     "{pack} 下载缓存缺失或损坏: {dest}；请重跑 ww incremental": (
         "{pack} download cache is missing or damaged: {dest}; rerun ww incremental"
     ),

@@ -47,8 +47,27 @@ TIER_CONTENT_DIRS = {
 }
 
 # 3.8.0+ 官方把版本化可选包放在 Client/Saved/Resources/<版本>/，档位专属条目
-# 以 _<TIER> 结尾（Option_Pack_*_HD、Resource_HD）。
+# 以 _<TIER> 结尾（Option_Pack_*_HD、Resource_HD）；4.0 起档位视频包放在
+# Client/Saved/Resources/Video/<tier>/。
 SAVED_RESOURCES_DIR = "Client/Saved/Resources"
+SAVED_RESOURCES_VIDEO_DIR = f"{SAVED_RESOURCES_DIR}/Video"
+
+
+def is_saved_video_tier_path(rel: Path, tier: str) -> bool:
+    """判断相对路径是否位于 Client/Saved/Resources/Video/<tier>/ 下。"""
+    parts = tuple(p.lower() for p in rel.parts)
+    return len(parts) > 5 and parts[:3] == ("client", "saved", "resources") and parts[3:5] == ("video", tier.lower())
+
+
+def is_saved_versioned_tier_path(rel: Path, tier: str) -> bool:
+    """判断相对路径是否位于 Client/Saved/Resources/<版本>/<..._TIER>/ 下。"""
+    parts = rel.parts
+    return (
+        len(parts) >= 5
+        and tuple(p.lower() for p in parts[:3]) == ("client", "saved", "resources")
+        and parts[3].lower() != "video"
+        and parts[4].upper().endswith(f"_{tier.upper()}")
+    )
 
 
 def tier_content_dir(tier: str) -> str:
@@ -96,11 +115,12 @@ def resource_rel_path(dest: str) -> Path:
     清单被篡改或格式错误，直接抛错而不是猜一个能用的路径。
     """
     normalized = dest.replace("\\", "/")
+    message = t("非法资源路径: {dest}（路径必须是游戏目录内的相对路径，不能包含 ..、盘符或空字节）", dest=dest)
     if normalized.startswith("/"):
-        raise IncrementalError(t("非法资源路径: {dest}", dest=dest))
+        raise IncrementalError(message)
     rel_path = PurePosixPath(normalized)
     if not normalized or ".." in rel_path.parts or (rel_path.parts and rel_path.parts[0].endswith(":")):
-        raise IncrementalError(t("非法资源路径: {dest}", dest=dest))
+        raise IncrementalError(message)
     return Path(*rel_path.parts)
 
 

@@ -18,6 +18,7 @@ from ww_manager.base.i18n import t
 from ww_manager.base.paths import (
     LAUNCHER_CONFIG,
     SAVED_RESOURCES_DIR,
+    SAVED_RESOURCES_VIDEO_DIR,
     SERVER_DIFF_CACHE_DIR,
     SERVER_DIFF_CACHE_RESERVED,
     STATE,
@@ -414,13 +415,14 @@ def resource_tier_status(deps: ResourceDeps) -> List[dict]:
 
 
 def tier_owned_paths(game_dir: Path, tier: str) -> List[str]:
-    """档位在磁盘上占用的全部相对路径：内容目录、版本化可选包、各服缓存副本。
+    """档位在磁盘上占用的全部相对路径：内容目录、版本化可选包、Video 档位目录、各服缓存副本。
 
     只列实际存在的条目。安装登记与摘要文件由调用方另行处理。
     """
     root = Path(game_dir)
     suffix = f"_{tier.upper()}"
     content = tier_content_dir(tier)
+    video_name = SAVED_RESOURCES_VIDEO_DIR.rsplit("/", 1)[-1]
     paths: List[str] = []
     scopes = [""]
     diff_cache = root / SERVER_DIFF_CACHE_DIR
@@ -437,28 +439,36 @@ def tier_owned_paths(game_dir: Path, tier: str) -> List[str]:
         saved = base / SAVED_RESOURCES_DIR
         if not saved.is_dir():
             continue
-        for version_dir in sorted(saved.iterdir()):
-            if not version_dir.is_dir():
+        for saved_dir in sorted(saved.iterdir()):
+            if not saved_dir.is_dir():
+                continue
+            if saved_dir.name.lower() == video_name.lower():
+                paths.extend(
+                    entry.relative_to(root).as_posix()
+                    for entry in sorted(saved_dir.iterdir())
+                    if entry.is_dir() and entry.name.lower() == tier.lower()
+                )
                 continue
             paths.extend(
                 entry.relative_to(root).as_posix()
-                for entry in sorted(version_dir.iterdir())
+                for entry in sorted(saved_dir.iterdir())
                 if entry.name.upper().endswith(suffix)
             )
     return paths
 
 
 def _tier_cache_key_pattern(tier: str) -> re.Pattern[str]:
-    """摘要键的档位归属规则：内容目录或 Saved 下的 _<TIER> 条目，任何缓存作用域下都算。
+    """摘要键的档位归属规则：内容目录、Saved 下的 _<TIER> 条目或 Video/<tier> 目录。
 
     按规则匹配而不是按目录是否存在，已删目录遗留的摘要键也能清掉。
     """
     content = re.escape(tier_content_dir(tier))
     saved = re.escape(SAVED_RESOURCES_DIR)
     suffix = re.escape(f"_{tier.upper()}")
+    video = re.escape(f"{SAVED_RESOURCES_VIDEO_DIR}/{tier}")
     return re.compile(
         rf"^(?:{re.escape(SERVER_DIFF_CACHE_DIR)}/[^/]+/)?"
-        rf"(?:{content}(?:/|$)|{saved}/[^/]+/[^/]*{suffix}(?:/|$))"
+        rf"(?:{content}(?:/|$)|{saved}/[^/]+/[^/]*{suffix}(?:/|$)|(?i:{video})(?:/|$))"
     )
 
 

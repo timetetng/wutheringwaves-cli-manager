@@ -1,7 +1,12 @@
 """异常层级：WWError 是可预期失败的基类，CLI 统一捕获它。
 
 子类用于区分失败性质（网络 / 空间 / 配置 / 增量），每个子类都应有实际的 raise 点。
+官方清单异常的通用提示也在本模块。
 """
+
+from ww_manager.base.i18n import t
+
+ISSUE_URL = "https://github.com/timetetng/wutheringwaves-cli-manager/issues"
 
 
 class WWError(Exception):
@@ -30,6 +35,15 @@ class ConfigError(WWError):
 
 class IncrementalError(WWError):
     """增量更新内部错误，包括索引缺失、版本不匹配等。"""
+
+
+def official_manifest_hint() -> str:
+    """官方资源清单出现未适配路径或格式时的原因与处理建议。"""
+    return t(
+        "\n原因：官方资源清单包含当前工具未适配的路径或格式，常见于官方更新了资源目录结构。"
+        "\n解决办法：请先升级 ww-manager 后重试；若已是最新版，请携带完整错误信息到 GitHub 提交 issue: {url}",
+        url=ISSUE_URL,
+    )
 
 
 def as_context(error: BaseException, message: str) -> WWError:

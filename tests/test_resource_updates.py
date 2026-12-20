@@ -235,6 +235,21 @@ class ResourceUpdateTests(unittest.TestCase):
             self.updater.download()
         self.assertFalse((self.root / PLAN).exists())
 
+    def test_tier_pack_may_write_video_directory(self):
+        allowed = "Client/Saved/Resources/Video/uhd/Paks/518_1/Video_518_1-UHD-WindowsNoEditor.pak"
+        self.set_index("uhd", {"resource": [file_item(allowed)], "deleteFiles": []})
+        self.server.payloads[f"/files/{allowed}"] = NEW
+        self.assertTrue(self.updater.download())
+        self.assertTrue(self.updater.apply())
+        self.assertEqual((self.root / allowed).read_bytes(), NEW)
+
+    def test_tier_pack_video_other_tier_rejected(self):
+        stale = "Client/Saved/Resources/Video/sd/Paks/518_1/Video_518_1-SD-WindowsNoEditor.pak"
+        self.set_index("uhd", {"resource": [file_item(stale)], "deleteFiles": []})
+        with self.assertRaisesRegex(ConfigError, "清单越界"):
+            self.updater.download()
+        self.assertFalse((self.root / PLAN).exists())
+
     def test_without_launcher_incremental_routes_to_auto_config(self):
         with patch("ww_manager.commands.resource_updates.ResourceUpdater.download", return_value=True) as download:
             self.assertTrue(self.owner.download_incremental())
@@ -452,6 +467,105 @@ class ResourceUpdateTests(unittest.TestCase):
                 "deleteFiles": [],
             }
         )
+
+    def test_tier_patch_may_read_and_delete_source_version_saved_resources(self):
+        plan = self.updater._create_plan(None)
+        engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
+        src = f"Client/Saved/Resources/{SOURCE}/Option_Pack_X_UHD/Base/pakchunk1.pak"
+        dst = f"Client/Saved/Resources/{TARGET}/Option_Pack_X_UHD/Base/pakchunk1.pak"
+        video = "Client/Saved/Resources/Video/uhd/Paks/1/a.pak"
+        engine.validate_index(
+            {
+                "resource": [file_item("group.krpdiff")],
+                "groupInfos": [
+                    {
+                        "dest": "group.krpdiff",
+                        "srcFiles": [file_item(src, OLD)],
+                        "dstFiles": [file_item(dst), file_item(video)],
+                    }
+                ],
+                "deleteFiles": [src],
+            }
+        )
+
+    def test_tier_versioned_saved_resources_require_tier_suffix(self):
+        plan = self.updater._create_plan(None)
+        engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
+        source_other = f"Client/Saved/Resources/{SOURCE}/Option_Pack_X_COMMON/Base/a.pak"
+        target_other = f"Client/Saved/Resources/{TARGET}/Option_Pack_X_COMMON/Base/a.pak"
+        with self.assertRaisesRegex(ConfigError, "清单越界"):
+            engine.validate_index({"resource": [], "deleteFiles": [source_other]})
+        with self.assertRaisesRegex(ConfigError, "清单越界"):
+            engine.validate_index({"resource": [file_item(target_other)], "deleteFiles": []})
+
+    def test_manifest_path_error_includes_cause_and_fix(self):
+        plan = self.updater._create_plan(None)
+        engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
+        with self.assertRaises(ConfigError) as caught:
+            engine.validate_index({"resource": [file_item("../evil.pak")], "deleteFiles": []})
+        self.assertIn("原因：", str(caught.exception))
+        self.assertIn("解决办法：", str(caught.exception))
+
+    def test_tier_patch_output_cannot_use_source_version_saved_resources(self):
+        plan = self.updater._create_plan(None)
+        engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
+        stale = f"Client/Saved/Resources/{SOURCE}/Option_Pack_X_UHD/Base/pakchunk1.pak"
+        with self.assertRaisesRegex(ConfigError, "清单越界"):
+            engine.validate_index(
+                {
+                    "resource": [file_item("group.krpdiff")],
+                    "groupInfos": [
+                        {
+                            "dest": "group.krpdiff",
+                            "srcFiles": [file_item(stale, OLD)],
+                            "dstFiles": [file_item(stale)],
+                        }
+                    ],
+                    "deleteFiles": [],
+                }
+            )
+
+    def test_four_zero_layout_group_download_apply_and_delete(self):
+        src = f"Client/Saved/Resources/{SOURCE}/Option_Pack_X_UHD/Base/old.pak"
+        dst = "Client/Saved/Resources/Video/uhd/Paks/1/a.pak"
+        extra = f"Client/Saved/Resources/{TARGET}/Option_Pack_XLB_UHD/Base/new.pak"
+        obsolete = f"Client/Saved/Resources/{SOURCE}/Option_Pack_X_UHD/Base/obsolete.sig"
+        self.put(src, OLD)
+        self.put(obsolete, b"obsolete")
+        diff_dest = "update.krpdiff"
+        self.server.payloads[f"/files/{diff_dest}"] = b"test-diff-transport"
+        self.server.payloads[f"/files/{extra}"] = NEW
+        self.set_index(
+            "uhd",
+            {
+                "resource": [file_item(diff_dest, b"test-diff-transport"), file_item(extra)],
+                "groupInfos": [
+                    {
+                        "dest": diff_dest,
+                        "srcFiles": [file_item(src, OLD)],
+                        "dstFiles": [file_item(dst)],
+                    }
+                ],
+                "deleteFiles": [obsolete],
+            },
+        )
+        self.assertTrue(self.updater.download())
+
+        def simulate_patch(engine, krpdiff, output, sources, **kwargs):
+            target = output / dst
+            target.parent.mkdir(parents=True)
+            target.write_bytes(NEW)
+            return True
+
+        with (
+            patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+            patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+            patch.object(PackIncrementalManager, "_run_hpatchz", autospec=True, side_effect=simulate_patch),
+        ):
+            self.assertTrue(self.updater.apply())
+        self.assertEqual((self.root / dst).read_bytes(), NEW)
+        self.assertEqual((self.root / extra).read_bytes(), NEW)
+        self.assertFalse((self.root / obsolete).exists())
 
     def test_mismatched_hd_version_never_lands_in_base_slot(self):
         """HD 包版本与基础版本不一致时登记该版本并标为未完成。"""

@@ -60,7 +60,10 @@ MESSAGES: dict[str, str] = {
     "区间下载失败 {url} [{start}-{end}]: {e}": "Range download failed {url} [{start}-{end}]: {e}",
     "HEAD 请求获取文件大小失败 {url}: {e}": "HEAD request for file size failed {url}: {e}",
     # --- base/paths.py ---
-    "非法资源路径: {dest}": "Invalid resource path: {dest}",
+    "非法资源路径: {dest}（路径必须是游戏目录内的相对路径，不能包含 ..、盘符或空字节）": (
+        "Invalid resource path: {dest} (the path must be relative to the game directory and cannot contain .., "
+        "drive letters, or NUL bytes)"
+    ),
     "拒绝操作游戏目录之外的路径: {path} -> {resolved}": "Refusing a path outside the game directory: {path} -> {resolved}",
     # --- base/settings.py ---
     "界面语言：zh 中文，en 英文": "Interface language: zh Chinese, en English",
@@ -122,23 +125,29 @@ MESSAGES: dict[str, str] = {
     "无法读取本地配置 {file}: {e}": "Cannot read the launcher config {file}: {e}",
     "本地配置不是 JSON 对象: {file}": "Launcher config is not a JSON object: {file}",
     # --- game/official.py ---
-    "基础资源清单为空或格式错误": "Base resource manifest is empty or malformed",
-    "dest 必须为相对路径": "dest must be a relative path",
-    "不能将资源目录作为文件写入": "Cannot write the resource directory as a file",
-    "基础资源不能覆盖管理记录": "Base resources cannot overwrite the tool's own records",
-    "文件大小或 MD5 非法": "Invalid file size or MD5",
-    "重复或非法路径": "Duplicate or invalid path",
-    "目标不是普通文件": "Target is not a regular file",
+    "基础资源清单为空或格式错误。{hint}": "Base resource manifest is empty or malformed.{hint}",
+    "dest 必须为相对路径。": "dest must be a relative path.",
+    "不能将资源目录作为文件写入。": "Cannot write the resource directory as a file.",
+    "基础资源不能覆盖管理记录。": "Base resources cannot overwrite the tool's own records.",
+    "文件大小或 MD5 非法。": "Invalid file size or MD5.",
+    "重复或非法路径。": "Duplicate or invalid path.",
+    "目标不是普通文件: {dest}；请检查游戏目录中该路径是否被同名目录占用，移走后重试": (
+        "Target is not a regular file: {dest}; check whether a directory with the same name occupies that path "
+        "in the game directory and move it away before retrying"
+    ),
+    "缺少字段 {key}": "Missing field {key}",
     "非法基础资源清单项 {item}: {e}": "Invalid base manifest entry {item}: {e}",
-    "基础资源清单未包含公共文件": "Base resource manifest does not include common files",
-    "基础资源清单包含文件/目录路径冲突": "Base manifest has a file/directory path conflict",
-    "档位清单为空或格式错误": "Tier manifest is empty or malformed",
-    "文件不在本版本 Saved/Resources 目录中": "File is not under this version's Saved/Resources directory",
-    "文件不在当前档位目录中": "File is not in the current tier directory",
-    "存在重复文件路径": "Duplicate file paths",
-    "非法路径字符": "Invalid path characters",
+    "基础资源清单未包含公共文件。{hint}": "Base resource manifest does not include common files.{hint}",
+    "基础资源清单包含文件/目录路径冲突。{hint}": "Base manifest has a file/directory path conflict.{hint}",
+    "档位清单为空或格式错误。{hint}": "Tier manifest is empty or malformed.{hint}",
+    "文件不在本版本 Saved/Resources 目录中（或不属于当前档位）。": (
+        "File is not under this version's Saved/Resources directory (or does not belong to the current tier)."
+    ),
+    "文件不在当前档位目录中。": "File is not in the current tier directory.",
+    "存在重复文件路径。": "Duplicate file paths.",
+    "非法路径字符（路径中不能包含冒号或空字节）。": ("Invalid path characters (colons and NUL bytes are not allowed)."),
     "非法档位清单项 {item}: {e}": "Invalid tier manifest entry {item}: {e}",
-    "档位清单包含文件/目录路径冲突": "Tier manifest has a file/directory path conflict",
+    "档位清单包含文件/目录路径冲突。{hint}": "Tier manifest has a file/directory path conflict.{hint}",
     # --- incremental/appliers.py ---
     "使用 wine: {wine}": "Using wine: {wine}",
     "使用缓存的 hpatchz.exe: {path}": "Using cached hpatchz.exe: {path}",
