@@ -975,8 +975,8 @@ class ResourceUpdateTests(unittest.TestCase):
         self.put(".ww_manager/download/packs/uhd/uhd.krpdiff", diff)
         self.assertEqual(engine.pending_download_tasks(), [])
 
-    def test_corrupt_transport_repaired_by_chunk_instead_of_redownload(self):
-        # 传输包大小对、整包 md5 不符：有 chunkInfos 时先补坏块，不整包重下。
+    def test_corrupt_transport_is_redownloaded(self):
+        # 增量传输包校验不一致时整包重下，不再按分块修复。
         diff = bytes(range(256)) * 8
         half = len(diff) // 2
         digest = lambda data: hashlib.md5(data, usedforsecurity=False).hexdigest()  # noqa: E731
@@ -1000,23 +1000,14 @@ class ResourceUpdateTests(unittest.TestCase):
         )
         staged = self.put(".ww_manager/download/packs/uhd/uhd.krpdiff", diff[:half] + b"\0" * (len(diff) - half))
         self.server.requested.clear()
-        calls = []
-
-        def fake_repair(url, path, infos, expected_md5=None, **kwargs):
-            calls.append((url, len(infos), expected_md5))
-            path.write_bytes(diff)
-            return True
-
-        with patch("ww_manager.incremental.engine._repair_file", side_effect=fake_repair):
+        with patch("ww_manager.base.chunk_repair.repair_file") as repair:
             self.assertTrue(self.updater.download())
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][1], 2)
-        self.assertEqual(calls[0][2], digest(diff))
-        self.assertNotIn("/files/uhd.krpdiff", self.server.requested)
+        repair.assert_not_called()
+        self.assertIn("/files/uhd.krpdiff", self.server.requested)
         self.assertEqual(staged.read_bytes(), diff)
 
-    def test_check_cached_packs_repairs_bad_transport_by_chunk(self):
-        # 应用前的缓存复核也走分块修复，不因一个坏块把用户挡去整包重下。
+    def test_check_cached_packs_rejects_bad_transport(self):
+        # 应用前的缓存复核发现校验不一致时直接拒绝，由用户重跑下载整包重取。
         diff = bytes(range(256)) * 4
         digest = lambda data: hashlib.md5(data, usedforsecurity=False).hexdigest()  # noqa: E731
         half = len(diff) // 2
@@ -1040,18 +1031,11 @@ class ResourceUpdateTests(unittest.TestCase):
         )
         plan = self.updater._create_plan(None)
         engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
-        staged = self.put(".ww_manager/download/packs/uhd/uhd.krpdiff", b"\0" * len(diff))
-        calls = []
-
-        def fake_repair(url, path, infos, expected_md5=None, **kwargs):
-            calls.append(len(infos))
-            path.write_bytes(diff)
-            return True
-
-        with patch("ww_manager.commands.resource_updates._repair_file", side_effect=fake_repair):
-            updates_module._check_cached_packs([engine])
-        self.assertEqual(calls, [2])
-        self.assertEqual(staged.read_bytes(), diff)
+        self.put(".ww_manager/download/packs/uhd/uhd.krpdiff", b"\0" * len(diff))
+        with patch("ww_manager.base.chunk_repair.repair_file") as repair:
+            with self.assertRaises(ConfigError):
+                updates_module._check_cached_packs([engine])
+        repair.assert_not_called()
 
     def test_apply_fallback_checks_space_and_force_can_resume(self):
         diff = b"patch-transport"

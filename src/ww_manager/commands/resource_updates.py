@@ -7,8 +7,6 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol
 
-from ww_manager.base.chunk_repair import repair_file as _repair_file
-from ww_manager.base.download import download_cancelled
 from ww_manager.base.errors import (
     ConfigError,
     IncrementalError,
@@ -56,7 +54,7 @@ def _digest(data: Dict) -> str:
 
 
 def _check_cached_packs(engines: List["PackIncrementalManager"], progress: Optional[Any] = None) -> None:
-    """一次校验多个分包的已下载缓存，坏传输包先按分块修复。"""
+    """一次校验多个分包的已下载缓存，不一致时报告缓存错误。"""
     entries = []
     plans = []
     for engine in engines:
@@ -66,30 +64,10 @@ def _check_cached_packs(engines: List["PackIncrementalManager"], progress: Optio
                 key = f"{engine.pack_name}/{item['dest']}#{slot}"
                 keys.append(key)
                 entries.append((key, candidate, item["size"], item["md5"]))
-            plans.append((engine, item, candidates, keys))
+            plans.append((engine, item, keys))
 
     status = check_files(entries, progress=progress, description=t("校验文件")) if entries else {}
-    res_bases: Dict[Any, Optional[str]] = {}
-    for engine, item, candidates, keys in plans:
-        if any(status.get(key) == "ok" for key in keys):
-            continue
-        if item.get("chunkInfos"):
-            if engine not in res_bases:
-                res_bases[engine] = engine._full_resource_base()
-            url = (
-                engine._build_krpdiff_url(item["dest"])
-                if _is_diff_resource(item["dest"])
-                else engine._build_resource_url(item, res_bases[engine])
-            )
-        else:
-            url = None
-        if url:
-            for slot, candidate in enumerate(candidates):
-                if candidate.is_file() and _repair_file(
-                    url, candidate, item["chunkInfos"], item["md5"], cancelled=download_cancelled
-                ):
-                    status[keys[slot]] = "ok"
-                    break
+    for engine, item, keys in plans:
         if not any(status.get(key) == "ok" for key in keys):
             raise ConfigError(
                 t(

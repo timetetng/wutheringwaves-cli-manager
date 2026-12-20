@@ -152,6 +152,68 @@ class ChunkRepairTests(unittest.TestCase):
         self.assertFalse(repair_file(self.url, path, self.chunks, "0" * 32))
         self.assertEqual(self.server.requested, [])
 
+    def test_repair_reports_downloaded_bytes(self):
+        path = self.root / "f.bin"
+        path.write_bytes(PAYLOAD)
+        self.corrupt(path, CHUNK * 2 + 3)
+        received = []
+        self.assertTrue(repair_file(self.url, path, self.chunks, md5(PAYLOAD), on_bytes=received.append))
+        self.assertEqual(sum(received), CHUNK)
+
+    def test_download_single_file_reports_repair_bytes_to_progress(self):
+        class RecordingProgress:
+            def __init__(self):
+                self.updates = []
+
+            def add_task(self, description=None, total=None, **kwargs):
+                return 0
+
+            def update(self, task_id, **kwargs):
+                self.updates.append(kwargs)
+
+            def remove_task(self, task_id):
+                pass
+
+        dest = self.root / "f.bin"
+        dest.write_bytes(PAYLOAD)
+        self.corrupt(dest, CHUNK * 2 + 3)
+        progress = RecordingProgress()
+        self.assertTrue(
+            download_single_file(
+                self.url,
+                dest,
+                len(PAYLOAD),
+                progress=progress,  # type: ignore[arg-type]
+                expected_md5=md5(PAYLOAD),
+                chunk_infos=self.chunks,
+            )
+        )
+        self.assertIn({"advance": CHUNK}, progress.updates)
+        self.assertEqual(dest.read_bytes(), PAYLOAD)
+
+    def test_all_chunks_bad_skips_repair(self):
+        path = self.root / "f.bin"
+        path.write_bytes(b"\0" * len(PAYLOAD))
+        with patch("ww_manager.base.chunk_repair._fetch_range") as fetch:
+            self.assertFalse(repair_file(self.url, path, self.chunks, md5(PAYLOAD)))
+        fetch.assert_not_called()
+
+    def test_download_single_file_redownloads_when_all_chunks_bad(self):
+        dest = self.root / "f.bin"
+        dest.write_bytes(b"\0" * len(PAYLOAD))
+        with patch("ww_manager.base.chunk_repair._fetch_range") as fetch:
+            self.assertTrue(
+                download_single_file(
+                    self.url,
+                    dest,
+                    len(PAYLOAD),
+                    expected_md5=md5(PAYLOAD),
+                    chunk_infos=self.chunks,
+                )
+            )
+        fetch.assert_not_called()
+        self.assertEqual(dest.read_bytes(), PAYLOAD)
+
     def test_download_single_file_repairs_existing_target(self):
         dest = self.root / "f.bin"
         dest.write_bytes(PAYLOAD)
@@ -364,13 +426,14 @@ class RepairEdgeCaseTests(unittest.TestCase):
     def test_chunk_rescan_failure_warns_without_whole_digest(self):
         self.corrupt(CHUNK + 3)
         chunk_bytes = PAYLOAD[CHUNK : CHUNK * 2]
-        real_digests = [c["md5"] for c in self.chunks]
+        first_digests = [c["md5"] for c in self.chunks]
+        first_digests[1] = "0" * 32
         broken = ["0" * 32 for _ in self.chunks]
         with (
             patch("ww_manager.base.chunk_repair._fetch_range", return_value=chunk_bytes),
             patch(
                 "ww_manager.base.chunk_repair.verify.scan",
-                side_effect=[(md5(PAYLOAD), [c[2] for c in real_digests]), (md5(PAYLOAD), [c[2] for c in broken])],
+                side_effect=[(md5(PAYLOAD), first_digests), (md5(PAYLOAD), broken)],
             ),
             self.assertLogs("WW_Manager", level="WARNING"),
         ):

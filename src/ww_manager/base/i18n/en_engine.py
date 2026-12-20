@@ -7,6 +7,7 @@ MESSAGES: dict[str, str] = {
     # --- base/chunk_repair.py ---
     "{name}: 按分块修复 {bad}/{total} 个块（约 {mib} MiB）": "{name}: repairing {bad}/{total} chunks (~{mib} MiB)",
     "{name}: 分块修复完成": "{name}: chunk repair finished",
+    "{name}: 全部分块都需重取，改为整文件下载": "{name}: every chunk needs refetching, downloading the whole file",
     "{name}: 文件比分块总和更长，放弃分块修复": "{name}: file is longer than the chunk table, skipping chunk repair",
     "分块 {start}-{end} 下载失败: {e}": "Chunk {start}-{end} download failed: {e}",
     "{name}: 写入分块失败: {e}": "{name}: failed to write chunk: {e}",
