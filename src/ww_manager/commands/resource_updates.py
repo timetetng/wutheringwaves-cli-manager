@@ -5,7 +5,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Protocol
+from typing import Any, Dict, List, Optional, Protocol, Set, Tuple
 
 from ww_manager.base.errors import (
     ConfigError,
@@ -32,6 +32,7 @@ from ww_manager.base.paths import (
 from ww_manager.base.paths import game_path as _game_path
 from ww_manager.base.verify import check_files
 from ww_manager.commands.incremental_reminder import load_schedule_hint, schedule_maintenance_text
+from ww_manager.game.hashes import MD5Cache
 from ww_manager.game.official import select_incremental_bundle, version_is_downgrade
 from ww_manager.incremental import (
     ApplyStats,
@@ -54,7 +55,9 @@ def _digest(data: Dict) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
-def _check_cached_packs(engines: List["PackIncrementalManager"], progress: Optional[Any] = None) -> None:
+def _check_cached_packs(
+    engines: List["PackIncrementalManager"], progress: Optional[Any] = None, cache: Optional[Any] = None
+) -> None:
     """一次校验多个分包的已下载缓存，不一致时报告缓存错误。"""
     entries = []
     plans = []
@@ -67,7 +70,7 @@ def _check_cached_packs(engines: List["PackIncrementalManager"], progress: Optio
                 entries.append((key, candidate, item["size"], item["md5"]))
             plans.append((engine, item, keys))
 
-    status = check_files(entries, progress=progress, description=t("校验文件")) if entries else {}
+    status = check_files(entries, cache=cache, progress=progress, description=t("校验文件")) if entries else {}
     for engine, item, keys in plans:
         if not any(status.get(key) == "ok" for key in keys):
             raise ConfigError(
@@ -89,6 +92,7 @@ class UpdaterDeps(Protocol):
     game_folder: Path
     server_type: str
     config: Dict[str, Any]
+    md5_cache: MD5Cache
 
     # 惰性只读 property（见 SyncDeps 的同一说明）。
     @property
@@ -116,11 +120,21 @@ class PackIncrementalManager(IncrementalManager):
     # 基类的 pack_name 可以是 None（整体更新），这里永远有值。
     pack_name: str
 
-    def __init__(self, owner: UpdaterDeps, name: str, entry: Dict, plan: Dict, *, force_space: bool = False):
+    def __init__(
+        self,
+        owner: UpdaterDeps,
+        name: str,
+        entry: Dict,
+        plan: Dict,
+        *,
+        force_space: bool = False,
+        validated_indexes: Optional[Set[Tuple[str, str]]] = None,
+    ):
         self.owner = owner
         self.pack_name = name
         self.entry = entry
         self.plan = plan
+        self._validated_indexes = validated_indexes if validated_indexes is not None else set()
         owner._managed_path(f"{CACHE_DIR}/{PACKS_SUBDIR}/{name}")
         owner._managed_path(f"{INCREMENTAL_DIR}/{PACKS_SUBDIR}/{name}")
         # 原引擎直接写入这两份元数据，先拒绝预置软链接，避免覆盖目录外文件。
@@ -135,6 +149,7 @@ class PackIncrementalManager(IncrementalManager):
             name,
             force_space=force_space,
             space_check=owner._check_download_space,
+            digest_cache=owner.md5_cache,
         )
         self._index_file = entry.get("index")
 
@@ -153,6 +168,9 @@ class PackIncrementalManager(IncrementalManager):
 
         if not isinstance(index, dict) or not any(k in index for k in ("resource", "groupInfos", "deleteFiles")):
             raise fail(t("{pack} 的补丁索引格式还不支持，游戏文件未改动。", pack=self.pack_name))
+        validation_key = self._index_validation_key(index)
+        if validation_key in self._validated_indexes:
+            return
         outputs = set()
 
         def out_of_bounds(dest: str) -> ConfigError:
@@ -268,6 +286,13 @@ class PackIncrementalManager(IncrementalManager):
             rel = path(dest, versions=source_versions)
             if rel in outputs or rel in group_outputs:
                 raise fail(t("补丁同时写入并删除同一路径: {dest}。", dest=dest))
+        self._validated_indexes.add(validation_key)
+
+    def _index_validation_key(self, index: Dict) -> Tuple[str, str]:
+        sha = self.entry.get("index_sha256")
+        if isinstance(sha, str) and index is self.entry.get("index"):
+            return (self.pack_name, sha)
+        return (self.pack_name, _digest(index))
 
     def get_group_infos(self):
         self.validate_index(self.index_file)
@@ -309,6 +334,17 @@ class ResourceUpdater:
 
     def __init__(self, owner: UpdaterDeps):
         self.owner = owner
+        self._validated_indexes: Set[Tuple[str, str]] = set()
+
+    def _engine(self, name: str, entry: Dict, plan: Dict, *, force_space: bool = False) -> PackIncrementalManager:
+        return PackIncrementalManager(
+            self.owner,
+            name,
+            entry,
+            plan,
+            force_space=force_space,
+            validated_indexes=self._validated_indexes,
+        )
 
     def has_pending_plan(self) -> bool:
         return self.owner._managed_path(PLAN).is_file()
@@ -415,7 +451,7 @@ class ResourceUpdater:
                         target=target,
                     )
                 )
-            engine = PackIncrementalManager(self.owner, name, entry, plan)
+            engine = self._engine(name, entry, plan)
             url = engine.get_index_url()
             index = self.owner._http_get_json(url) if url else None
             if not isinstance(index, dict):
@@ -426,6 +462,9 @@ class ResourceUpdater:
         if all(entry["from_version"] == entry["to_version"] for entry in plan["packs"].values()):
             raise ConfigError(t("没有可用的分包更新：预下载没开放，或者已经是最新版本"))
         return plan
+
+    def _save_md5_cache(self) -> None:
+        self.owner.md5_cache.save()
 
     def download(self, config_url: Optional[str] = None, *, force_space: bool = False) -> bool:
         try:
@@ -438,26 +477,28 @@ class ResourceUpdater:
                 entry = plan["packs"][name]
                 if self.owner.resource_pack_version(name) == entry["to_version"]:
                     continue
-                engine = PackIncrementalManager(self.owner, name, entry, plan, force_space=force_space)
+                engine = self._engine(name, entry, plan, force_space=force_space)
                 pending.extend(engine.pending_download_tasks())
                 engines.append(engine)
             self.owner._check_download_space(pending, force_space)
             self.owner._write_local_json(PLAN, plan)
             # common 与画质包一次性检查完，合成一条进度条下载，不再分两轮。
+            if engines and pending:
+                packs = ", ".join(
+                    f"{engine.pack_name} {engine.entry['from_version']} → {engine.entry['to_version']}"
+                    for engine in engines
+                )
+                logger.info(t("下载 {packs}", packs=packs))
             batch_plans = []
             for engine in engines:
-                name, entry = engine.pack_name, engine.entry
-                logger.info(
-                    t(
-                        "下载 {name}: {from_version} → {to_version}",
-                        name=name,
-                        from_version=entry["from_version"],
-                        to_version=entry["to_version"],
-                    )
-                )
                 batch_plan = engine.plan_download()
                 if batch_plan is None:
-                    raise NetworkError(t("{name} 增量包检查失败，游戏未更新；重跑 ww incremental 可续传", name=name))
+                    raise NetworkError(
+                        t(
+                            "{name} 增量包检查失败，游戏未更新；重跑 ww incremental 可续传",
+                            name=engine.pack_name,
+                        )
+                    )
                 batch_plans.append(batch_plan)
             if not DownloadBatch(engines, batch_plans).run():
                 raise NetworkError(t("增量包下载失败，游戏未更新；重跑 ww incremental 可续传"))
@@ -477,6 +518,8 @@ class ResourceUpdater:
             return True
         except (OSError, WWError) as e:
             raise as_context(e, t("分包增量下载失败: {err}", err=e)) from e
+        finally:
+            self._save_md5_cache()
 
     def _validate_sources(self, plan: Dict) -> None:
         for name, entry in plan["packs"].items():
@@ -484,7 +527,7 @@ class ResourceUpdater:
             if current not in (entry["from_version"], entry["to_version"]):
                 raise ConfigError(t("{name} 源版本已改变，拒绝应用旧计划: {current}", name=name, current=current))
             if entry["from_version"] != entry["to_version"]:
-                PackIncrementalManager(self.owner, name, entry, plan).validate_index(entry["index"])
+                self._engine(name, entry, plan).validate_index(entry["index"])
 
     def apply(self, *, force_space: bool = False) -> bool:
         try:
@@ -497,7 +540,7 @@ class ResourceUpdater:
             for name, entry in plan["packs"].items():
                 if self.owner.resource_pack_version(name) == entry["to_version"]:
                     continue
-                engine = PackIncrementalManager(self.owner, name, entry, plan, force_space=force_space)
+                engine = self._engine(name, entry, plan, force_space=force_space)
                 directory = engine.download_dir
                 try:
                     info = json.loads((directory / "version_info.json").read_text(encoding="utf-8"))
@@ -520,7 +563,7 @@ class ResourceUpdater:
                 check_engines.append(engine)
             if check_engines:
                 with create_download_progress() as check_progress:
-                    _check_cached_packs(check_engines, check_progress)
+                    _check_cached_packs(check_engines, check_progress, cache=self.owner.md5_cache)
             engines = []
             stats = ApplyStats()
             for name in ("common", plan["tier"]):
@@ -538,7 +581,7 @@ class ResourceUpdater:
                         to_version=entry["to_version"],
                     )
                 )
-                engines.append((name, PackIncrementalManager(self.owner, name, entry, plan, force_space=force_space)))
+                engines.append((name, self._engine(name, entry, plan, force_space=force_space)))
             # 先把所有分包的缓存检查做完，再一次性应用：common 与画质包共用一条总进度条，
             # 大组跨包统一优先，不用等 common 全部跑完才启动画质包的最大文件。
             failed_pack = None
@@ -613,23 +656,30 @@ class ResourceUpdater:
             return True
         except (OSError, ValueError, WWError) as e:
             raise as_context(e, t("分包增量应用失败: {err}；请勿启动游戏，可重跑命令继续", err=e)) from e
+        finally:
+            self._save_md5_cache()
 
     def verify(self, *, force_space: bool = False) -> bool:
-        if self.has_pending_plan():
-            raise ConfigError(t("分包更新尚未应用完成；请先运行 ww incremental --apply，再校验新版本"))
-        plan = self._read_plan(HISTORY)
-        self._validate_sources(plan)
-        if any(self.owner.resource_pack_version(name) != entry["to_version"] for name, entry in plan["packs"].items()):
-            raise ConfigError(t("当前版本与上次更新记录不符，拒绝使用旧记录修复或回退版本"))
-        engines = []
-        for name, entry in plan["packs"].items():
-            if entry["from_version"] == entry["to_version"]:
-                logger.info(t("{name}: 无可更新文件", name=name))
-                continue
-            engine = PackIncrementalManager(self.owner, name, entry, plan, force_space=force_space)
-            engine.validate_index(entry["index"])
-            if not entry["index"].get("groupInfos") and not entry["index"].get("resource"):
-                logger.info(t("{name}: 无可校验新文件", name=name))
-                continue
-            engines.append(engine)
-        return verify_engines(engines) if engines else True
+        try:
+            if self.has_pending_plan():
+                raise ConfigError(t("分包更新尚未应用完成；请先运行 ww incremental --apply，再校验新版本"))
+            plan = self._read_plan(HISTORY)
+            self._validate_sources(plan)
+            if any(
+                self.owner.resource_pack_version(name) != entry["to_version"] for name, entry in plan["packs"].items()
+            ):
+                raise ConfigError(t("当前版本与上次更新记录不符，拒绝使用旧记录修复或回退版本"))
+            engines = []
+            for name, entry in plan["packs"].items():
+                if entry["from_version"] == entry["to_version"]:
+                    logger.info(t("{name}: 无可更新文件", name=name))
+                    continue
+                engine = self._engine(name, entry, plan, force_space=force_space)
+                engine.validate_index(entry["index"])
+                if not entry["index"].get("groupInfos") and not entry["index"].get("resource"):
+                    logger.info(t("{name}: 无可校验新文件", name=name))
+                    continue
+                engines.append(engine)
+            return verify_engines(engines) if engines else True
+        finally:
+            self._save_md5_cache()

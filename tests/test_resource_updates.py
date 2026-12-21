@@ -468,6 +468,14 @@ class ResourceUpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "源版本已改变"):
             self.updater.apply()
 
+    def test_index_validation_is_memoized_within_updater(self):
+        plan = self.updater._create_plan(None)
+        entry = plan["packs"]["uhd"]
+        engine = self.updater._engine("uhd", entry, plan)
+        with patch.object(self.owner, "_managed_path", wraps=self.owner._managed_path) as managed:
+            engine.validate_index(entry["index"])
+        self.assertEqual(managed.call_count, 0)
+
     def test_pack_index_paths_are_case_insensitive(self):
         """清单路径按小写前缀比较。"""
         plan = self.updater._create_plan(None)
@@ -874,6 +882,49 @@ class ResourceUpdateTests(unittest.TestCase):
         self.assertEqual(calls, [], "apply 应复用已校验的 staging 输出")
         self.assertEqual((self.root / destination("uhd")).read_bytes(), NEW)
         self.assertFalse(krpdiff.exists(), "apply 完成后清理 krpdiff")
+
+    def test_pipeline_second_download_reuses_cache_and_skips_ready_groups(self):
+        diff_dest = "update.krpdiff"
+        transport = b"test-diff-transport"
+        self.set_single_diff_index(diff_dest, transport)
+        calls = []
+
+        def run_download():
+            with (
+                self.pipeline_enabled(),
+                patch("ww_manager.incremental.engine.check_hpatchz_requirements", return_value=(True, "")),
+                patch("ww_manager.incremental.engine.get_hpatchz_path", return_value=self.root / "fixture-hpatchz"),
+                patch.object(
+                    PackIncrementalManager, "_run_hpatchz", autospec=True, side_effect=self.simulate_patch(calls)
+                ),
+            ):
+                return self.updater.download()
+
+        with self.assertLogs("WW_Manager", level="INFO") as first_logs:
+            self.assertTrue(run_download())
+        text = "\n".join(first_logs.output)
+        self.assertEqual(calls, [("uhd", transport)])
+        self.assertIn("下载 common ", text)
+        self.assertIn("uhd 3.7.1 → 3.8.0", text)
+        self.assertNotIn("正在获取增量更新信息", text)
+        self.assertIn("已启用预合并补丁：uhd 1 组", text)
+
+        calls.clear()
+        with patch("ww_manager.game.hashes.safe_file_md5", side_effect=AssertionError("不应重算 MD5")):
+            with self.assertLogs("WW_Manager", level="INFO") as second_logs:
+                self.assertTrue(run_download())
+        self.assertEqual(calls, [], "已就绪的 staging 组不应再次合并")
+        second = "\n".join(second_logs.output)
+        self.assertIn("无需下载，所有增量更新资源已在本地就绪", second)
+        self.assertNotIn("下载 common ", second)
+        self.assertNotIn("下载 uhd ", second)
+        self.assertNotIn("校验已暂存的输出", second)
+
+        plan = self.read_json(PLAN)
+        engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
+        engine._get_staged_patch_path(engine.download_dir, destination("uhd")).unlink()
+        self.assertTrue(run_download())
+        self.assertEqual(calls, [("uhd", transport)], "staging 输出缺失时必须重新合并")
 
     def test_pipeline_staging_failure_warns_but_keeps_download_ready(self):
         diff_dest = "update.krpdiff"

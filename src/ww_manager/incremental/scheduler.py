@@ -214,11 +214,14 @@ class StagingPipeline:
                 groups = engine.get_group_infos()
                 if not groups:
                     continue
-                tasks = engine.staging_space_tasks(groups)
+                pending = engine.staged_groups_pending(groups)
+                if not pending:
+                    continue
+                tasks = engine.staging_space_tasks(pending)
             except (WWError, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
                 skip_engine(engine, e)
                 continue
-            groups_by_engine[engine] = groups
+            groups_by_engine[engine] = pending
             staging_tasks.extend(tasks)
         if not groups_by_engine:
             return
@@ -229,22 +232,40 @@ class StagingPipeline:
             logger.warning(t("预检预合并补丁所需空间不足，本次只下载不预合并：{err}", err=e))
             return
 
-        for engine, _groups in groups_by_engine.items():
+        for engine, pending in groups_by_engine.items():
             try:
                 prepared = engine.prepare_apply(label=engine.pack_name, warn_failures=True)
-                group_map = {}
-                for group in prepared or []:
-                    dest = group.get("dest") if isinstance(group, dict) else None
-                    if isinstance(dest, str) and dest:
-                        group_map[dest] = group
             except (WWError, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
                 skip_engine(engine, e)
                 continue
+            pending_dests = {group.get("dest") for group in pending if isinstance(group, dict)}
+            group_map = {}
+            for group in prepared or []:
+                dest = group.get("dest") if isinstance(group, dict) else None
+                if isinstance(dest, str) and dest and dest in pending_dests:
+                    group_map[dest] = group
             if not group_map:
                 continue
             self.groups[engine] = group_map
             self.total += len(group_map)
-            logger.info(t("已启用预合并补丁：{pack}（{count} 个差分组）", pack=engine.result_key, count=len(group_map)))
+        if not self.groups:
+            return
+        tool_paths = []
+        for engine in self.groups:
+            if engine.run.applier != "krpatch" or engine.run.krpatch_path is None:
+                continue
+            try:
+                path = engine.run.krpatch_path.relative_to(engine.game_folder).as_posix()
+            except ValueError:
+                path = str(engine.run.krpatch_path)
+            if path not in tool_paths:
+                tool_paths.append(path)
+        for path in tool_paths:
+            logger.info(t("使用原生补丁器 krpatch: {path}", path=path))
+        packs = ", ".join(
+            t("{pack} {count} 组", pack=engine.result_key, count=len(groups)) for engine, groups in self.groups.items()
+        )
+        logger.info(t("已启用预合并补丁：{packs}", packs=packs))
 
     def attach(self, progress: Progress) -> None:
         self.progress = progress

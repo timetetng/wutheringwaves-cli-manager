@@ -343,7 +343,9 @@ MESSAGES: dict[str, str] = {
     "无法准备预合并补丁（{pack}），本次只下载：{err}": (
         "Cannot prepare patch pre-merge ({pack}); downloading only this time: {err}"
     ),
-    "已启用预合并补丁：{pack}（{count} 个差分组）": ("Patch pre-merge enabled for {pack} ({count} diff groups)"),
+    "已启用预合并补丁：{packs}": "Patch pre-merge enabled for {packs}",
+    "{pack} {count} 组": "{pack} {count} groups",
+    "使用原生补丁器 krpatch: {path}": "Using native patcher krpatch: {path}",
     "预合并补丁异常 {dest}: {e}": "Patch pre-merge failed for {dest}: {e}",
     "预合并补丁失败: {dest}；不影响下载，后续 --apply 会重试": (
         "Patch pre-merge failed: {dest}; download is unaffected and --apply will retry"

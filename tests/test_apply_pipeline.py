@@ -514,5 +514,47 @@ class ApplyWithoutPackageTests(unittest.TestCase):
             self.assertFalse(manager.apply_incremental())
 
 
+class StagingPipelineLogTests(unittest.TestCase):
+    def test_prepare_logs_krpatch_and_packs_once(self):
+        temporary = tempfile.TemporaryDirectory(prefix="ww-stage-log-")
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        game = root / "game"
+        tool = game / ".ww_manager/cache/krpatch"
+        pairs: list[tuple] = []
+        for pack, tier in (("common", "SD"), ("sd", "SD")):
+            download_dir = game / ".ww_manager/download/packs" / pack
+            download_dir.mkdir(parents=True)
+            (download_dir / VERSION_INFO).write_text(
+                json.dumps({"server": "cn", "from_version": "3.7.0", "to_version": "3.8.0"}), encoding="utf-8"
+            )
+            index = {
+                "resource": [],
+                "groupInfos": [
+                    {
+                        "dest": f"{pack}.krpdiff",
+                        "srcFiles": [item(SRC, b"old-release")],
+                        "dstFiles": [item(f"Client/Content/{tier}/data.pak", b"new-data")],
+                    }
+                ],
+            }
+            (download_dir / INDEX_FILE).write_text(json.dumps(index), encoding="utf-8")
+            manager = IncrementalManager(game, "cn", {}, "http://127.0.0.1:1/", pack_name=pack)
+            manager._index_file = index
+            pairs.append((manager, {"patch_jobs": [], "complete_jobs": []}))
+
+        with (
+            patch("ww_manager.incremental.engine.get_krpatch_path", return_value=tool),
+            self.assertLogs("WW_Manager", level="INFO") as logs,
+        ):
+            StagingPipeline(pairs).prepare()
+
+        text = "\n".join(logs.output)
+        self.assertEqual(text.count("使用原生补丁器 krpatch"), 1)
+        self.assertIn("使用原生补丁器 krpatch: .ww_manager/cache/krpatch", text)
+        self.assertEqual(text.count("已启用预合并补丁"), 1)
+        self.assertIn("已启用预合并补丁：common 1 组, sd 1 组", text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -254,7 +254,7 @@ MESSAGES: dict[str, str] = {
     "拿不到 {name} 的补丁索引，没有开始下载": (
         "Cannot fetch the {name} patch index; the download has not started and no game files were modified"
     ),
-    "下载 {name}: {from_version} → {to_version}": "Downloading {name}: {from_version} → {to_version}",
+    "下载 {packs}": "Downloading {packs}",
     "[bold cyan]应用增量包": "[bold cyan]Applying incremental packages",
     "{name} 增量包检查失败，游戏未更新；重跑 ww incremental 可续传": (
         "The {name} incremental package check failed and the game was not updated; rerun ww incremental to resume"
