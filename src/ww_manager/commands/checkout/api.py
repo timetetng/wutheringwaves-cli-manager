@@ -13,6 +13,7 @@ from ww_manager.commands.checkout.use_case import (
     _isolate_src_only,
     _load_cache_manifest,
     _reset_diff_cache,
+    _reset_stale_diff_cache,
     _safe_md5,
     _save_cache_manifest,
     checkout,
@@ -55,6 +56,10 @@ def reset_diff_cache(deps: CheckoutDeps) -> None:
     _reset_diff_cache(deps)
 
 
+def reset_stale_diff_cache(deps: CheckoutDeps, version: Optional[str]) -> bool:
+    return _reset_stale_diff_cache(deps, version)
+
+
 def server_cache_path(deps: CheckoutDeps, server: str, dest: str) -> Path:
     return _use_case_server_cache_path(deps, server, dest)
 
@@ -94,6 +99,7 @@ __all__ = [
     "isolate_src_only",
     "load_cache_manifest",
     "reset_diff_cache",
+    "reset_stale_diff_cache",
     "safe_md5",
     "save_cache_manifest",
     "server_cache_path",

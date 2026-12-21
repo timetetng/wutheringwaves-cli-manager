@@ -61,6 +61,41 @@ class CheckoutDispatchTests(unittest.TestCase):
         deps.md5_cache.save.assert_called_once_with()
 
     @patch("ww_manager.commands.checkout.use_case.checkout_delta")
+    def test_global_delta_resets_stale_cache_before_switch(self, delta):
+        deps = make_deps("cn")
+        deps._fetch_server_context.return_value = {
+            "version": "4.0.0",
+            "info": {},
+            "cdn": "https://cdn.example/",
+            "tier_ok": True,
+        }
+        deps._load_cache_manifest.return_value = {"major_minor": [3, 8]}
+        deps._reset_diff_cache.side_effect = lambda: self.assertFalse(delta.called)
+
+        checkout(deps, "global")
+
+        delta.assert_called_once()
+        deps._reset_diff_cache.assert_called_once()
+        saved = deps._save_cache_manifest.call_args.args[0]
+        self.assertEqual(saved["major_minor"], [4, 0])
+
+    @patch("ww_manager.commands.checkout.use_case.checkout_delta")
+    def test_global_delta_keeps_cache_when_major_matches(self, delta):
+        deps = make_deps("cn")
+        deps._fetch_server_context.return_value = {
+            "version": "4.0.0",
+            "info": {},
+            "cdn": "https://cdn.example/",
+            "tier_ok": True,
+        }
+        deps._load_cache_manifest.return_value = {"major_minor": [4, 0]}
+
+        checkout(deps, "global")
+
+        delta.assert_called_once()
+        deps._reset_diff_cache.assert_not_called()
+
+    @patch("ww_manager.commands.checkout.use_case.checkout_delta")
     def test_switching_away_from_global_uses_delta(self, delta):
         deps = make_deps("global")
         checkout(deps, "cn")

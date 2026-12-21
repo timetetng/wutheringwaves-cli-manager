@@ -491,7 +491,10 @@ class WGameManager:
 
     def apply_incremental(self, force_space: bool = False) -> bool:
         """应用已固定的分包更新计划；回退下载也检查空间。"""
-        return incremental_cmd.apply_incremental(self, force_space=force_space)
+        success = incremental_cmd.apply_incremental(self, force_space=force_space)
+        if success:
+            checkout_api.reset_stale_diff_cache(self, self.resource_pack_version("common"))
+        return success
 
     def verify_new_version(self, force_space: bool = False) -> bool:
         """校验并修复已应用更新的文件，不混用其它档位索引。"""
