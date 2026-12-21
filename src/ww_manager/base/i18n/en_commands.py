@@ -29,6 +29,8 @@ MESSAGES: dict[str, str] = {
     "本地安装记录；校验并修复：ww resource <tier>": "Local install records; verify and repair with: ww resource <tier>",
     # --- commands/update.py ---
     "源码更新失败: {err}": "Source update failed: {err}",
+    "源码仓库有未提交改动，已取消更新: {repo}": "Source repo has uncommitted changes; update cancelled: {repo}",
+    "源码更新超时: {command}": "Source update timed out: {command}",
     "yay 更新失败: {err}": "yay update failed: {err}",
     "uv 更新失败: {err}": "uv update failed: {err}",
     # --- commands/incremental.py ---

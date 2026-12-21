@@ -64,19 +64,44 @@ class RepoDetectionTests(unittest.TestCase):
 
 class UpdatePathsTests(unittest.TestCase):
     def test_source_update_runs_pull_then_uv_install(self):
-        with patch.object(update.subprocess, "run") as run:
+        ok = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch.object(update.subprocess, "run", return_value=ok) as run:
             self.assertTrue(update.update_source(Path("/tmp/repo")))
         self.assertEqual(
-            [c.args[0][:4] for c in run.call_args_list],
-            [["git", "-C", "/tmp/repo", "pull"], ["uv", "tool", "install", "/tmp/repo"]],
+            [c.args[0] for c in run.call_args_list],
+            [
+                ["git", "-C", "/tmp/repo", "status", "--porcelain", "--untracked-files=no"],
+                ["git", "-C", "/tmp/repo", "pull", "--ff-only"],
+                ["uv", "tool", "install", "/tmp/repo", "--force"],
+            ],
         )
 
-    def test_source_update_failure_is_reported(self):
+    def test_source_update_refuses_dirty_tracked_worktree(self):
+        dirty = subprocess.CompletedProcess([], 0, stdout=" M src/a.py\n", stderr="")
         with (
-            patch.object(update.subprocess, "run", side_effect=_called_error()),
-            self.assertLogs("WW_Manager", level="ERROR"),
+            patch.object(update.subprocess, "run", return_value=dirty) as run,
+            self.assertLogs("WW_Manager", level="ERROR") as logs,
         ):
             self.assertFalse(update.update_source(Path("/tmp/repo")))
+        self.assertEqual(run.call_count, 1)
+        self.assertTrue(any("未提交改动" in line for line in logs.output))
+
+    def test_source_update_failure_is_reported(self):
+        failed = subprocess.CompletedProcess([], 1, stdout="", stderr="diverged")
+        with (
+            patch.object(update.subprocess, "run", side_effect=[subprocess.CompletedProcess([], 0, stdout=""), failed]),
+            self.assertLogs("WW_Manager", level="ERROR") as logs,
+        ):
+            self.assertFalse(update.update_source(Path("/tmp/repo")))
+        self.assertTrue(any("diverged" in line for line in logs.output))
+
+    def test_source_update_timeout_is_reported(self):
+        with (
+            patch.object(update.subprocess, "run", side_effect=subprocess.TimeoutExpired(["git"], 10)),
+            self.assertLogs("WW_Manager", level="ERROR") as logs,
+        ):
+            self.assertFalse(update.update_source(Path("/tmp/repo")))
+        self.assertTrue(any("超时" in line for line in logs.output))
 
     def test_aur_without_yay_says_manual(self):
         with patch.object(update.shutil, "which", return_value=None):
