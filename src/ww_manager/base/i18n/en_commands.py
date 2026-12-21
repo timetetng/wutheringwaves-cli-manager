@@ -132,12 +132,13 @@ MESSAGES: dict[str, str] = {
     "不释放 · 共用 {size}": "frees nothing · shared {size}",
     "无占用": "No usage",
     "{server} · 卸载游戏本体": "{server} · uninstall the game itself",
+    "{server} · {version}": "{server} · {version}",
     "无对应缓存的切换补丁": "Switch patches without matching cache",
-    "未应用的计划与分包": "Pending plans and pack transfers",
+    "待应用的预下载与分包": "Pending predownloads and pack transfers",
     "已应用的更新历史": "Applied update history",
     "共享补丁器缓存": "Shared patch tool cache",
     "{tier} · {name}": "{tier} · {name}",
-    "md5 摘要缓存": "md5 digest cache",
+    "md5 校验缓存文件": "md5 verification cache files",
     "切换暂存目录": "Switch staging directory",
     "未知的清理类别: {category}": "Unknown cleanup category: {category}",
     "{path} 在游戏目录之外，跳过": "Refusing to delete something outside the game directory: {path}",
@@ -154,13 +155,16 @@ MESSAGES: dict[str, str] = {
     "各服在本地的完整文件，以及涉及它的切换补丁": (
         "Each server's full local files, plus the switch patches that touch them"
     ),
-    "下载与计划缓存": "Download and plan cache",
-    "未应用的计划与分包传输缓存、已应用的更新历史与共享补丁器缓存": (
-        "Pending plans and pack transfer caches, applied update history, and shared patch tool caches"
+    "预下载和补丁缓存": "Predownload and patch cache",
+    "待应用的预下载与分包传输缓存、已应用的更新历史与共享补丁器缓存": (
+        "Predownloads and pack transfer caches waiting to be applied, applied update history, and shared patch tool caches"
     ),
     "画质档位": "Quality tiers",
-    "已安装档位的内容目录、摘要与安装登记": "Installed tier content directories, digests and install records",
-    "摘要缓存": "Digest cache",
+    "画质资源": "Graphics resources",
+    "已安装画质资源的内容目录、md5 校验记录与安装登记": (
+        "Installed graphics-resource content directories, md5 verification records and install records"
+    ),
+    "校验md5缓存": "md5 verification cache",
     "文件 md5 记录，删除后下次校验重新计算": "File md5 records; recomputed on the next check after deletion",
     "临时文件": "Temporary files",
     "中断遗留的暂存文件": "Staging files left behind by an interruption",

@@ -19,10 +19,10 @@ from ww_manager.base.fs import replace_with_file
 from ww_manager.base.i18n import t
 from ww_manager.base.paths import SERVER_DIFF_CACHE_VERSION
 from ww_manager.base.paths import game_path as _game_path
-from ww_manager.commands.checkout.cache import server_cache_path
+from ww_manager.commands.checkout.cache import cache_major_change, parse_cache_major, server_cache_path
 from ww_manager.commands.checkout.delta import DeltaContext, DeltaServices, checkout_delta
 from ww_manager.commands.checkout.policy import DEFAULT_CACHE_MODE, resolve_cache_mode
-from ww_manager.config import DIFF_CACHE_SERVERS, SERVER_CONFIGS, parse_major_minor
+from ww_manager.config import DIFF_CACHE_SERVERS, SERVER_CONFIGS
 from ww_manager.game.launcher import detect_server
 from ww_manager.game.manifests import compute_diff_sets
 from ww_manager.game.official import tier_manifest
@@ -326,7 +326,7 @@ def _checkout_via_cache(deps: CheckoutDeps, src: str, dst: str, src_ctx, dst_ctx
     same, diff_or_new, only_src = compute_diff_sets(src_ctx["resource"], dst_ctx["resource"])
 
     # 大版本更新判定：major.minor 变化则重置清空差异缓存
-    change = _major_change(deps._load_cache_manifest(), dst_ctx["version"])
+    change = cache_major_change(deps._load_cache_manifest(), dst_ctx["version"])
     reset_cache = change is not None
     dst_map = {item["dest"]: item for item in dst_ctx["resource"]}
     pending = []
@@ -424,30 +424,6 @@ def _reset_diff_cache(deps: CheckoutDeps) -> None:
         logger.error(t("重置差异缓存失败: {e}", e=e))
 
 
-def _parse_major(version: Any) -> Optional[Tuple[int, int]]:
-    """把版本字符串解析成 (major, minor)，不可解析时返回 None。"""
-    if not isinstance(version, str):
-        return None
-    major = parse_major_minor(version)
-    if major is None:
-        return None
-    return (int(major[0]), int(major[1]))
-
-
-def _major_change(manifest: Dict[str, Any], version: Any) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
-    """版本 major.minor 与缓存清单记录不一致时返回 (旧, 新)，无法判断时返回 None。"""
-    new = _parse_major(version)
-    if new is None:
-        return None
-    cached = manifest.get("major_minor") if isinstance(manifest, dict) else None
-    if not isinstance(cached, (list, tuple)) or len(cached) != 2:
-        return None
-    if not all(isinstance(part, int) and not isinstance(part, bool) for part in cached):
-        return None
-    old = (int(cached[0]), int(cached[1]))
-    return None if old == new else (old, new)
-
-
 def _format_major(major: Tuple[int, int]) -> str:
     return ".".join(str(part) for part in major)
 
@@ -467,7 +443,7 @@ def _apply_major_reset(deps: CheckoutDeps, change: Tuple[Tuple[int, int], Tuple[
 
 def _reset_stale_diff_cache(deps: CheckoutDeps, version: Any) -> bool:
     """版本 major.minor 与缓存清单记录不同时清空整个差异缓存，返回是否执行了重置。"""
-    change = _major_change(deps._load_cache_manifest(), version)
+    change = cache_major_change(deps._load_cache_manifest(), version)
     if change is None:
         return False
     _apply_major_reset(deps, change)
@@ -480,7 +456,7 @@ def _record_cache_major(deps: CheckoutDeps, version: Any) -> None:
     if not isinstance(manifest, dict):
         manifest = {}
     manifest["version"] = SERVER_DIFF_CACHE_VERSION
-    major = _parse_major(version)
+    major = parse_cache_major(version)
     if major is not None:
         manifest["major_minor"] = list(major)
     deps._save_cache_manifest(manifest)
