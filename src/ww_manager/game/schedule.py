@@ -75,6 +75,7 @@ class ScheduleHint:
     maintenance_start: float
     maintenance_end: Optional[float]
     predownload_at: Optional[float]
+    predownload_known: bool = False
 
     @classmethod
     def from_notice(cls, notice: Notice) -> "ScheduleHint":
@@ -84,6 +85,7 @@ class ScheduleHint:
             notice.maintenance_start,
             notice.maintenance_end,
             notice.predownload_at,
+            True,
         )
 
 

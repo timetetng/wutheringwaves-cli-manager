@@ -469,12 +469,7 @@ def _run_incremental(
 
     applying = action == "apply" or apply_flag
     hint = incremental_reminder.load_schedule_hint(path, server)
-    if hint is None:
-        if applying:
-            typer.secho(t("维护时间：暂无日程"), fg="cyan")
-        else:
-            typer.secho(t("预下载：未开启"), fg="cyan")
-    else:
+    if hint is not None:
         for line in incremental_reminder.schedule_hint_lines(hint):
             typer.secho(line, fg="cyan")
         if applying and hint.maintenance_start > time.time():
