@@ -125,7 +125,7 @@ For Linux launch instructions and troubleshooting, see the [Linux guide](linux.m
 | `ww predownload` | Download an incremental update |
 | `ww predownload --apply` | Apply a downloaded incremental update |
 | `ww sync` | Verify and repair the common pack and the current quality tier |
-| `ww clean` | Clean server caches, download caches, quality tiers and digests; uninstall the game body when a single server is present |
+| `ww clean` | Clean server diff caches, predownload and patch caches, graphics resources and md5 verification caches; uninstall the game body when a single server is present |
 | `ww config` | Show and change user-level settings such as the UI language |
 | `ww log` | Get the gacha history link |
 | `ww update` | Update the tool |
