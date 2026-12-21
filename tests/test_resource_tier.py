@@ -892,13 +892,35 @@ class ResourceTierTests(unittest.TestCase):
         result = self.invoke("status")
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(len(result.output.strip().splitlines()), 6)
-        for text in (str(self.root), "bilibili", "3.8.0", "当前默认档位", "HD · 高清", "更新日程"):
+        for text in (
+            str(self.root),
+            "bilibili",
+            "3.8.0",
+            "当前默认档位",
+            "HD · 高清",
+            "磁盘",
+            "可用",
+            ".ww_manager",
+        ):
             self.assertIn(text, result.output)
         self.assertNotIn("未校验", result.output)
         self.assertNotIn("SD", result.output)
         self.server.requests.clear()
         self.manager.download_full()
         self.assertEqual(self.server.requests, [])
+
+    def test_status_shows_exclusive_cache_usage(self):
+        with (
+            patch("ww_manager.commands.status.free_bytes", return_value=10 * 1024**3),
+            patch(
+                "ww_manager.commands.status.directory_usage",
+                return_value=(3, 999 * 1024**3, 5 * 1024**3),
+            ),
+        ):
+            result = self.invoke("status")
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("可用 10.00 GiB / .ww_manager 5.00 GiB", result.output)
+        self.assertNotIn("999.00 GiB", result.output)
 
     def test_status_shows_unfinished_tier(self):
         self.prepare_full_download("hd")

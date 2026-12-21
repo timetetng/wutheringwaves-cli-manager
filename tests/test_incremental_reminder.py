@@ -643,21 +643,43 @@ class ScheduleHintTests(ReminderTestBase):
         self.assertIn("~", reminder.schedule_maintenance_text(hint))
         self.assertTrue(any("下一版本：3.8" in line for line in reminder.schedule_hint_lines(hint)))
 
-    def test_calendar_only_hint_marks_predownload_not_open(self):
+    def test_notice_without_predownload_marks_not_open(self):
+        now = time.time()
+        end = now + 86400
+        notice = {
+            "target_version": "3.8",
+            "article_id": 22,
+            "title": "《鸣潮》3.8版本更新维护预告",
+            "maintenance_start": end,
+            "maintenance_end": end + 7 * 3600,
+            "has_predownload": False,
+            "fetched_at": now,
+            "last_attempt_at": now,
+        }
+        self.write_schedule(self.calendar_versions(end), notice, now=now)
+        hint = reminder.load_schedule_hint(self.game, "cn")
+        assert hint is not None
+        self.assertEqual(reminder.schedule_predownload_text(hint), "未开启")
+        self.assertIn("预下载：未开启", reminder.schedule_hint_lines(hint))
+
+    def test_calendar_only_hint_omits_unknown_predownload(self):
         now = time.time()
         end = now + 86400
         self.write_schedule(self.calendar_versions(end, next_end=end + 30 * 86400), now=now)
         hint = reminder.load_schedule_hint(self.game, "cn")
         assert hint is not None
         self.assertEqual(reminder.schedule_target_text(hint), "3.8")
-        self.assertEqual(reminder.schedule_predownload_text(hint), "未开启")
+        self.assertEqual(reminder.schedule_predownload_text(hint), "")
+        lines = reminder.schedule_hint_lines(hint)
+        self.assertTrue(any("下一版本：3.8" in line for line in lines))
+        self.assertFalse(any("预下载" in line for line in lines))
         self.assertIsNone(hint.maintenance_end)
 
-    def test_missing_hint_uses_no_schedule_texts(self):
+    def test_missing_hint_produces_no_schedule_lines(self):
         self.assertIsNone(reminder.load_schedule_hint(self.game, "cn"))
-        self.assertEqual(reminder.schedule_target_text(None), "暂无日程")
-        self.assertEqual(reminder.schedule_predownload_text(None), "暂无日程")
-        self.assertEqual(reminder.schedule_maintenance_text(None), "暂无日程")
+        self.assertEqual(reminder.schedule_target_text(None), "")
+        self.assertEqual(reminder.schedule_predownload_text(None), "")
+        self.assertEqual(reminder.schedule_maintenance_text(None), "")
         self.assertEqual(reminder.schedule_hint_lines(None), [])
 
 

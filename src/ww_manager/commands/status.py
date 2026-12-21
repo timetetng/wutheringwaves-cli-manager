@@ -6,13 +6,11 @@ from typing import Any, Dict, Iterable, Optional
 from rich.console import Console
 from rich.table import Table
 
+from ww_manager.base.disk_usage import directory_usage, free_bytes, human_size
 from ww_manager.base.i18n import t
+from ww_manager.base.paths import TOOL_DIR, game_path
 from ww_manager.base.versions import newer_version
-from ww_manager.commands.incremental_reminder import (
-    schedule_maintenance_text,
-    schedule_predownload_text,
-    schedule_target_text,
-)
+from ww_manager.commands.incremental_reminder import schedule_hint_fields
 from ww_manager.config import APPID_TO_SERVER
 from ww_manager.game.schedule import ScheduleHint
 from ww_manager.game.tiers import TIER_NAMES, tier_name, tier_state_label
@@ -49,13 +47,21 @@ def render_status(
     table.add_row(t("服务器"), APPID_TO_SERVER.get(app_id, t("未知")))
     table.add_row(t("游戏版本"), str(launcher_data.get("version", t("未知"))))
     table.add_row(t("当前默认档位"), tier_note)
+    free = free_bytes(path)
+    free_text = human_size(free) if free is not None else t("未知")
+    _files, _logical, cache_bytes = directory_usage(game_path(path, TOOL_DIR))
+    table.add_row(
+        t("磁盘"),
+        t("可用 {free} / .ww_manager {cache}", free=free_text, cache=human_size(cache_bytes)),
+    )
     table.add_row(t("工具版本"), version_note)
-    if schedule_hint is None:
-        table.add_row(t("更新日程"), t("暂无日程"))
-    else:
-        table.add_row(t("下一版本"), schedule_target_text(schedule_hint))
-        table.add_row(t("预下载"), schedule_predownload_text(schedule_hint))
-        table.add_row(t("维护时间"), schedule_maintenance_text(schedule_hint))
+    for kind, value in schedule_hint_fields(schedule_hint):
+        if kind == "target":
+            table.add_row(t("下一版本"), value)
+        elif kind == "predownload":
+            table.add_row(t("预下载"), value)
+        else:
+            table.add_row(t("维护时间"), value)
     (console or shared_console).print(table, markup=False)
 
 

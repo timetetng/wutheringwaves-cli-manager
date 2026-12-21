@@ -162,6 +162,31 @@ class StatusCommandTests(CommandTestBase):
         self.assertIn("预下载", result.output)
         self.assertIn("维护时间", result.output)
 
+    def test_status_without_schedule_hint_omits_schedule_rows(self):
+        self.write_launcher_config({"appId": "10003", "version": "3.0.1"})
+        with (
+            patch("ww_manager.cli.WGameManager", return_value=self.manager),
+            patch("ww_manager.cli.incremental_reminder.load_schedule_hint", return_value=None),
+        ):
+            result = self.runner.invoke(app, ["status"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertNotIn("更新日程", result.output)
+        self.assertNotIn("暂无日程", result.output)
+
+    def test_status_calendar_hint_omits_unknown_fields(self):
+        self.write_launcher_config({"appId": "10003", "version": "3.0.1"})
+        start = time.time() + 86400
+        hint = schedule.ScheduleHint("", start, None, None)
+        with (
+            patch("ww_manager.cli.WGameManager", return_value=self.manager),
+            patch("ww_manager.cli.incremental_reminder.load_schedule_hint", return_value=hint),
+        ):
+            result = self.runner.invoke(app, ["status"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertNotIn("下一版本", result.output)
+        self.assertNotIn("预下载", result.output)
+        self.assertIn("维护时间", result.output)
+
     def test_non_object_launcher_config_fails_cleanly(self):
         (self.root / "launcherDownloadConfig.json").write_text("[1, 2]", encoding="utf-8")
         result = self.runner.invoke(app, ["status"])
@@ -205,16 +230,18 @@ class PredownloadHintTests(CommandTestBase):
         self.assertIn("维护尚未开始，预计", result.output)
         manager.apply_incremental.assert_called_once()
 
-    def test_download_without_schedule_hint_marks_predownload_not_open(self):
+    def test_download_without_schedule_hint_omits_schedule_rows(self):
         result, manager = self.invoke(None)
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertIn("预下载：未开启", result.output)
+        self.assertNotIn("预下载：未开启", result.output)
+        self.assertNotIn("暂无日程", result.output)
         manager.download_incremental.assert_called_once()
 
-    def test_apply_without_schedule_hint_shows_no_maintenance_schedule(self):
+    def test_apply_without_schedule_hint_omits_schedule_rows(self):
         result, manager = self.invoke(None, "apply", input="y\n")
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertIn("维护时间：暂无日程", result.output)
+        self.assertNotIn("维护时间：暂无日程", result.output)
+        self.assertNotIn("暂无日程", result.output)
         manager.apply_incremental.assert_called_once()
 
 

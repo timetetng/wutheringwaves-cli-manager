@@ -217,40 +217,59 @@ def schedule_time_text(timestamp: float) -> str:
 
 
 def schedule_target_text(hint: Optional[schedule.ScheduleHint]) -> str:
-    """返回日程中的目标版本文本。"""
+    """返回日程中的目标版本文本；未知时返回空串。"""
     if hint is None:
-        return t("暂无日程")
-    return hint.target_version or t("未知")
+        return ""
+    return hint.target_version
 
 
 def schedule_predownload_text(hint: Optional[schedule.ScheduleHint]) -> str:
-    """返回日程中的预下载时间文本；没有可用时间时显示未开启。"""
+    """返回预下载时间文本；公告确认未开启时返回未开启，日历推断时返回空串。"""
     if hint is None:
-        return t("暂无日程")
+        return ""
     if hint.predownload_at is None:
-        return t("未开启")
+        return t("未开启") if hint.predownload_known else ""
     return schedule_time_text(hint.predownload_at)
 
 
 def schedule_maintenance_text(hint: Optional[schedule.ScheduleHint]) -> str:
-    """返回日程中的维护时间文本。"""
+    """返回日程中的维护时间文本；无日程时返回空串。"""
     if hint is None:
-        return t("暂无日程")
+        return ""
     if hint.maintenance_end is not None:
         text = schedule.format_beijing_range(hint.maintenance_start, hint.maintenance_end)
         return t("{time}（UTC+8）", time=text)
     return schedule_time_text(hint.maintenance_start)
 
 
-def schedule_hint_lines(hint: Optional[schedule.ScheduleHint]) -> list[str]:
-    """返回提醒面板使用的日程文案行。"""
+def schedule_hint_fields(hint: Optional[schedule.ScheduleHint]) -> list[tuple[str, str]]:
+    """返回可展示的日程字段 (target/predownload/maintenance, 值)，跳过获取不到的字段。"""
     if hint is None:
         return []
-    return [
-        t("下一版本：{version}", version=schedule_target_text(hint)),
-        t("预下载：{time}", time=schedule_predownload_text(hint)),
-        t("维护时间：{time}", time=schedule_maintenance_text(hint)),
-    ]
+    fields = []
+    target = schedule_target_text(hint)
+    if target:
+        fields.append(("target", target))
+    predownload = schedule_predownload_text(hint)
+    if predownload:
+        fields.append(("predownload", predownload))
+    maintenance = schedule_maintenance_text(hint)
+    if maintenance:
+        fields.append(("maintenance", maintenance))
+    return fields
+
+
+def schedule_hint_lines(hint: Optional[schedule.ScheduleHint]) -> list[str]:
+    """返回提醒面板使用的日程文案行。"""
+    lines = []
+    for kind, value in schedule_hint_fields(hint):
+        if kind == "target":
+            lines.append(t("下一版本：{version}", version=value))
+        elif kind == "predownload":
+            lines.append(t("预下载：{time}", time=value))
+        else:
+            lines.append(t("维护时间：{time}", time=value))
+    return lines
 
 
 def _is_fresh(entry: Any, now: float, anchor: Optional[float] = None) -> bool:
