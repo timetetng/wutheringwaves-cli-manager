@@ -255,7 +255,6 @@ MESSAGES: dict[str, str] = {
     "跳过 deleteFiles 目录: {dest}": "Skipping deleteFiles directory: {dest}",
     "{tag}增量更新版本信息损坏": "{tag}Incremental update version info is corrupt",
     "{tag}无法解析 indexFile.json": "{tag}cannot parse indexFile.json",
-    "{tag}使用原生补丁器 krpatch: {path}": "{tag}Using native patcher krpatch: {path}",
     "{tag}增量更新已完成，但临时下载目录清理失败: {e}": "{tag}Incremental update finished, but cleaning the temporary download directory failed: {e}",
     "所有文件已为目标版本，跳过 {count} 个文件": "All files are already at the target version; skipping {count} files",
     "复用上次已校验的增量输出: {count} 个文件": "Reusing verified incremental output from last run: {count} files",
@@ -275,7 +274,7 @@ MESSAGES: dict[str, str] = {
     "{noun}缓存缺失或校验失败: {dest}": "{noun} missing from cache or failed verification: {dest}",
     "跳过非法 deleteFiles 路径: {dest}": "Skipping invalid deleteFiles path: {dest}",
     "删除废弃文件失败 {dest}: {e}": "Failed to delete obsolete file {dest}: {e}",
-    "{tag}正在准备 hpatchz 工具...": "{tag}Preparing the hpatchz tool...",
+    "正在准备 hpatchz 工具...": "Preparing the hpatchz tool...",
     "无法恢复中断的更新 {src}: {e}": "Cannot resume interrupted update for {src}: {e}",
     "源文件不可用，回退下载 {count} 个文件": "Source files unusable; downloading {count} files instead",
     "{error}，回退全量下载 {count} 个文件": "{error}; downloading all {count} files instead",
@@ -313,7 +312,12 @@ MESSAGES: dict[str, str] = {
     "krpatch 超时（{seconds}s），可用 WW_KRPATCH_TIMEOUT 调大": "krpatch timed out ({seconds}s; raise it with WW_KRPATCH_TIMEOUT)",
     # --- incremental/run.py ---
     "合并 成功={ok} 跳过={skip} 失败={fail}（{groups} 组）": "Merged ok={ok} skipped={skip} failed={fail} ({groups} groups)",
+    "已预合并 {count} 组": "Pre-merged {count} groups",
+    "已预合并 {premerged} 组，合并 成功={ok} 跳过={skip} 失败={fail}（{groups} 组）": (
+        "Pre-merged {premerged} groups; merged ok={ok} skipped={skip} failed={fail} ({groups} groups)"
+    ),
     "无差分合并组": "No diff-merge groups",
+    "迁移": "migration",
     "迁移 更新={moved} 已是目标版本={reused}": "Migrated updated={moved} already-at-target={reused}",
     "{scope} 增量完成: {merged}；{migrated}（{elapsed}）": "{scope} incremental done: {merged}; {migrated} ({elapsed})",
     "增量输出": "incremental output files",
@@ -345,7 +349,7 @@ MESSAGES: dict[str, str] = {
     ),
     "已启用预合并补丁：{packs}": "Patch pre-merge enabled for {packs}",
     "{pack} {count} 组": "{pack} {count} groups",
-    "使用原生补丁器 krpatch: {path}": "Using native patcher krpatch: {path}",
+    "{tag}使用原生补丁器 krpatch: {path}": "{tag}Using native patcher krpatch: {path}",
     "预合并补丁异常 {dest}: {e}": "Patch pre-merge failed for {dest}: {e}",
     "预合并补丁失败: {dest}；不影响下载，后续 --apply 会重试": (
         "Patch pre-merge failed: {dest}; download is unaffected and --apply will retry"

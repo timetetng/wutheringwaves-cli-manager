@@ -39,6 +39,27 @@ def apply_workers() -> int:
     return max(1, int(settings.get("apply.workers")))
 
 
+def log_krpatch_paths(paths: Sequence[str], *, tag: str = "") -> None:
+    """逐条输出去重后的 krpatch 展示路径，tag 供单包场景加包名前缀。"""
+    for path in paths:
+        logger.info(t("{tag}使用原生补丁器 krpatch: {path}", tag=tag, path=path))
+
+
+def krpatch_display_paths(engines: Sequence["IncrementalManager"]) -> List[str]:
+    """返回去重后的 krpatch 展示路径，优先相对游戏目录。"""
+    paths: List[str] = []
+    for engine in engines:
+        if engine.run.applier != "krpatch" or engine.run.krpatch_path is None:
+            continue
+        try:
+            path = engine.run.krpatch_path.relative_to(engine.game_folder).as_posix()
+        except ValueError:
+            path = str(engine.run.krpatch_path)
+        if path not in paths:
+            paths.append(path)
+    return paths
+
+
 def run_apply_jobs(
     jobs: List[tuple],
     progress: Progress,
@@ -250,18 +271,7 @@ class StagingPipeline:
             self.total += len(group_map)
         if not self.groups:
             return
-        tool_paths = []
-        for engine in self.groups:
-            if engine.run.applier != "krpatch" or engine.run.krpatch_path is None:
-                continue
-            try:
-                path = engine.run.krpatch_path.relative_to(engine.game_folder).as_posix()
-            except ValueError:
-                path = str(engine.run.krpatch_path)
-            if path not in tool_paths:
-                tool_paths.append(path)
-        for path in tool_paths:
-            logger.info(t("使用原生补丁器 krpatch: {path}", path=path))
+        log_krpatch_paths(krpatch_display_paths(list(self.groups)))
         packs = ", ".join(
             t("{pack} {count} 组", pack=engine.result_key, count=len(groups)) for engine, groups in self.groups.items()
         )

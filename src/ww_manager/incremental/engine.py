@@ -57,7 +57,13 @@ from ww_manager.incremental.protocol import (
     resource_base_for_item,
 )
 from ww_manager.incremental.run import ApplyRun, ApplyStats
-from ww_manager.incremental.scheduler import DownloadBatch, apply_workers, run_apply_jobs
+from ww_manager.incremental.scheduler import (
+    DownloadBatch,
+    apply_workers,
+    krpatch_display_paths,
+    log_krpatch_paths,
+    run_apply_jobs,
+)
 from ww_manager.ui.progress import (
     GroupActivityTracker,
     create_apply_progress,
@@ -68,7 +74,15 @@ from ww_manager.ui.report import report_apply
 
 logger = logging.getLogger("WW_Manager")
 
-__all__ = ["IncrementalManager"]
+__all__ = ["IncrementalManager", "announce_migration_totals"]
+
+
+def announce_migration_totals(patch_count: int, complete_count: int) -> None:
+    """按合并后的计数各输出一行迁移开始日志。"""
+    if patch_count:
+        logger.info(t("{tag}开始迁移{noun}: 共 {count} 个", tag="", noun=t("增量输出"), count=patch_count))
+    if complete_count:
+        logger.info(t("{tag}开始迁移{noun}: 共 {count} 个", tag="", noun=t("完整资源文件"), count=complete_count))
 
 
 class _DigestCache(DigestCacheLike, Protocol):
@@ -697,6 +711,7 @@ class IncrementalManager:
         noun: str,
         empty_note: Optional[str] = None,
         already_verified: Optional[Callable[[str, Path, int], bool]] = None,
+        announce: bool = True,
     ) -> bool:
         """把 staging 里的文件逐个换成游戏目录里的正式文件。
 
@@ -715,11 +730,12 @@ class IncrementalManager:
                     noun=noun,
                     empty_note=empty_note,
                     already_verified=already_verified,
+                    announce=announce,
                 )
         stats = stats or ApplyStats()
         tag = f"[{label}] " if label else ""
         if not targets:
-            if empty_note:
+            if empty_note and announce:
                 logger.info(f"{tag}{empty_note}")
             return True
 
@@ -727,7 +743,8 @@ class IncrementalManager:
         skipped_count = 0
         failed = []
 
-        logger.info(t("{tag}开始迁移{noun}: 共 {count} 个", tag=tag, noun=noun, count=len(targets)))
+        if announce:
+            logger.info(t("{tag}开始迁移{noun}: 共 {count} 个", tag=tag, noun=noun, count=len(targets)))
         task_id = progress.add_task(t("[bold cyan]{tag}迁移{noun}", tag=tag, noun=noun), total=len(targets))
 
         try:
@@ -790,6 +807,29 @@ class IncrementalManager:
         )
         return True
 
+    def staged_migration_counts(self) -> Tuple[int, int]:
+        """返回待迁移的差分组输出数与完整资源文件数。"""
+        return len(self._staged_patch_targets()), len(self._staged_complete_targets())
+
+    def _staged_complete_targets(self) -> List[Dict]:
+        """返回索引中需要完整下载、不走差分组输出的资源项。"""
+        resources = (self.index_file or {}).get("resource", [])
+        return [r for r in resources if not _is_diff_resource(r["dest"])]
+
+    def _staged_patch_targets(self) -> List[Dict]:
+        """返回需要从差分组输出迁移的目标项，排除由完整资源覆盖的路径。"""
+        resources = (self.index_file or {}).get("resource", [])
+        complete_dests = {r["dest"] for r in resources if r.get("dest") and not _is_diff_resource(r["dest"])}
+        patch_targets = []
+        for group in self.get_group_infos():
+            for dst_info in group.get("dstFiles", []):
+                dest = dst_info["dest"]
+                if dest in complete_dests:
+                    # 官方逻辑中普通资源文件优先，patch 输出不覆盖这些完整资源。
+                    continue
+                patch_targets.append(dst_info)
+        return patch_targets
+
     def _apply_staged_complete_files(
         self,
         download_dir: Path,
@@ -797,22 +837,29 @@ class IncrementalManager:
         progress: Optional[Progress] = None,
         stats: Optional["ApplyStats"] = None,
         label: Optional[str] = None,
+        announce: bool = True,
     ) -> bool:
         """将下载阶段缓存的完整资源文件迁移到游戏目录；传入 progress 时并入同一个进度条。"""
-        resources = (self.index_file or {}).get("resource", [])
-        complete_files = [r for r in resources if not _is_diff_resource(r["dest"])]
         return self._migrate_staged(
-            complete_files,
+            self._staged_complete_targets(),
             lambda dest: self._get_staged_complete_path(download_dir, dest),
             progress=progress,
             stats=stats,
             label=label,
             noun=t("完整资源文件"),
+            announce=announce,
         )
 
-    def _apply_delete_files(self, delete_files: List[str]) -> int:
-        """按清单删除补丁。
+    def _apply_delete_files(
+        self,
+        delete_files: List[str],
+        *,
+        quiet: bool = False,
+        stats: Optional["ApplyStats"] = None,
+    ) -> int:
+        """按清单删除补丁，返回成功删除的普通文件数。
 
+        quiet 为 True 时省略逐文件日志，stats 给出时累计删除数。
         indexFile.json 的 deleteFiles 字段明确列出应删除的旧资源
         残留会导致 UE 挂载覆盖新文件、热更卡死
         """
@@ -837,7 +884,9 @@ class IncrementalManager:
             except OSError as e:
                 failed += 1
                 logger.debug(t("删除废弃文件失败 {dest}: {e}", dest=dest, e=e))
-        if removed:
+        if stats is not None:
+            stats.deleted += removed
+        if removed and not quiet and stats is None:
             logger.warning(t("已清理 {count} 个废弃补丁", count=removed))
         if failed:
             logger.warning(t("{count} 个废弃补丁删除失败", count=failed))
@@ -850,20 +899,11 @@ class IncrementalManager:
         progress: Optional[Progress] = None,
         stats: Optional["ApplyStats"] = None,
         label: Optional[str] = None,
+        announce: bool = True,
     ) -> bool:
         """将已校验的增量输出文件统一迁移到游戏目录；传入 progress 时并入同一个进度条。"""
-        resources = (self.index_file or {}).get("resource", [])
-        complete_dests = {r["dest"] for r in resources if r.get("dest") and not _is_diff_resource(r["dest"])}
-        patch_targets = []
-        for group in self.get_group_infos():
-            for dst_info in group.get("dstFiles", []):
-                dest = dst_info["dest"]
-                if dest in complete_dests:
-                    # 官方逻辑中普通资源文件优先，patch 输出不覆盖这些完整资源。
-                    continue
-                patch_targets.append(dst_info)
         return self._migrate_staged(
-            patch_targets,
+            self._staged_patch_targets(),
             lambda dest: self._get_staged_patch_path(download_dir, dest),
             progress=progress,
             stats=stats,
@@ -871,6 +911,7 @@ class IncrementalManager:
             noun=t("增量输出"),
             empty_note=t("没有需要迁移的增量输出文件"),
             already_verified=self._is_staged_patch_verified_in_this_run,
+            announce=announce,
         )
 
     def apply_incremental(self) -> bool:
@@ -882,15 +923,24 @@ class IncrementalManager:
         report_apply(stats)
         return ok
 
-    def prepare_apply(self, label: Optional[str] = None, *, warn_failures: bool = False) -> Optional[List[Dict]]:
-        """检查下载缓存与索引、选好补丁器，返回按输出总量降序排列的 group 列表。
+    def prepare_apply(
+        self,
+        label: Optional[str] = None,
+        *,
+        warn_failures: bool = False,
+        announce: bool = True,
+        select_applier: bool = True,
+    ) -> Optional[List[Dict]]:
+        """检查下载缓存与索引、按需选好补丁器，返回按输出总量降序排列的 group 列表。
 
         返回 None 表示本包当前不能应用（缺缓存、版本或服务器不符）；此时不应写任何游戏文件。
         warn_failures 为 True 时失败原因只记录警告并省略应用开始日志，用于不改游戏目录的预生成流程。
+        announce 为 False 时省略准备与补丁器日志，由调用方合并输出；select_applier 为 False 时
+        只读取缓存与索引，调用方可在确认仍需合并后再选补丁器。
         """
         tag = f"[{label}] " if label else ""
         log_failure = logger.warning if warn_failures else logger.error
-        if not warn_failures:
+        if announce and not warn_failures:
             logger.info(t("{tag}正在准备应用增量更新...", tag=tag))
         download_dir = self.download_dir
         version_file = download_dir / VERSION_INFO
@@ -916,7 +966,7 @@ class IncrementalManager:
             )
             return None
 
-        if not warn_failures:
+        if announce and not warn_failures:
             logger.info(
                 t(
                     "{tag}开始应用增量更新: {source} -> {target}",
@@ -939,23 +989,32 @@ class IncrementalManager:
         # 每次应用都从空状态开始：上一次失败留在 staging 的文件必须重新校验。
         self.run = ApplyRun(version_info=version_info)
         group_infos = self.get_group_infos()
-        if group_infos:
-            self.run.applier = self._select_applier()
-            if self.run.applier == "krpatch":
-                if not warn_failures:
-                    logger.info(t("{tag}使用原生补丁器 krpatch: {path}", tag=tag, path=self.run.krpatch_path))
-            elif self.run.applier == "hpatchz":
-                is_ok, error_msg = check_hpatchz_requirements()
-                if not is_ok:
-                    raise IncrementalError(error_msg)
-                if not warn_failures:
-                    logger.info(t("{tag}正在准备 hpatchz 工具...", tag=tag))
-                self.run.hpatchz_path = get_hpatchz_path(self.tool_cache_dir)
-            else:
-                raise IncrementalError(check_patch_applier(self.tool_cache_dir)[1])
+        if group_infos and select_applier:
+            self.configure_applier(label=label, announce=announce, warn_failures=warn_failures)
 
         # 大文件优先：按 group 输出总量降序，让最大的先启动。
         return sorted(group_infos, key=lambda g: self._get_group_size(g), reverse=True)
+
+    def configure_applier(
+        self, *, label: Optional[str] = None, announce: bool = True, warn_failures: bool = False
+    ) -> None:
+        """为当前差分组选择并初始化补丁器；已经选过时直接返回。"""
+        if self.run.applier is not None:
+            return
+        self.run.applier = self._select_applier()
+        if self.run.applier == "krpatch":
+            if announce and not warn_failures:
+                tag = f"[{label}] " if label else ""
+                log_krpatch_paths(krpatch_display_paths([self]), tag=tag)
+        elif self.run.applier == "hpatchz":
+            is_ok, error_msg = check_hpatchz_requirements()
+            if not is_ok:
+                raise IncrementalError(error_msg)
+            if announce and not warn_failures:
+                logger.info(t("正在准备 hpatchz 工具..."))
+            self.run.hpatchz_path = get_hpatchz_path(self.tool_cache_dir)
+        else:
+            raise IncrementalError(check_patch_applier(self.tool_cache_dir)[1])
 
     def run_apply_jobs(
         self,
@@ -968,23 +1027,34 @@ class IncrementalManager:
         """把作业交给 scheduler 的线程池驱动。"""
         return run_apply_jobs(jobs, progress, tracker, overall_task, tag)
 
-    def migrate_outputs(self, progress: Progress, stats: "ApplyStats", label: Optional[str] = None) -> bool:
-        """迁移已校验的输出、删除废弃补丁、登记版本并清理下载目录。"""
+    def migrate_outputs(
+        self, progress: Progress, stats: "ApplyStats", label: Optional[str] = None, *, announce: bool = True
+    ) -> bool:
+        """迁移已校验的输出、删除废弃补丁、登记版本并清理下载目录。
+
+        announce 为 False 时省略迁移开始与删除日志，由调用方合并输出。
+        """
         tag = f"[{label}] " if label else ""
         download_dir = self.download_dir
         index_file = download_dir / INDEX_FILE
 
-        if not self._apply_staged_patch_files(download_dir, progress=progress, stats=stats, label=label):
-            logger.warning(t("{tag}增量输出迁移失败，请运行 'ww sync' 修复。", tag=tag))
+        if not self._apply_staged_patch_files(
+            download_dir, progress=progress, stats=stats, label=label, announce=announce
+        ):
+            if announce:
+                logger.warning(t("{tag}增量输出迁移失败，请运行 'ww sync' 修复。", tag=tag))
             return False
 
-        if not self._apply_staged_complete_files(download_dir, progress=progress, stats=stats, label=label):
-            logger.warning(t("{tag}完整文件迁移失败，请运行 'ww sync' 修复。", tag=tag))
+        if not self._apply_staged_complete_files(
+            download_dir, progress=progress, stats=stats, label=label, announce=announce
+        ):
+            if announce:
+                logger.warning(t("{tag}完整文件迁移失败，请运行 'ww sync' 修复。", tag=tag))
             return False
 
         delete_files = (self.index_file or {}).get("deleteFiles", [])
         if delete_files:
-            self._apply_delete_files(delete_files)
+            self._apply_delete_files(delete_files, quiet=not announce, stats=stats)
 
         logger.debug(t("{tag}正在保存索引并清理临时目录...", tag=tag))
         saved_index = self.cache_dir / INDEX_FILE
@@ -1010,30 +1080,40 @@ class IncrementalManager:
     def apply_into(self, progress: Progress, stats: "ApplyStats", label: Optional[str] = None) -> bool:
         """单包应用入口：自带总进度任务，结束后统计累加进 stats。"""
         tag = f"[{label}] " if label else ""
-        group_infos = self.prepare_apply(label)
-        if group_infos is None:
+        stats.remember_pack(label)
+        all_groups = self.prepare_apply(label, select_applier=False)
+        if all_groups is None:
             return False
-
-        max_workers = max(1, min(apply_workers(), len(group_infos)))
-        logger.info(
-            t(
-                "{tag}开始合并 {count} 个增量包，并发 {workers} 个；部分大文件可能耗时数分钟，请勿中断进程。",
-                tag=tag,
-                count=len(group_infos),
-                workers=max_workers,
+        group_infos = self.staged_groups_pending(all_groups)
+        premerged = len(all_groups) - len(group_infos)
+        if premerged:
+            stats.record_premerged(label, premerged)
+        if group_infos:
+            self.configure_applier()
+            max_workers = max(1, min(apply_workers(), len(group_infos)))
+            logger.info(
+                t(
+                    "{tag}开始合并 {count} 个增量包，并发 {workers} 个；部分大文件可能耗时数分钟，请勿中断进程。",
+                    tag=tag,
+                    count=len(group_infos),
+                    workers=max_workers,
+                )
             )
-        )
 
-        tracker = GroupActivityTracker(progress)
-        task_id = progress.add_task(t("{tag}[bold cyan]应用增量包", tag=tag), total=len(group_infos), kind="overall")
-        results = self.run_apply_jobs([(self, group) for group in group_infos], progress, tracker, task_id, tag)
-        tracker.close()
-        progress.remove_task(task_id)
-
-        stats.add(label, results.get(self.result_key, {}))
+            tracker = GroupActivityTracker(progress)
+            task_id = progress.add_task(
+                t("{tag}[bold cyan]应用增量包", tag=tag), total=len(group_infos), kind="overall"
+            )
+            results = self.run_apply_jobs([(self, group) for group in group_infos], progress, tracker, task_id, tag)
+            tracker.close()
+            progress.remove_task(task_id)
+            stats.add(label, results.get(self.result_key, {}))
         if stats.failed:
             return False
-        return self.migrate_outputs(progress, stats, label)
+        if not self.migrate_outputs(progress, stats, label):
+            stats.record_migration_failure(label)
+            return False
+        return True
 
     def _apply_single_group(
         self,

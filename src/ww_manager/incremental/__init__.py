@@ -26,6 +26,7 @@ from ww_manager.incremental.appliers import (
 )
 from ww_manager.incremental.engine import (
     IncrementalManager,
+    announce_migration_totals,
     verify_engines,
 )
 from ww_manager.incremental.engine import (
@@ -35,7 +36,7 @@ from ww_manager.incremental.engine import (
     _resource_rel_path as _resource_rel_path,
 )
 from ww_manager.incremental.run import ApplyRun, ApplyStats
-from ww_manager.incremental.scheduler import DownloadBatch, apply_workers
+from ww_manager.incremental.scheduler import DownloadBatch, apply_workers, krpatch_display_paths, log_krpatch_paths
 from ww_manager.ui.progress import create_apply_progress
 from ww_manager.ui.report import report_apply
 
@@ -53,6 +54,7 @@ __all__ = [
     "DownloadBatch",
     # 引擎
     "IncrementalManager",
+    "announce_migration_totals",
     "apply_workers",
     "check_hpatchz_requirements",
     "check_patch_applier",
@@ -61,6 +63,8 @@ __all__ = [
     "find_cached_krpatch",
     "get_hpatchz_path",
     "get_krpatch_path",
+    "krpatch_display_paths",
+    "log_krpatch_paths",
     "report_apply",
     "verify_engines",
 ]

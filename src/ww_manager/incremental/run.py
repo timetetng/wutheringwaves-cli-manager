@@ -47,17 +47,28 @@ class ApplyStats:
     def __init__(self) -> None:
         self.packs: List[str] = []
         self.groups = 0
+        self.premerged = 0
         self.success = 0
         self.skipped = 0
         self.failed = 0
         self.failed_groups: List[str] = []
+        self.deleted = 0
         self.moved = 0
         self.reused = 0
         self._started = time.monotonic()
 
-    def add(self, label: Optional[str], results: Dict[str, str]) -> None:
+    def remember_pack(self, label: Optional[str]) -> None:
+        """登记参与本次 apply 的分包名，供汇总文案使用。"""
         if label and label not in self.packs:
             self.packs.append(label)
+
+    def record_premerged(self, label: Optional[str], count: int) -> None:
+        """记下已由预合并流水线准备好的差分组数。"""
+        self.remember_pack(label)
+        self.premerged += count
+
+    def add(self, label: Optional[str], results: Dict[str, str]) -> None:
+        self.remember_pack(label)
         self.groups += len(results)
         self.success += sum(1 for r in results.values() if r == "success")
         self.skipped += sum(1 for r in results.values() if r == "skipped")
@@ -65,13 +76,28 @@ class ApplyStats:
         self.failed += len(failed)
         self.failed_groups += [f"{label}:{dest}" if label else dest for dest in failed]
 
+    def record_migration_failure(self, label: Optional[str]) -> None:
+        """登记迁移阶段失败的包，使汇总不再报告成功。"""
+        self.remember_pack(label)
+        self.failed += 1
+        self.failed_groups.append(label or t("迁移"))
+
     @property
     def elapsed(self) -> float:
         return time.monotonic() - self._started
 
     def describe(self) -> str:
         scope = " + ".join(self.packs) if self.packs else t("增量包")
-        if self.groups:
+        if self.groups and self.premerged:
+            merged = t(
+                "已预合并 {premerged} 组，合并 成功={ok} 跳过={skip} 失败={fail}（{groups} 组）",
+                premerged=self.premerged,
+                ok=self.success,
+                skip=self.skipped,
+                fail=self.failed,
+                groups=self.groups,
+            )
+        elif self.groups:
             merged = t(
                 "合并 成功={ok} 跳过={skip} 失败={fail}（{groups} 组）",
                 ok=self.success,
@@ -79,6 +105,8 @@ class ApplyStats:
                 fail=self.failed,
                 groups=self.groups,
             )
+        elif self.premerged:
+            merged = t("已预合并 {count} 组", count=self.premerged)
         else:
             merged = t("无差分合并组")
         migrated = t("迁移 更新={moved} 已是目标版本={reused}", moved=self.moved, reused=self.reused)

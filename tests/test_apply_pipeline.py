@@ -182,6 +182,30 @@ class ApplyPipelineTests(unittest.TestCase):
         self.assertTrue(self.apply(stats, label="hd"))
         self.assertEqual(stats.packs, ["hd"])
 
+    def test_apply_reuses_premerged_staging_without_merge_jobs(self):
+        staged = self.manager._get_staged_patch_path(self.download_dir, DST)
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        staged.write_bytes(payload_for(DST))
+        stats = ApplyStats()
+        with (
+            patch.object(
+                self.manager,
+                "configure_applier",
+                side_effect=AssertionError("已预合并的差分组不应初始化补丁器"),
+            ),
+            patch.object(
+                self.manager,
+                "run_apply_jobs",
+                side_effect=AssertionError("已预合并的差分组不应调度合并线程池"),
+            ),
+        ):
+            self.assertTrue(self.apply(stats, label="hd"))
+        self.assertEqual(stats.premerged, 1)
+        self.assertEqual(stats.groups, 0)
+        self.assertEqual(stats.packs, ["hd"])
+        self.assertEqual((self.game / _resource_rel_path(DST)).read_bytes(), payload_for(DST))
+        self.assertEqual((self.game / _resource_rel_path(COMPLETE)).read_bytes(), b"complete-bytes")
+
     def test_fallback_download_forwards_pipeline_session(self):
         self.manager.prepare_apply()
         group = self.manager.get_group_infos()[0]

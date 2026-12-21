@@ -279,7 +279,7 @@ MESSAGES: dict[str, str] = {
     "分包资源尚未全部下载成功，请先重跑 ww incremental": (
         "Pack resources are not all downloaded yet; rerun ww incremental first"
     ),
-    "应用 {name}: {from_version} → {to_version}": "Applying {name}: {from_version} → {to_version}",
+    "应用 {packs}": "Applying {packs}",
     "开始应用 {jobs} 个增量包（{packs} 个分包），并发 {workers} 个；部分大文件可能耗时数分钟，请勿中断进程。": (
         "Applying {jobs} incremental groups ({packs} packages) with concurrency {workers}; "
         "large files can take minutes, do not interrupt the process."
@@ -288,6 +288,7 @@ MESSAGES: dict[str, str] = {
         "{pack} was not fully applied; the main version was not upgraded, do not start the game, "
         "rerun ww incremental --apply to continue"
     ),
+    "{name} 迁移失败，请运行 'ww sync' 修复。": "{name} migration failed; run 'ww sync' to repair.",
     "分包增量应用失败: {err}；请勿启动游戏，可重跑命令继续": (
         "Pack incremental apply failed: {err}; do not start the game, rerun the command to continue"
     ),
