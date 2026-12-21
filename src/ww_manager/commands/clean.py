@@ -32,7 +32,9 @@ from ww_manager.base.paths import (
     tier_marker,
 )
 from ww_manager.commands import resource as resource_cmd
+from ww_manager.commands.checkout.cache import cache_major_change, cache_major_minor
 from ww_manager.config import SERVER_NAMES
+from ww_manager.game.launcher import launcher_version
 from ww_manager.game.tiers import TIER_MENU_ORDER, tier_name
 
 # 清理类别：菜单一级项，也是 category_targets 的分支键。
@@ -47,9 +49,9 @@ CATEGORY_ORDER = (CATEGORY_SERVERS, CATEGORY_DOWNLOADS, CATEGORY_TIERS, CATEGORY
 # 类别标题与一句说明，菜单文案唯一来源。
 CATEGORY_LABELS: Dict[str, Tuple[str, str]] = {
     CATEGORY_SERVERS: ("服务器差异缓存", "各服在本地的完整文件，以及涉及它的切换补丁"),
-    CATEGORY_DOWNLOADS: ("下载与计划缓存", "未应用的计划与分包传输缓存、已应用的更新历史与共享补丁器缓存"),
-    CATEGORY_TIERS: ("画质档位", "已安装档位的内容目录、摘要与安装登记"),
-    CATEGORY_DIGEST: ("摘要缓存", "文件 md5 记录，删除后下次校验重新计算"),
+    CATEGORY_DOWNLOADS: ("预下载和补丁缓存", "待应用的预下载与分包传输缓存、已应用的更新历史与共享补丁器缓存"),
+    CATEGORY_TIERS: ("画质资源", "已安装画质资源的内容目录、md5 校验记录与安装登记"),
+    CATEGORY_DIGEST: ("校验md5缓存", "文件 md5 记录，删除后下次校验重新计算"),
     CATEGORY_TEMPS: ("临时文件", "中断遗留的暂存文件"),
 }
 
@@ -116,8 +118,8 @@ class Usage:
 class CleanTarget:
     """一组待删除资源；paths 已包含该组要删的全部路径。
 
-    active 为真表示这是当前正在使用的服务器：删掉它会破坏游戏本体的完整性，
-    必须先切到别的服再删。
+    active 为真表示当前服缓存与当前游戏版本一致，删除前需先切到别的服；
+    版本已经过期的缓存不算当前服资源，不标记为 active。
     """
 
     key: str
@@ -248,15 +250,32 @@ def game_body_paths(game_dir: Path) -> Tuple[Path, ...]:
     return tuple(sorted(entry for entry in root.iterdir() if entry.name != TOOL_DIR))
 
 
+def _cache_version(game_dir: Path) -> Tuple[bool, Optional[str]]:
+    """返回 (是否过期, 清单记录的 major.minor 文本)。
+
+    清单缺失或损坏时第二项为 None；当前版本不可解析时过期标记为 False。
+    """
+    try:
+        manifest = Workspace(game_dir).read_json(f"{SERVER_DIFF_CACHE_DIR}/{SERVER_DIFF_CACHE_MANIFEST}")
+    except ConfigError:
+        return False, None
+    stale = cache_major_change(manifest, launcher_version(game_dir)) is not None
+    major = cache_major_minor(manifest)
+    version = f"{major[0]}.{major[1]}" if major is not None else None
+    return stale, version
+
+
 def server_targets(game_dir: Path, active_server: Optional[str] = None) -> List[CleanTarget]:
     """每个服一组：该服的文件缓存与补丁；本机只有这一个服时改为卸载游戏本体。
 
-    active_server 是当前运行的渠道。切换是把目标服的补丁打在源服文件上，所以
-    当前服那份资源要等切走之后才不再被引用，有别的服在场时禁止删除；只有它
-    一个服且游戏目录确有本体文件时，删它等于卸载整个游戏。
+    active_server 是当前运行的渠道。版本一致的当前服缓存要等切走之后才不再被引用，
+    有别的服在场时禁止删除；版本过期的缓存不受保护。只有当前服且游戏目录确有本体
+    文件时，额外提供卸载游戏本体，删它等于卸载整个游戏。
     """
     diff_cache = game_dir / SERVER_DIFF_CACHE_DIR
     servers = cached_servers(diff_cache)
+    stale, cache_version = _cache_version(game_dir)
+    protected_active = active_server if active_server and not stale else None
     others = [server for server in servers if server != active_server]
     pairs = delta_pairs(diff_cache)
     body = game_body_paths(game_dir)
@@ -265,7 +284,7 @@ def server_targets(game_dir: Path, active_server: Optional[str] = None) -> List[
     if active_server and not others and body:
         targets.append(
             CleanTarget(
-                key=f"server:{active_server}",
+                key=f"uninstall:{active_server}",
                 label=t(
                     "{server} · 卸载游戏本体",
                     server=t(SERVER_NAMES.get(active_server, active_server)),
@@ -277,16 +296,19 @@ def server_targets(game_dir: Path, active_server: Optional[str] = None) -> List[
         )
     for server in servers:
         related = tuple(diff_cache / SERVER_DIFF_CACHE_DELTA / pair for pair in pairs if server in _pair_sides(pair))
-        if server == active_server and not others:
+        if server == protected_active and not others:
             continue
+        server_label = t(SERVER_NAMES.get(server, server))
+        if cache_version is not None:
+            server_label = t("{server} · {version}", server=server_label, version=cache_version)
         targets.append(
             CleanTarget(
                 key=f"server:{server}",
-                label=t(SERVER_NAMES.get(server, server)),
+                label=server_label,
                 paths=(diff_cache / server, *related),
                 cleanup=CLEANUP_DELTA,
                 server=server,
-                active=server == active_server,
+                active=server == protected_active,
             )
         )
     orphans = tuple(
@@ -302,9 +324,9 @@ def server_targets(game_dir: Path, active_server: Optional[str] = None) -> List[
 
 
 def download_targets(game_dir: Path) -> List[CleanTarget]:
-    """未应用的计划与分包、已应用的历史记录与共享补丁器缓存分组。"""
+    """待应用的预下载与分包、已应用的历史记录与共享补丁器缓存分组。"""
     targets = [
-        CleanTarget("download:pending", t("未应用的计划与分包"), (game_dir / INCREMENTAL_DIR,)),
+        CleanTarget("download:pending", t("待应用的预下载与分包"), (game_dir / INCREMENTAL_DIR,)),
         CleanTarget("download:history", t("已应用的更新历史"), (game_dir / CACHE_DIR / PACKS_SUBDIR,)),
     ]
     cache_dir = game_dir / CACHE_DIR
@@ -339,11 +361,11 @@ def tier_targets(game_dir: Path, present: Sequence[str]) -> List[CleanTarget]:
 
 
 def digest_targets(game_dir: Path) -> List[CleanTarget]:
-    """md5 摘要缓存文件，按档位分开的与公共的一起清理。"""
+    """md5 校验缓存文件，按档位分开的与公共的一起清理。"""
     paths = tuple(sorted((game_dir / TOOL_DIR).glob(f"{_DIGEST_PREFIX}*{_DIGEST_SUFFIX}")))
     if not paths:
         return []
-    return [CleanTarget("digest:md5", t("md5 摘要缓存"), paths, cleanup=CLEANUP_DIGEST)]
+    return [CleanTarget("digest:md5", t("md5 校验缓存文件"), paths, cleanup=CLEANUP_DIGEST)]
 
 
 def temp_targets(game_dir: Path) -> List[CleanTarget]:
@@ -477,7 +499,7 @@ def drop_delta_entries(game_dir: Path) -> None:
 
 
 def forget_verification(game_dir: Path) -> None:
-    """摘要缓存被删后，state 里的校验指纹也要失效，否则下次校验会跳过重建。"""
+    """md5 校验缓存被删后，state 里的校验指纹也要失效，否则下次校验会跳过重建。"""
     workspace = Workspace(game_dir)
     try:
         state = workspace.read_json(STATE)

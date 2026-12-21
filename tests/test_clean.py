@@ -119,6 +119,48 @@ class CleanTargetTests(unittest.TestCase):
 
         self.assertTrue(any("当前服务器，需先 ww checkout" in line for line in lines))
 
+    def test_stale_active_cache_is_deletable(self):
+        self.put(".ww_manager/diff_cache/manifest.json", json.dumps({"major_minor": [3, 8]}).encode())
+        self.put("launcherDownloadConfig.json", json.dumps({"version": "4.0.0"}).encode())
+        self.put(".ww_manager/diff_cache/bilibili/a.pak")
+        self.put(".ww_manager/diff_cache/global/a.pak")
+
+        targets = {target.key: target for target in clean.server_targets(self.root, "bilibili")}
+
+        self.assertFalse(targets["server:bilibili"].active)
+        self.assertEqual(targets["server:bilibili"].label, "哔哩哔哩服 · 3.8")
+        clean.remove_target(self.root, targets["server:bilibili"])
+        self.assertFalse((self.diff / "bilibili").exists())
+
+    def test_current_version_active_cache_stays_protected(self):
+        self.put(".ww_manager/diff_cache/manifest.json", json.dumps({"major_minor": [4, 0]}).encode())
+        self.put("launcherDownloadConfig.json", json.dumps({"version": "4.0.0"}).encode())
+        self.put(".ww_manager/diff_cache/bilibili/a.pak")
+        self.put(".ww_manager/diff_cache/global/a.pak")
+
+        targets = {target.key: target for target in clean.server_targets(self.root, "bilibili")}
+
+        self.assertTrue(targets["server:bilibili"].active)
+        self.assertEqual(targets["server:bilibili"].label, "哔哩哔哩服 · 4.0")
+        with self.assertRaisesRegex(ConfigError, "请先 ww checkout"):
+            clean.remove_target(self.root, targets["server:bilibili"])
+
+    def test_single_stale_active_cache_is_offered_separately_from_uninstall(self):
+        self.put(".ww_manager/diff_cache/manifest.json", json.dumps({"major_minor": [3, 8]}).encode())
+        self.put("launcherDownloadConfig.json", json.dumps({"version": "4.0.0"}).encode())
+        self.put(".ww_manager/diff_cache/bilibili/a.pak")
+        self.put("Wuthering Waves.exe")
+
+        targets = {target.key: target for target in clean.server_targets(self.root, "bilibili")}
+
+        self.assertEqual(set(targets), {"server:bilibili", "uninstall:bilibili"})
+        self.assertFalse(targets["server:bilibili"].active)
+        self.assertEqual(targets["server:bilibili"].cleanup, clean.CLEANUP_DELTA)
+        self.assertEqual(targets["server:bilibili"].label, "哔哩哔哩服 · 3.8")
+        clean.remove_target(self.root, targets["server:bilibili"])
+        self.assertFalse((self.diff / "bilibili").exists())
+        self.assertTrue((self.root / "Wuthering Waves.exe").exists())
+
     def test_single_server_becomes_game_body_uninstall(self):
         self.put(".ww_manager/diff_cache/bilibili/Client/Content/Paks/a.pak")
         self.put("Client/Content/Paks/pakchunk0-WindowsNoEditor.pak")
@@ -358,7 +400,8 @@ class CleanCommandTests(unittest.TestCase):
 
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("服务器差异缓存", result.output)
-        self.assertIn("摘要缓存", result.output)
+        self.assertIn("预下载和补丁缓存", result.output)
+        self.assertIn("校验md5缓存", result.output)
 
     def test_menu_flow_deletes_selected_target_after_confirm(self):
         self.terminal.return_value = True
@@ -411,7 +454,7 @@ class CleanCommandTests(unittest.TestCase):
         self.terminal.return_value = True
         self.menu.return_value.run.side_effect = [
             MenuOption(clean.CATEGORY_SERVERS, "服务器差异缓存"),
-            MenuOption("server:cn", "官服 · 卸载游戏本体"),
+            MenuOption("uninstall:cn", "官服 · 卸载游戏本体"),
             None,
             None,
         ]

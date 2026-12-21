@@ -107,7 +107,7 @@ def select_tier(title: str, *, current: str = DEFAULT_TIER) -> Optional[str]:
 
 
 def confirm_resource_removal(manager: "WGameManager", tier: str) -> bool:
-    """删档位前的确认：与 ww clean 的画质档位共用同一份文案与路径清单。"""
+    """删档位前的确认：与 ww clean 共用同一份确认文案与路径清单。"""
     target = clean.tier_target(manager.game_folder, tier)
     return confirm_clean(target, clean.target_usage(target))
 
