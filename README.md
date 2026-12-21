@@ -125,7 +125,7 @@ Linux 启动方式和常见问题见 [Linux 启动指南](docs/linux.md)。
 | `ww predownload` | 下载增量更新 |
 | `ww predownload --apply` | 应用已下载的增量更新 |
 | `ww sync` | 校验并修复公共文件与当前画质档位 |
-| `ww clean` | 清理服务器缓存、下载缓存、画质档位与摘要缓存，单服时可卸载游戏本体 |
+| `ww clean` | 清理服务器差异缓存、预下载和补丁缓存、画质资源与校验md5缓存，单服时可卸载游戏本体 |
 | `ww config` | 查看和修改用户级设置，如界面语言 |
 | `ww log` | 获取抽卡记录链接 |
 | `ww update` | 更新工具 |

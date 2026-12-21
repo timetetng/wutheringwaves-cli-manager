@@ -15,7 +15,7 @@ base
     外设：路径、文件、下载、校验、HTTP、异常、用户级设置与界面文案。不认识档位与补丁包。
 
 game
-    游戏规则：启动器 index 归一化、渠道判定、档位语义、清单比较、本地摘要缓存。
+    游戏规则：启动器 index 归一化、渠道判定、档位语义、清单比较、本地 md5 校验缓存。
     不做网络 IO。
 
 incremental
@@ -129,7 +129,7 @@ WGameManager 为每个用例保留同名的一行委托，因此方法级测试�
 
 ## 增量更新的数据流
 
-    plan_download       写下载计划与索引，产出作业清单
+    plan_download       写预下载清单与索引，产出作业清单
     DownloadBatch       多个分包共用一条进度条与一个线程池
     prepare_apply       选补丁器，按输出总量降序返回分组
     run_apply_jobs      应用分组，结果按分包名归档
@@ -142,11 +142,11 @@ WGameManager 为每个用例保留同名的一行委托，因此方法级测试�
 
     <game>/.ww_manager/
         state.json                              档位、分包版本、incomplete 标记
-        md5_cache.json                          全量校验摘要缓存
-        md5_cache_resource_{sd,hd,uhd}.json     按档位的摘要缓存
+        md5_cache.json                          全量 md5 校验缓存
+        md5_cache_resource_{sd,hd,uhd}.json     按档位的 md5 校验缓存
         tiers/{common,sd,hd,uhd}.json            档位安装标记
         cache/packs/plan.json                   已应用的更新历史
-        download/packs/                         待应用的计划与分包传输缓存
+        download/packs/                         待应用的预下载与分包传输缓存
         diff_cache/                             跨服差异缓存
             staging/                            patch 模式覆盖前的源服文件快照
 
