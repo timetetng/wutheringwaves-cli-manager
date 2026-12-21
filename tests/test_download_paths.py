@@ -259,10 +259,13 @@ class DownloadPathTests(unittest.TestCase):
         }
         (self.game / "launcherDownloadConfig.json").write_text(json.dumps({"version": "1.0.0"}), encoding="utf-8")
 
-        self.assertTrue(inc.download_incremental())
+        with self.assertLogs("WW_Manager", level="INFO") as logs:
+            self.assertTrue(inc.download_incremental())
         self.assertEqual((inc.download_dir / patch_name).read_bytes(), BIG)
         staged = inc._get_staged_complete_path(inc.download_dir, complete_dest)
         self.assertEqual(staged.read_bytes(), SMALL)
+        self.assertFalse((self.game / complete_dest).exists(), "预下载不得改动游戏目录")
+        self.assertNotIn("修复成功", "\n".join(logs.output))
         self.assertIn(f"files/patch/{patch_name}", self._requested())
         self.assertIn(f"files/{complete_dest}", self._requested())
 

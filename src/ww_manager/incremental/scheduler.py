@@ -489,6 +489,7 @@ class DownloadBatch:
                             job.expected_md5,
                             progress,
                             overall_task,
+                            suppress_success_log=True,
                         )
                         outcome = _DownloadOutcome(engine, "complete", job.dest)
                     futures[future] = outcome
