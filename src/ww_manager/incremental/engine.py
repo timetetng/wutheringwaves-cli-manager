@@ -14,7 +14,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Protocol, Sequence, Set, Tuple
 
 from rich.progress import Progress, TaskID
 
@@ -40,7 +40,7 @@ from ww_manager.base.paths import (
 from ww_manager.base.paths import game_path as _game_path
 from ww_manager.base.paths import is_diff_resource as _is_diff_resource
 from ww_manager.base.paths import resource_rel_path as _resource_rel_path
-from ww_manager.base.verify import check_files, file_matches, file_md5
+from ww_manager.base.verify import DigestCacheLike, check_files, file_matches, file_md5
 from ww_manager.incremental.appliers import (
     check_hpatchz_requirements,
     check_patch_applier,
@@ -69,6 +69,12 @@ from ww_manager.ui.report import report_apply
 logger = logging.getLogger("WW_Manager")
 
 __all__ = ["IncrementalManager"]
+
+
+class _DigestCache(DigestCacheLike, Protocol):
+    def set(self, file_path: Path, md5: str) -> None: ...
+    def clear(self, file_path: Path) -> None: ...
+    def drop_where(self, predicate: Callable[[str], bool]) -> int: ...
 
 
 def _calculate_file_md5(file_path: Path) -> str:
@@ -130,6 +136,7 @@ class IncrementalManager:
         *,
         force_space: bool = False,
         space_check: Optional[Callable[[List[dict], bool], None]] = None,
+        digest_cache: Optional[_DigestCache] = None,
     ):
         self.game_folder = game_folder
         # 写回启动器配置走受限视图：原子替换，且拒绝经过软链接的路径。
@@ -139,6 +146,7 @@ class IncrementalManager:
         self.api_data = api_data
         self.force_space = force_space
         self._space_check = space_check
+        self.digest_cache = digest_cache
         self.tool_cache_dir = game_folder / CACHE_DIR
         self.cache_dir = self.tool_cache_dir
         self.download_dir = game_folder / INCREMENTAL_DIR
@@ -327,9 +335,64 @@ class IncrementalManager:
         """获取校验修复下载使用的临时缓存路径"""
         return self.cache_dir / "repair_download_temp" / _resource_rel_path(dest)
 
-    def _is_file_verified(self, path: Path, expected_size: int, expected_md5: str) -> bool:
-        """检查本地文件是否符合预期大小和 MD5"""
-        return file_matches(path, expected_size, expected_md5)
+    def _is_file_verified(self, path: Path, expected_size: int, expected_md5: str, *, use_cache: bool = True) -> bool:
+        """检查本地文件是否符合预期大小和 MD5；摘要缓存给出时只重算未命中的文件。"""
+        if self.digest_cache is None or not use_cache:
+            return file_matches(path, expected_size, expected_md5)
+        try:
+            if not path.is_file() or path.stat().st_size != expected_size:
+                return False
+        except OSError:
+            return False
+        if not expected_md5:
+            return True
+        return self.digest_cache.get(path) == expected_md5.lower()
+
+    def _remember_digest(self, path: Path, expected_md5: Optional[str]) -> None:
+        if self.digest_cache is not None and expected_md5:
+            self.digest_cache.set(path, expected_md5)
+
+    def _record_moved_digest(self, staged_path: Path, game_path: Path, expected_md5: Optional[str]) -> None:
+        if self.digest_cache is None or not expected_md5:
+            return
+        self.digest_cache.set(game_path, expected_md5)
+        self.digest_cache.clear(staged_path)
+
+    def _drop_digest_prefix(self, directory: Path) -> None:
+        if self.digest_cache is None:
+            return
+        try:
+            prefix = directory.relative_to(self.game_folder).as_posix().rstrip("/") + "/"
+        except ValueError:
+            return
+        self.digest_cache.drop_where(lambda key: key.startswith(prefix))
+
+    def staged_groups_pending(self, groups: List[Dict]) -> List[Dict]:
+        """返回 staging 输出缺失或校验未通过的差分组，集中并发核对摘要缓存。"""
+        entries = []
+        keys_by_group: Dict[int, List[str]] = {}
+        for index, group in enumerate(groups):
+            dst_files = group.get("dstFiles") or []
+            keys: List[str] = []
+            for slot, item in enumerate(dst_files):
+                try:
+                    path = self._get_staged_patch_path(self.download_dir, item["dest"])
+                    size = int(item["size"])
+                    md5 = item["md5"]
+                except (KeyError, TypeError, ValueError):
+                    keys = []
+                    break
+                key = f"{index}:{slot}"
+                keys.append(key)
+                entries.append((key, path, size, md5))
+            keys_by_group[index] = keys
+        status = check_files(entries, cache=self.digest_cache) if entries else {}
+        pending = []
+        for index, group in enumerate(groups):
+            keys = keys_by_group.get(index) or []
+            if not keys or not all(status.get(key) == "ok" for key in keys):
+                pending.append(group)
+        return pending
 
     def _is_staged_patch_verified_in_this_run(self, dest: str, staged_path: Path, expected_size: int) -> bool:
         """判断 staged patch 是否已在本次 apply 中校验过，可避免迁移阶段重复读大文件算 MD5。"""
@@ -372,6 +435,7 @@ class IncrementalManager:
             return self._probe
 
         if self._index_file is None:
+            logger.info(t("正在获取增量更新信息: {version}", version=self.get_current_version() or ""))
             url = self.get_index_url()
             self._index_file = request_json(url) if url else None
         if not self._index_file:
@@ -410,7 +474,7 @@ class IncrementalManager:
         entries = [(f"t{index}", path, size or None, md5) for index, (_, path, size, md5) in enumerate(transfers)]
         for index, (_, paths, size, md5) in enumerate(targets):
             entries += [(f"f{index}-{slot}", path, size, md5) for slot, path in enumerate(paths)]
-        status = check_files(entries, description=t("预检增量文件"))
+        status = check_files(entries, cache=self.digest_cache, description=t("预检增量文件"))
 
         tasks = []
         transfer_state = {}
@@ -460,9 +524,11 @@ class IncrementalManager:
             )
             return None
 
-        logger.info(t("正在获取增量更新信息: {version}", version=current_version))
-
-        index_data = self._index_file if self._index_file is not None else request_json(index_url)
+        if self._index_file is None:
+            logger.info(t("正在获取增量更新信息: {version}", version=current_version))
+            index_data = request_json(index_url)
+        else:
+            index_data = self._index_file
         if not index_data:
             logger.error(t("获取增量更新索引失败"))
             return None
@@ -613,9 +679,12 @@ class IncrementalManager:
     ) -> bool:
         """复用通用下载器；expected_size <= 0 时只能靠 expected_md5 校验完整性。"""
         self.check_download_space([{"path": dest, "size": expected_size or None}])
-        return download_single_file(
+        ok = download_single_file(
             url, dest, expected_size, progress, overall_task_id, expected_md5=expected_md5, session=session
         )
+        if ok:
+            self._remember_digest(dest, expected_md5)
+        return ok
 
     def _migrate_staged(
         self,
@@ -683,6 +752,7 @@ class IncrementalManager:
                             game_path,
                             lambda msg: emit_progress_log(progress, "ERROR", msg),
                         ):
+                            self._record_moved_digest(staged_path, game_path, expected_md5)
                             moved_count += 1
                         else:
                             failed.append(dest)
@@ -872,12 +942,14 @@ class IncrementalManager:
         if group_infos:
             self.run.applier = self._select_applier()
             if self.run.applier == "krpatch":
-                logger.info(t("{tag}使用原生补丁器 krpatch: {path}", tag=tag, path=self.run.krpatch_path))
+                if not warn_failures:
+                    logger.info(t("{tag}使用原生补丁器 krpatch: {path}", tag=tag, path=self.run.krpatch_path))
             elif self.run.applier == "hpatchz":
                 is_ok, error_msg = check_hpatchz_requirements()
                 if not is_ok:
                     raise IncrementalError(error_msg)
-                logger.info(t("{tag}正在准备 hpatchz 工具...", tag=tag))
+                if not warn_failures:
+                    logger.info(t("{tag}正在准备 hpatchz 工具...", tag=tag))
                 self.run.hpatchz_path = get_hpatchz_path(self.tool_cache_dir)
             else:
                 raise IncrementalError(check_patch_applier(self.tool_cache_dir)[1])
@@ -924,6 +996,7 @@ class IncrementalManager:
         self._update_local_version(self.run.target_version)
         try:
             shutil.rmtree(download_dir)
+            self._drop_digest_prefix(download_dir)
             logger.debug(t("{tag}已清理增量下载目录", tag=tag))
         except OSError as e:
             # 已完成迁移和版本登记；仅临时清理失败不应伪装成更新失败。
@@ -1177,7 +1250,7 @@ class IncrementalManager:
                 # krpatch 已用 --expect 对过官方 md5，不再重复读一遍大文件。
                 if dest_key not in verified_dests:
                     set_status(t("校验输出 {index}/{count}", index=index, count=len(dst_files)))
-                    if not self._is_file_verified(output_file, int(dst_info["size"]), dst_info["md5"]):
+                    if not self._is_file_verified(output_file, int(dst_info["size"]), dst_info["md5"], use_cache=False):
                         set_status(t("输出校验失败，回退下载 {index}/{count}", index=index, count=len(dst_files)))
                         log_warning(t("输出文件校验失败: {dest}, 回退下载", dest=dst_rel_path))
                         if not self._download_full_file_to_stage(dst_info, staged_path, log_error, session=session):
@@ -1189,6 +1262,7 @@ class IncrementalManager:
                 if staged_path.exists():
                     staged_path.unlink()
                 shutil.move(output_file, staged_path)
+                self._record_moved_digest(output_file, staged_path, dst_info.get("md5"))
                 self.run.mark_staged_verified(dst_rel_path)
 
             if fail_count > 0:
@@ -1258,6 +1332,7 @@ class IncrementalManager:
             session=session,
         )
         if success:
+            self._remember_digest(staged_path, expected_md5)
             self.run.mark_staged_verified(dest)
         return success
 
@@ -1770,6 +1845,7 @@ class IncrementalManager:
             session=session,
         ):
             return False
+        self._remember_digest(dest, expected_md5)
         if not suppress_success_log:
             logger.info(t("修复成功: {name}", name=dest.name))
         return True
@@ -1853,8 +1929,12 @@ def verify_engines(engines: Sequence["IncrementalManager"]) -> bool:
                     item["md5"],
                 )
             )
+    caches = {
+        id(engine.digest_cache): engine.digest_cache for engine, _plan in plans if engine.digest_cache is not None
+    }
+    shared_cache = next(iter(caches.values())) if len(caches) == 1 else None
     with create_download_progress() as progress:
-        status = check_files(entries, progress=progress, description=t("校验文件"))
+        status = check_files(entries, progress=progress, description=t("校验文件"), cache=shared_cache)
 
     repairs: List[_RepairTarget] = []
     for plan_index, (engine, plan) in enumerate(plans):
@@ -1928,6 +2008,7 @@ def verify_engines(engines: Sequence["IncrementalManager"]) -> bool:
     for staged in prepopulated:
         target = staged.target
         if _safe_replace_file(staged.staged_path, target.final_path, lambda msg: logger.error("%s", msg)):
+            target.engine._record_moved_digest(staged.staged_path, target.final_path, target.item["md5"])
             repair_count += 1
             logger.info(t("修复成功: {dest}", dest=target.item["dest"]))
         else:
@@ -1965,6 +2046,7 @@ def verify_engines(engines: Sequence["IncrementalManager"]) -> bool:
                         staged_path, final_path, lambda msg: emit_progress_log(progress, "ERROR", msg)
                     ):
                         return False, target.plan_index, dest
+                    engine._record_moved_digest(staged_path, final_path, item["md5"])
                     return True, target.plan_index, dest
                 except Exception as e:
                     emit_progress_log(progress, "ERROR", t("下载失败 {name}: {e}", name=Path(dest).name, e=e))

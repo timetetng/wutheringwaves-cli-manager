@@ -38,6 +38,7 @@ def apply_incremental(deps: UpdaterDeps, force_space: bool = False) -> bool:
         deps.cdn_node,
         force_space=force_space,
         space_check=deps._check_download_space,
+        digest_cache=deps.md5_cache,
     )
     try:
         success = manager.apply_incremental()
@@ -50,6 +51,8 @@ def apply_incremental(deps: UpdaterDeps, force_space: bool = False) -> bool:
     except IncrementalError as e:
         logger.error(t("增量更新应用失败: {err}", err=e))
         return False
+    finally:
+        deps.md5_cache.save()
 
 
 def verify_new_version(deps: UpdaterDeps, force_space: bool = False) -> bool:
@@ -66,9 +69,12 @@ def verify_new_version(deps: UpdaterDeps, force_space: bool = False) -> bool:
         deps.cdn_node,
         force_space=force_space,
         space_check=deps._check_download_space,
+        digest_cache=deps.md5_cache,
     )
     try:
         return manager.verify_new_version()
     except IncrementalError as e:
         logger.error(t("校验失败: {err}", err=e))
         return False
+    finally:
+        deps.md5_cache.save()

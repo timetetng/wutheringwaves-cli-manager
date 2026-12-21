@@ -505,10 +505,12 @@ def _run_incremental(
             typer.secho(t("增量更新应用成功！") if success else t("增量更新应用失败"), fg="green" if success else "red")
         else:
             success = mgr.download_incremental(config_url=config_url, force_space=force_space)
-            typer.secho(
-                t("增量更新资源下载完成！之后可使用 'apply' 命令应用更新。") if success else t("增量更新资源下载失败"),
-                fg="green" if success else "red",
+            message = (
+                t("增量更新资源下载完成！之后可使用 ww predownload --apply 应用更新。")
+                if success
+                else t("增量更新资源下载失败")
             )
+            typer.secho(message, fg="green" if success else "red")
         if not success:
             raise typer.Exit(1)
     except WWError as e:

@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import tempfile
 from contextlib import suppress
 from pathlib import Path
@@ -98,10 +99,21 @@ class Workspace:
         except IncrementalError as e:
             raise ConfigError(str(e)) from e
         path = self.root
+        check_parent = True
         for part in rel.parts:
             path = path / part
-            if path.is_symlink():
+            if not check_parent:
+                continue
+            try:
+                mode = path.lstat().st_mode
+            except OSError:
+                # 该级不存在或不可访问时，更深层也不可能是现存软链接。
+                check_parent = False
+                continue
+            if stat.S_ISLNK(mode):
                 raise ConfigError(t("这个路径是软链接，跳过: {path}", path=path))
+            if not stat.S_ISDIR(mode):
+                check_parent = False
         return path
 
     def read_json(self, relative: str) -> Optional[Any]:

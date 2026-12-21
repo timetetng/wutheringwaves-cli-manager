@@ -163,8 +163,8 @@ MESSAGES: dict[str, str] = {
     ),
     "增量更新应用成功！": "Incremental update applied.",
     "增量更新应用失败": "Failed to apply the incremental update",
-    "增量更新资源下载完成！之后可使用 'apply' 命令应用更新。": (
-        "Incremental packages downloaded. Run 'apply' to install them."
+    "增量更新资源下载完成！之后可使用 ww predownload --apply 应用更新。": (
+        "Incremental packages downloaded. Run 'ww predownload --apply' to install them."
     ),
     "增量更新资源下载失败": "Failed to download incremental packages",
     "增量更新操作失败: {err}": "Incremental update failed: {err}",
