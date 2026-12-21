@@ -40,7 +40,10 @@ from ww_manager.incremental import (
     IncrementalManager,
     _is_diff_resource,
     _resource_rel_path,
+    announce_migration_totals,
     apply_workers,
+    krpatch_display_paths,
+    log_krpatch_paths,
     verify_engines,
 )
 from ww_manager.ui.progress import GroupActivityTracker, create_apply_progress, create_download_progress
@@ -319,11 +322,13 @@ class PackIncrementalManager(IncrementalManager):
             self.owner._register_installed_tier(self.pack_name, version, self.plan["bundle"])
         self.owner._record_resource_pack(self.pack_name, version)
 
-    def _apply_delete_files(self, delete_files):
+    def _apply_delete_files(
+        self, delete_files: List[str], *, quiet: bool = False, stats: Optional[ApplyStats] = None
+    ) -> int:
         # 只数普通文件：父类会跳过目录与非法路径，用 exists() 计数会把目录算成
         # 「该删却没删」，整次 apply 因此被判定失败。
         existing = sum(_game_path(self.game_folder, dest).is_file() for dest in delete_files)
-        removed = super()._apply_delete_files(delete_files)
+        removed = super()._apply_delete_files(delete_files, quiet=quiet, stats=stats)
         if removed != existing:
             raise IncrementalError(t("{pack} 废弃资源未能全部删除，未登记新版本", pack=self.pack_name))
         return removed
@@ -573,47 +578,63 @@ class ResourceUpdater:
                 self.owner._record_resource_pack(name, entry["from_version"], incomplete=True)
                 if name != "common":
                     self.owner._unregister_installed_tier(name, self.owner._read_local_config())
-                logger.info(
-                    t(
-                        "应用 {name}: {from_version} → {to_version}",
-                        name=name,
-                        from_version=entry["from_version"],
-                        to_version=entry["to_version"],
-                    )
-                )
                 engines.append((name, self._engine(name, entry, plan, force_space=force_space)))
+            if engines:
+                packs = ", ".join(
+                    f"{name} {plan['packs'][name]['from_version']} → {plan['packs'][name]['to_version']}"
+                    for name, _engine in engines
+                )
+                logger.info(t("应用 {packs}", packs=packs))
             # 先把所有分包的缓存检查做完，再一次性应用：common 与画质包共用一条总进度条，
             # 大组跨包统一优先，不用等 common 全部跑完才启动画质包的最大文件。
             failed_pack = None
             if engines:
                 prepared = []
                 for name, engine in engines:
-                    groups = engine.prepare_apply(label=name)
+                    groups = engine.prepare_apply(label=name, announce=False, select_applier=False)
                     if groups is None:
                         failed_pack = name
                         break
                     prepared.append((name, engine, groups))
 
                 if not failed_pack:
-                    jobs = [(engine, group) for _name, engine, groups in prepared for group in groups]
+                    pending_jobs: List[Tuple[PackIncrementalManager, Dict]] = []
+                    for name, engine, groups in prepared:
+                        stats.remember_pack(name)
+                        pending = engine.staged_groups_pending(groups)
+                        premerged = len(groups) - len(pending)
+                        if premerged:
+                            stats.record_premerged(name, premerged)
+                        pending_jobs.extend((engine, group) for group in pending)
                     # 三个包都按输出总量降序，再合并成一个全局顺序。
-                    jobs.sort(key=lambda job: job[0]._get_group_size(job[1]), reverse=True)
+                    pending_jobs.sort(key=lambda job: job[0]._get_group_size(job[1]), reverse=True)
+                    pending_engines: List[PackIncrementalManager] = []
+                    for engine, _group in pending_jobs:
+                        if engine not in pending_engines:
+                            pending_engines.append(engine)
+                    for engine in pending_engines:
+                        engine.configure_applier(announce=False)
+                    log_krpatch_paths(krpatch_display_paths(pending_engines))
+                    results: Dict[str, Dict[str, str]] = {}
                     progress = create_apply_progress()
                     with progress:
-                        logger.info(
-                            t(
-                                "开始应用 {jobs} 个增量包（{packs} 个分包），并发 {workers} 个；"
-                                "部分大文件可能耗时数分钟，请勿中断进程。",
-                                jobs=len(jobs),
-                                packs=len(prepared),
-                                workers=max(1, min(apply_workers(), len(jobs))),
+                        if pending_jobs:
+                            logger.info(
+                                t(
+                                    "开始应用 {jobs} 个增量包（{packs} 个分包），并发 {workers} 个；"
+                                    "部分大文件可能耗时数分钟，请勿中断进程。",
+                                    jobs=len(pending_jobs),
+                                    packs=len(pending_engines),
+                                    workers=max(1, min(apply_workers(), len(pending_jobs))),
+                                )
                             )
-                        )
-                        tracker = GroupActivityTracker(progress)
-                        overall = progress.add_task(t("[bold cyan]应用增量包"), total=len(jobs), kind="overall")
-                        results = prepared[0][1].run_apply_jobs(jobs, progress, tracker, overall)
-                        tracker.close()
-                        progress.remove_task(overall)
+                            tracker = GroupActivityTracker(progress)
+                            overall = progress.add_task(
+                                t("[bold cyan]应用增量包"), total=len(pending_jobs), kind="overall"
+                            )
+                            results = prepared[0][1].run_apply_jobs(pending_jobs, progress, tracker, overall)
+                            tracker.close()
+                            progress.remove_task(overall)
 
                         for name, engine, _groups in prepared:
                             stats.add(name, results.get(engine.result_key, {}))
@@ -624,10 +645,19 @@ class ResourceUpdater:
                                 failed.append(name)
                             else:
                                 done.append((name, engine))
+                        patch_targets = 0
+                        complete_targets = 0
+                        for _name, engine in done:
+                            patch_count, complete_count = engine.staged_migration_counts()
+                            patch_targets += patch_count
+                            complete_targets += complete_count
+                        announce_migration_totals(patch_targets, complete_targets)
                         # 迁移按分包做：各自的下载目录与索引不同。单个分包全部成功就可以提交
                         # 版本，和逐包应用时一致；另一个包失败不应该让已完成的包退回重跑。
                         for name, engine in done:
-                            if not engine.migrate_outputs(progress, stats, label=name):
+                            if not engine.migrate_outputs(progress, stats, label=None, announce=False):
+                                stats.record_migration_failure(name)
+                                logger.warning(t("{name} 迁移失败，请运行 'ww sync' 修复。", name=name))
                                 failed.append(name)
                         if failed:
                             failed_pack = failed[0]

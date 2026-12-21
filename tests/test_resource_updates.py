@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -13,6 +14,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
+from rich.console import Console
+from rich.progress import Progress
 from settings_stub import stub_settings
 from typer.testing import CliRunner
 
@@ -371,13 +374,87 @@ class ResourceUpdateTests(unittest.TestCase):
             self.assertTrue(self.owner.apply_incremental())
         text = "\n".join(logs.output)
         self.assertEqual(text.count("开始合并"), 0)  # 不再按分包各跑一轮
-        self.assertEqual(text.count("个增量包（2 个分包）"), 1)  # common 与 uhd 合成一轮
+        self.assertEqual(text.count("应用 common 3.7.1 → 3.8.0, uhd 3.7.1 → 3.8.0"), 1)
+        self.assertNotIn("个增量包（", text)
+        self.assertEqual(text.count("开始迁移完整资源文件: 共 2 个"), 1)
         self.assertEqual(text.count("common + uhd 增量完成"), 1)
         self.assertIn("无差分合并组", text)
         self.assertIn("迁移 更新=2", text)
         self.assertEqual(text.count("增量更新应用完成"), 1)
+        self.assertNotIn("[common]", text)
+        self.assertNotIn("[uhd]", text)
         self.assertNotIn("已保存索引到缓存", text)
         self.assertNotIn("正在保存索引", text)
+
+    def test_apply_premerged_groups_migrate_directly_with_combined_logs(self):
+        payloads = {"common": b"new-common-data", "uhd": b"new-uhd-data"}
+        for pack in ("common", "uhd"):
+            dest = destination(pack)
+            payload = payloads[pack]
+            self.put(dest, OLD)
+            patch_name = f"{pack}.krpdiff"
+            self.server.payloads[f"/files/{patch_name}"] = b"p"
+            obsolete = f"Client/Content/{'Paks' if pack == 'common' else 'UHD'}/old-{pack}.pak"
+            self.put(obsolete, b"old")
+            self.set_index(
+                pack,
+                {
+                    "resource": [file_item(patch_name, b"p")],
+                    "groupInfos": [
+                        {"dest": patch_name, "srcFiles": [file_item(dest, OLD)], "dstFiles": [file_item(dest, payload)]}
+                    ],
+                    "deleteFiles": [obsolete],
+                },
+            )
+        self.assertTrue(self.updater.download())
+        plan = self.read_json(PLAN)
+        for pack, payload in payloads.items():
+            engine = PackIncrementalManager(self.owner, pack, plan["packs"][pack], plan)
+            staged = engine._get_staged_patch_path(engine.download_dir, destination(pack))
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            staged.write_bytes(payload)
+
+        class RecordingProgress(Progress):
+            def __init__(self):
+                super().__init__(console=Console(file=io.StringIO()), transient=True)
+                self.descriptions = []
+
+            def add_task(self, description, *args, **kwargs):
+                self.descriptions.append(str(description))
+                return super().add_task(description, *args, **kwargs)
+
+        progress = RecordingProgress()
+        with (
+            patch.object(updates_module, "create_apply_progress", return_value=progress),
+            patch(
+                "ww_manager.incremental.engine.check_hpatchz_requirements",
+                side_effect=AssertionError("已预合并的差分组不需要准备补丁器"),
+            ),
+            patch.object(
+                PackIncrementalManager,
+                "_run_hpatchz",
+                side_effect=AssertionError("已预合并的差分组不应重新应用"),
+            ),
+            self.assertLogs("WW_Manager", level="INFO") as logs,
+        ):
+            self.assertTrue(self.updater.apply())
+        text = "\n".join(logs.output)
+        self.assertEqual(text.count("应用 common 3.7.1 → 3.8.0, uhd 3.7.1 → 3.8.0"), 1)
+        self.assertNotIn("正在准备应用增量更新", text)
+        self.assertNotIn("开始应用 ", text)
+        self.assertNotIn("使用原生补丁器", text)
+        self.assertNotIn("[common]", text)
+        self.assertNotIn("[uhd]", text)
+        self.assertEqual(text.count("开始迁移增量输出: 共 2 个"), 1)
+        self.assertEqual(text.count("已清理 2 个废弃补丁"), 1)
+        self.assertIn("已预合并 2 组", text)
+        self.assertTrue(any("迁移" in desc for desc in progress.descriptions))
+        self.assertFalse(any("[common]" in desc or "[uhd]" in desc for desc in progress.descriptions))
+        for pack, payload in payloads.items():
+            self.assertEqual((self.root / destination(pack)).read_bytes(), payload)
+            self.assertEqual(self.owner.resource_pack_version(pack), TARGET)
+            obsolete = f"Client/Content/{'Paks' if pack == 'common' else 'UHD'}/old-{pack}.pak"
+            self.assertFalse((self.root / obsolete).exists())
 
     def test_apply_checks_pack_caches_in_one_pass(self):
         self.assertTrue(self.updater.download())
@@ -398,11 +475,11 @@ class ResourceUpdateTests(unittest.TestCase):
         original = PackIncrementalManager.migrate_outputs
         calls = []
 
-        def fail_tier(engine, progress, stats, label=None):
+        def fail_tier(engine, progress, stats, label=None, **kwargs):
             calls.append(engine.pack_name)
             if engine.pack_name == "uhd":
                 return False
-            return original(engine, progress, stats, label=label)
+            return original(engine, progress, stats, label=label, **kwargs)
 
         with patch.object(PackIncrementalManager, "migrate_outputs", autospec=True, side_effect=fail_tier):
             with self.assertRaisesRegex(WWError, "主版本未升级"):
