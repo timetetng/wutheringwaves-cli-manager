@@ -372,7 +372,7 @@ class WorkerTests(ReminderTestBase):
         _, send_again, _calendar, _notice = self.refresh(formal_bundle(), desktop=True)
         send_again.assert_not_called()
 
-    def test_desktop_notification_disabled_by_default(self):
+    def test_desktop_notification_disabled_by_setting(self):
         _, send, _calendar, _notice = self.refresh(formal_bundle(), desktop=False)
         send.assert_not_called()
 
@@ -684,18 +684,51 @@ class ScheduleHintTests(ReminderTestBase):
 
 
 class DesktopNotificationToolTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="ww-notify-")
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name) / "desktop_notify.json"
+        patcher = patch("ww_manager.base.notify._state_path", return_value=self.state)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_notify_send_command_uses_title_and_body(self):
         completed = Mock(returncode=0)
         with (
             patch("ww_manager.base.notify.platform.system", return_value="Linux"),
             patch("ww_manager.base.notify.shutil.which", return_value="/usr/bin/notify-send"),
             patch("ww_manager.base.notify.subprocess.run", return_value=completed) as run,
+            patch("ww_manager.base.notify.time.time", return_value=1000.0),
         ):
             self.assertTrue(send_desktop_notification("[鸣潮] 3.8.0 可下载增量包！", "使用 ww predownload 下载"))
         args = run.call_args.args[0]
         self.assertEqual(args[0], "/usr/bin/notify-send")
         self.assertIn("[鸣潮] 3.8.0 可下载增量包！", args)
         self.assertIn("使用 ww predownload 下载", args)
+
+    def test_desktop_notification_has_five_minute_cooldown(self):
+        completed = Mock(returncode=0)
+        with (
+            patch("ww_manager.base.notify.platform.system", return_value="Linux"),
+            patch("ww_manager.base.notify.shutil.which", return_value="/usr/bin/notify-send"),
+            patch("ww_manager.base.notify.subprocess.run", return_value=completed) as run,
+            patch("ww_manager.base.notify.time.time", side_effect=[1000.0, 1299.0, 1301.0]),
+        ):
+            self.assertTrue(send_desktop_notification("标题", "正文"))
+            self.assertFalse(send_desktop_notification("标题", "正文"))
+            self.assertTrue(send_desktop_notification("标题", "正文"))
+        self.assertEqual(run.call_count, 2)
+
+    def test_failed_notification_does_not_start_cooldown(self):
+        with (
+            patch("ww_manager.base.notify.platform.system", return_value="Linux"),
+            patch("ww_manager.base.notify.shutil.which", return_value="/usr/bin/notify-send"),
+            patch("ww_manager.base.notify.subprocess.run", return_value=Mock(returncode=1)) as run,
+            patch("ww_manager.base.notify.time.time", return_value=1000.0),
+        ):
+            self.assertFalse(send_desktop_notification("标题", "正文"))
+            self.assertFalse(send_desktop_notification("标题", "正文"))
+        self.assertEqual(run.call_count, 2)
 
     def test_non_linux_skips_notification(self):
         with patch("ww_manager.base.notify.platform.system", return_value="Windows"):

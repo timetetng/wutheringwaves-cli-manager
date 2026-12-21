@@ -136,7 +136,7 @@ OPTIONS: Tuple[Option, ...] = (
     Option(
         "remind.desktop",
         BOOL,
-        False,
+        True,
         description="更新通知提醒",
     ),
 )

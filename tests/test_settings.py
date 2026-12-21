@@ -42,6 +42,7 @@ class DefaultsTests(SettingsTestBase):
     def test_unconfigured_key_uses_declared_default(self):
         self.assertEqual(settings.get("download.segments"), 16)
         self.assertEqual(settings.source("download.segments"), "default")
+        self.assertTrue(settings.get("remind.desktop"))
 
     def test_keys_follow_declaration_order(self):
         self.assertEqual(settings.keys(), tuple(opt.key for opt in settings.OPTIONS))
