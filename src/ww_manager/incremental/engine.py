@@ -2017,26 +2017,22 @@ def verify_engines(engines: Sequence["IncrementalManager"]) -> bool:
         status = check_files(entries, progress=progress, description=t("校验文件"), cache=shared_cache)
 
     repairs: List[_RepairTarget] = []
+    ok_total = 0
+    inconsistent_total = 0
+    missing_total = 0
     for plan_index, (engine, plan) in enumerate(plans):
-        ok_count = 0
         inconsistent = []
         missing = []
         for item in plan["files"]:
             state = status.get(f"{plan_index}:{item['dest']}")
             if state == "ok":
-                ok_count += 1
+                ok_total += 1
             elif state == "missing":
                 missing.append(item["dest"])
             else:
                 inconsistent.append(item["dest"])
-        logger.info(
-            t(
-                "校验完成: 正常={ok}, 不一致={inconsistent}, 缺失={missing}",
-                ok=ok_count,
-                inconsistent=len(inconsistent),
-                missing=len(missing),
-            )
-        )
+        inconsistent_total += len(inconsistent)
+        missing_total += len(missing)
         for dest in inconsistent + missing:
             item = plan["by_dest"][dest]
             size = int(item["size"])
@@ -2044,6 +2040,15 @@ def verify_engines(engines: Sequence["IncrementalManager"]) -> bool:
             if engine._is_file_verified(final_path, size, item["md5"]):
                 continue
             repairs.append(_RepairTarget(plan_index, engine, item, final_path))
+
+    logger.info(
+        t(
+            "校验完成: 正常={ok}, 不一致={inconsistent}, 缺失={missing}",
+            ok=ok_total,
+            inconsistent=inconsistent_total,
+            missing=missing_total,
+        )
+    )
 
     if not repairs:
         for engine, plan in plans:
