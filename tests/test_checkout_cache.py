@@ -285,5 +285,46 @@ class CheckoutViaCacheTests(CheckoutCacheTestCase):
         self.assertIn("version", self.deps.manifest)
 
 
+class MajorVersionCacheTests(CheckoutCacheTestCase):
+    def test_same_major_minor_keeps_cache(self):
+        self.deps.manifest = {"major_minor": [4, 0]}
+        self.assertFalse(use_case._reset_stale_diff_cache(self.deps, "4.0.1"))
+        self.assertEqual(self.deps.reset_calls, 0)
+
+    def test_major_minor_change_resets_cache(self):
+        self.deps.manifest = {"major_minor": [3, 8]}
+        with self.assertLogs("WW_Manager", level="INFO") as logs:
+            self.assertTrue(use_case._reset_stale_diff_cache(self.deps, "4.0.0"))
+        self.assertEqual(self.deps.reset_calls, 1)
+        self.assertIn("3.8 -> 4.0", "\n".join(logs.output))
+
+    def test_missing_major_minor_does_not_reset(self):
+        self.deps.manifest = {"version": 1}
+        self.assertFalse(use_case._reset_stale_diff_cache(self.deps, "4.0.0"))
+        self.assertEqual(self.deps.reset_calls, 0)
+
+    def test_invalid_version_does_not_reset(self):
+        self.deps.manifest = {"major_minor": [3, 8]}
+        self.assertFalse(use_case._reset_stale_diff_cache(self.deps, None))
+        self.assertEqual(self.deps.reset_calls, 0)
+
+    def test_invalid_manifest_major_does_not_reset(self):
+        self.deps.manifest = {"major_minor": [3]}
+        self.assertFalse(use_case._reset_stale_diff_cache(self.deps, "4.0.0"))
+        self.assertEqual(self.deps.reset_calls, 0)
+
+    def test_record_cache_major_updates_manifest(self):
+        self.deps.manifest = {"version": 1, "custom": "kept"}
+        use_case._record_cache_major(self.deps, "4.0.0")
+        self.assertEqual(self.deps.manifest["major_minor"], [4, 0])
+        self.assertEqual(self.deps.manifest["custom"], "kept")
+
+    def test_record_cache_major_writes_version_without_parseable_version(self):
+        self.deps.manifest = {"custom": "kept"}
+        use_case._record_cache_major(self.deps, None)
+        self.assertEqual(self.deps.manifest["version"], 1)
+        self.assertEqual(self.deps.manifest["custom"], "kept")
+
+
 if __name__ == "__main__":
     unittest.main()

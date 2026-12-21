@@ -9,7 +9,7 @@ import logging
 import os
 import shutil
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Protocol
+from typing import Any, Callable, Dict, List, Optional, Protocol, Tuple
 from urllib.parse import quote, urljoin
 
 from ww_manager.base import settings
@@ -164,11 +164,15 @@ def checkout(
         if force_sync:
             logger.info(t("检测到强制同步，执行全量校验同步..."))
             deps.sync_files(force_check_md5=True, force_space=force_space)
+            _reset_stale_diff_cache(deps, dst_ctx.get("version"))
+            _record_cache_major(deps, dst_ctx.get("version"))
         deps._update_local_config()
         _finish_checkout(deps, tier, dst_ctx)
         return
 
     if not force_sync and (src == "global" or dst == "global"):
+        # 旧版本缓存已失效，先清掉再切换，释放的空间参与后续下载检查。
+        _reset_stale_diff_cache(deps, dst_ctx.get("version"))
         try:
             checkout_delta(
                 _delta_services(deps), src, dst, src_ctx, dst_ctx, force_space=force_space, cache_mode=cache_mode
@@ -176,6 +180,7 @@ def checkout(
         except (WWError, OSError) as e:
             logger.warning(t("缓存应用未完成，退回原有流程: {e}", e=e))
         else:
+            _record_cache_major(deps, dst_ctx.get("version"))
             _finish_checkout(deps, tier, dst_ctx)
             return
 
@@ -186,6 +191,8 @@ def checkout(
         logger.info(t("{src} -> {dst}: {label}，执行全量校验同步...", src=src, dst=dst, label=label))
         deps.sync_files(force_check_md5=True, force_space=force_space)
         deps._update_local_config()
+        _reset_stale_diff_cache(deps, dst_ctx.get("version"))
+        _record_cache_major(deps, dst_ctx.get("version"))
     _finish_checkout(deps, tier, dst_ctx)
 
 
@@ -319,10 +326,8 @@ def _checkout_via_cache(deps: CheckoutDeps, src: str, dst: str, src_ctx, dst_ctx
     same, diff_or_new, only_src = compute_diff_sets(src_ctx["resource"], dst_ctx["resource"])
 
     # 大版本更新判定：major.minor 变化则重置清空差异缓存
-    major = parse_major_minor(dst_ctx["version"])
-    manifest = deps._load_cache_manifest()
-    cached_major = tuple(manifest.get("major_minor") or ())
-    reset_cache = bool(major and cached_major and tuple(major) != cached_major)
+    change = _major_change(deps._load_cache_manifest(), dst_ctx["version"])
+    reset_cache = change is not None
     dst_map = {item["dest"]: item for item in dst_ctx["resource"]}
     pending = []
     for dest in diff_or_new:
@@ -332,12 +337,8 @@ def _checkout_via_cache(deps: CheckoutDeps, src: str, dst: str, src_ctx, dst_ctx
             pending.append({"path": _game_path(deps.game_folder, dest), "size": int(item["size"])})
     # 在清缓存、备份或恢复第一个游戏文件之前拒绝明显不足的下载。
     deps._check_download_space(pending, force_space)
-    if reset_cache and major is not None:
-        old = ".".join(map(str, cached_major))
-        new = ".".join(map(str, major))
-        logger.info(t("检测到大版本更新 {old} -> {new}，重置差异缓存...", old=old, new=new))
-        deps._reset_diff_cache()
-        manifest = deps._load_cache_manifest()
+    if change is not None:
+        _apply_major_reset(deps, change)
 
     logger.info(
         t(
@@ -375,10 +376,7 @@ def _checkout_via_cache(deps: CheckoutDeps, src: str, dst: str, src_ctx, dst_ctx
         deps._isolate_src_only(src, d)
 
     # 4) 记录缓存版本与大版本号
-    manifest["version"] = SERVER_DIFF_CACHE_VERSION
-    if major:
-        manifest["major_minor"] = list(major)
-    deps._save_cache_manifest(manifest)
+    _record_cache_major(deps, dst_ctx["version"])
 
     logger.info(
         t(
@@ -424,6 +422,68 @@ def _reset_diff_cache(deps: CheckoutDeps) -> None:
         logger.info(t("差异缓存已重置: {path}", path=deps.diff_cache_dir))
     except Exception as e:
         logger.error(t("重置差异缓存失败: {e}", e=e))
+
+
+def _parse_major(version: Any) -> Optional[Tuple[int, int]]:
+    """把版本字符串解析成 (major, minor)，不可解析时返回 None。"""
+    if not isinstance(version, str):
+        return None
+    major = parse_major_minor(version)
+    if major is None:
+        return None
+    return (int(major[0]), int(major[1]))
+
+
+def _major_change(manifest: Dict[str, Any], version: Any) -> Optional[Tuple[Tuple[int, int], Tuple[int, int]]]:
+    """版本 major.minor 与缓存清单记录不一致时返回 (旧, 新)，无法判断时返回 None。"""
+    new = _parse_major(version)
+    if new is None:
+        return None
+    cached = manifest.get("major_minor") if isinstance(manifest, dict) else None
+    if not isinstance(cached, (list, tuple)) or len(cached) != 2:
+        return None
+    if not all(isinstance(part, int) and not isinstance(part, bool) for part in cached):
+        return None
+    old = (int(cached[0]), int(cached[1]))
+    return None if old == new else (old, new)
+
+
+def _format_major(major: Tuple[int, int]) -> str:
+    return ".".join(str(part) for part in major)
+
+
+def _apply_major_reset(deps: CheckoutDeps, change: Tuple[Tuple[int, int], Tuple[int, int]]) -> None:
+    """记录大版本变化日志并清空差异缓存。"""
+    old, new = change
+    logger.info(
+        t(
+            "检测到大版本更新 {old} -> {new}，重置差异缓存...",
+            old=_format_major(old),
+            new=_format_major(new),
+        )
+    )
+    deps._reset_diff_cache()
+
+
+def _reset_stale_diff_cache(deps: CheckoutDeps, version: Any) -> bool:
+    """版本 major.minor 与缓存清单记录不同时清空整个差异缓存，返回是否执行了重置。"""
+    change = _major_change(deps._load_cache_manifest(), version)
+    if change is None:
+        return False
+    _apply_major_reset(deps, change)
+    return True
+
+
+def _record_cache_major(deps: CheckoutDeps, version: Any) -> None:
+    """把本次切换到的版本 major.minor 写进缓存清单，供后续大版本判定。"""
+    manifest = deps._load_cache_manifest()
+    if not isinstance(manifest, dict):
+        manifest = {}
+    manifest["version"] = SERVER_DIFF_CACHE_VERSION
+    major = _parse_major(version)
+    if major is not None:
+        manifest["major_minor"] = list(major)
+    deps._save_cache_manifest(manifest)
 
 
 def _server_cache_path(deps: CheckoutDeps, server: str, dest: str) -> Path:
