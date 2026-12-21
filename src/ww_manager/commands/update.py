@@ -12,6 +12,9 @@ from ww_manager.base.i18n import t
 logger = logging.getLogger("WW_Manager")
 
 REPO_SLUG = "wutheringwaves-cli-manager"
+GIT_STATUS_TIMEOUT = 10
+GIT_PULL_TIMEOUT = 120
+UV_INSTALL_TIMEOUT = 600
 
 
 def remote_repo(url: str) -> Optional[Tuple[str, str]]:
@@ -69,13 +72,44 @@ def find_source_repo() -> Optional[Path]:
     return None
 
 
+def _command_detail(result: subprocess.CompletedProcess[str]) -> str:
+    """失败命令的最后一行输出；没有输出时给退出码。"""
+    for text in (result.stderr, result.stdout):
+        lines = (text or "").strip().splitlines()
+        if lines:
+            return lines[-1]
+    return f"exit {result.returncode}"
+
+
 def update_source(repo: Path) -> bool:
-    """git pull + uv tool install --force。"""
+    """检查工作区、git pull --ff-only 后 uv tool install --force。"""
     try:
-        subprocess.run(["git", "-C", str(repo), "pull"], check=True)
-        subprocess.run(["uv", "tool", "install", str(repo), "--force"], check=True)
+        status = subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=no"],
+            capture_output=True,
+            text=True,
+            timeout=GIT_STATUS_TIMEOUT,
+            check=False,
+        )
+        if status.returncode != 0:
+            logger.error(t("源码更新失败: {err}", err=_command_detail(status)))
+            return False
+        if status.stdout.strip():
+            logger.error(t("源码仓库有未提交改动，已取消更新: {repo}", repo=repo))
+            return False
+        for command, timeout in (
+            (["git", "-C", str(repo), "pull", "--ff-only"], GIT_PULL_TIMEOUT),
+            (["uv", "tool", "install", str(repo), "--force"], UV_INSTALL_TIMEOUT),
+        ):
+            result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)
+            if result.returncode != 0:
+                logger.error(t("源码更新失败: {err}", err=_command_detail(result)))
+                return False
         return True
-    except subprocess.CalledProcessError as e:
+    except subprocess.TimeoutExpired as e:
+        logger.error(t("源码更新超时: {command}", command=str(e.cmd)))
+        return False
+    except OSError as e:
         logger.error(t("源码更新失败: {err}", err=e))
         return False
 
