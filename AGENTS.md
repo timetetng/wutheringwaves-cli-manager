@@ -144,6 +144,7 @@ tests/test_layers.py 用 ast 检查 import，越界即失败。config.py 是纯�
 - 异常走 base/errors.py 的层级，命令边界统一转退出码，不裸捕获 Exception。
 - 游戏目录的读写走 base/paths.py 与 base/fs.py，不自行拼接路径或批量删除。
 - 日志走 logging 与 ui/logging.py，业务代码里不 print。
+- 改代码注意 Windows 与 Linux 兼容性：不要直接依赖仅 POSIX 提供的 API，平台差异要有回退；文本读写、subprocess 文本输出显式指定 UTF-8 编码，跨平台禁忌由 tests/test_platform_compat.py 检查。
 
 ### 注释与文档
 

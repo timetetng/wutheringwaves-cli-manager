@@ -125,9 +125,10 @@ def get_krpatch_path(cache_dir: Path) -> Optional[Path]:
     if cached is not None:
         if cached.parent != cache_dir or not record.exists():
             return cached
-        if record.read_text(encoding="utf-8").strip() == KRPATCH_VERSION:
+        version = record.read_text(encoding="utf-8").strip()
+        if version == KRPATCH_VERSION:
             return cached
-        logger.info(t("krpatch 版本不同（缓存 {version}），尝试更新", version=record.read_text().strip()))
+        logger.info(t("krpatch 版本不同（缓存 {version}），尝试更新", version=version))
 
     if not _krpatch_supported():
         return cached

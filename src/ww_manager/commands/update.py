@@ -54,6 +54,8 @@ def is_ww_manager_repo(path: Path) -> bool:
             ["git", "-C", str(path), "remote", "get-url", "origin"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
         )
     except Exception:
@@ -88,6 +90,8 @@ def update_source(repo: Path) -> bool:
             ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=no"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=GIT_STATUS_TIMEOUT,
             check=False,
         )
@@ -101,7 +105,15 @@ def update_source(repo: Path) -> bool:
             (["git", "-C", str(repo), "pull", "--ff-only"], GIT_PULL_TIMEOUT),
             (["uv", "tool", "install", str(repo), "--force"], UV_INSTALL_TIMEOUT),
         ):
-            result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+            )
             if result.returncode != 0:
                 logger.error(t("源码更新失败: {err}", err=_command_detail(result)))
                 return False
@@ -145,4 +157,9 @@ def installed_by_aur() -> bool:
     """pacman -Qq ww-manager 有输出就说明系统里有这个包。"""
     if not shutil.which("pacman"):
         return False
-    return subprocess.run(["pacman", "-Qq", "ww-manager"], capture_output=True, text=True).returncode == 0
+    return (
+        subprocess.run(
+            ["pacman", "-Qq", "ww-manager"], capture_output=True, text=True, encoding="utf-8", errors="replace"
+        ).returncode
+        == 0
+    )
