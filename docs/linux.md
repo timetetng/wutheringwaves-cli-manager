@@ -69,6 +69,10 @@ scripts/setup-linux.sh --game-dir ~/Games/WutheringWaves
 
 先检查启动参数是否包含有效且已安装的档位，例如 -krqlv=hd。
 
+### 启动失败并弹窗“错误代码[39]: 加载 kernel32.dll 失败”
+
+4.0 更新后需将 dwproton 更新到 >=11.0-20（发布说明：“Added stubs for kernel32 APIs needed by Wuthering Waves after the 4.0 update.”）。
+
 ### 上线约十分钟后需要重新登录
 
 通常由 Kuro 增强 ACE 导致，更新 dwproton 到最新版本通常能解决。如未解决，请向 dwproton 提交 issue,比如 [dwproton issue #92](https://dawn.wine/dawn-winery/dwproton/issues/92)；
