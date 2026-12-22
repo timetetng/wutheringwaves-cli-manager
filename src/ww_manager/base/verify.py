@@ -20,6 +20,8 @@ from ww_manager.base.i18n import t
 
 # 顺序读块大小。
 BLOCK_SIZE = 4 * 1024 * 1024
+# Windows 的 os.open 默认可能是文本模式，必须显式加 O_BINARY 才能按字节读。
+_OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_BINARY", 0)
 # 默认并行度与上限见 settings.OPTIONS 的 verify.workers。
 DEFAULT_WORKERS = 8
 MAX_WORKERS = 32
@@ -67,6 +69,18 @@ def digest_of(data: bytes) -> str:
     return digest.hexdigest()
 
 
+def _pread(fd: int, size: int, offset: int) -> bytes:
+    """从指定偏移读取字节。
+
+    Windows 没有 os.pread，退回 lseek + read；调用方保证这个 fd 不在多线程间共享。
+    """
+    pread = getattr(os, "pread", None)
+    if pread is not None:
+        return pread(fd, size, offset)
+    os.lseek(fd, offset, os.SEEK_SET)
+    return os.read(fd, size)
+
+
 def file_md5(path: Path, block: int = BLOCK_SIZE, *, on_bytes: Optional[Callable[[int], None]] = None) -> str:
     """顺序计算整个文件的 MD5；读失败时抛 OSError，由调用方决定是否降级。
 
@@ -112,10 +126,10 @@ def range_md5(path: Path, start: int, end: int, block: int = BLOCK_SIZE) -> str:
     remaining = end - start + 1
     if remaining <= 0:
         return digest.hexdigest()
-    fd = os.open(path, os.O_RDONLY)
+    fd = os.open(path, _OPEN_FLAGS)
     try:
         while remaining > 0:
-            piece = os.pread(fd, min(block, remaining), offset)
+            piece = _pread(fd, min(block, remaining), offset)
             if not piece:
                 raise OSError(t("文件短于分块区间: {path} [{start}, {end}]", path=path, start=start, end=end))
             digest.update(piece)
@@ -172,11 +186,11 @@ def scan(path: Path, chunks: Sequence[Tuple[int, int, str]], workers: Optional[i
 
     pool = ThreadPoolExecutor(max_workers=worker_count(workers, len(items))) if items else None
     pending: deque = deque()
-    fd = os.open(path, os.O_RDONLY)
+    fd = os.open(path, _OPEN_FLAGS)
     try:
         offset = 0
         while True:
-            piece = os.pread(fd, BLOCK_SIZE, offset)
+            piece = _pread(fd, BLOCK_SIZE, offset)
             if not piece:
                 break
             whole.update(piece)

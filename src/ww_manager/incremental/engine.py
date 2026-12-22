@@ -328,7 +328,7 @@ class IncrementalManager:
             if not path.exists():
                 continue
             try:
-                resources = json.loads(path.read_text()).get("resource", [])
+                resources = json.loads(path.read_text(encoding="utf-8")).get("resource", [])
             except Exception:
                 continue
             if resources:
@@ -950,7 +950,7 @@ class IncrementalManager:
             return None
 
         try:
-            version_info = json.loads(version_file.read_text())
+            version_info = json.loads(version_file.read_text(encoding="utf-8"))
         except Exception:
             log_failure(t("{tag}增量更新版本信息损坏", tag=tag))
             return None
@@ -981,7 +981,7 @@ class IncrementalManager:
             return None
 
         try:
-            self._index_file = json.loads(index_file.read_text())
+            self._index_file = json.loads(index_file.read_text(encoding="utf-8"))
         except Exception:
             log_failure(t("{tag}无法解析 indexFile.json", tag=tag))
             return None
@@ -1537,7 +1537,14 @@ class IncrementalManager:
         tail: List[str] = []
         progress_state: List[int] = []
         try:
-            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
         except OSError as e:
             return set(), all_dests, t("无法启动 krpatch: {e}", e=e)
 
@@ -1734,7 +1741,9 @@ class IncrementalManager:
         result = None
         for attempt in range(1, 4):
             try:
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+                result = subprocess.run(
+                    cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout
+                )
             except subprocess.TimeoutExpired:
                 emit_error(
                     t(
@@ -1796,7 +1805,7 @@ class IncrementalManager:
         version_file = download_dir / VERSION_INFO
         if version_file.exists():
             try:
-                target_version = json.loads(version_file.read_text()).get("to_version")
+                target_version = json.loads(version_file.read_text(encoding="utf-8")).get("to_version")
                 if target_version:
                     return target_version
             except Exception:
@@ -1814,7 +1823,7 @@ class IncrementalManager:
             return None
         index_file = index_file if index_file.exists() else cache_index_file
         try:
-            index_data = json.loads(index_file.read_text())
+            index_data = json.loads(index_file.read_text(encoding="utf-8"))
         except Exception:
             logger.error(t("无法解析 indexFile.json"))
             return None
@@ -1870,7 +1879,7 @@ class IncrementalManager:
             if not index_file.exists():
                 index_file = cache_index_file
             try:
-                data = json.loads(index_file.read_text())
+                data = json.loads(index_file.read_text(encoding="utf-8"))
                 resources = data.get("resource", [])
                 if resources:
                     from_folder = resources[0].get("fromFolder", "")

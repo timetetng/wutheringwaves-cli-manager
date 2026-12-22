@@ -232,16 +232,26 @@ class VerifyTests(unittest.TestCase):
         path = self.put("c.bin", data)
         chunks = _chunks(data)
         calls = []
-        real_pread = os.pread
+        real_pread = verify._pread
 
         def counting(fd, size, offset):
             piece = real_pread(fd, size, offset)
             calls.append(len(piece))
             return piece
 
-        with patch.object(verify.os, "pread", counting):
+        with patch.object(verify, "_pread", counting):
             verify.scan(path, chunks)
         self.assertEqual(sum(calls), len(data))  # 整文件 + 分块只走一遍顺序读
+
+    def test_scan_without_pread_falls_back_to_lseek_read(self):
+        data = bytes(range(256)) * 20
+        path = self.put("c.bin", data)
+        chunks = _chunks(data)
+        with patch.object(verify.os, "pread", None, create=True):
+            whole, digests = verify.scan(path, chunks)
+            self.assertEqual(verify.range_md5(path, 10, 2000), md5(data[10:2001]))
+        self.assertEqual(whole, md5(data))
+        self.assertEqual(digests, [chunk[2] for chunk in chunks])
 
     def test_repair_reads_file_twice_not_four_times(self):
         payload = bytes(range(256)) * 24  # 6144 字节，6 个块
