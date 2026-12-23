@@ -195,4 +195,15 @@ MESSAGES: dict[str, str] = {
     "未找到链接，请先在游戏中打开抽卡记录以更新日志文件。": (
         "No link found; open the gacha records in game first to update the log file."
     ),
+    # --- serve ---
+    "以 NDJSON 协议在标准输入输出上提供常驻服务\n\n"
+    "读取一行一个 JSON 请求，向标准输出写响应与日志、进度事件。\n"
+    "写操作串行执行，只读请求并行执行；适合图形客户端作为后端子进程启动。": (
+        "Serve NDJSON requests on stdin/stdout\n\n"
+        "Reads one JSON request per line and writes responses, log events and progress events to stdout.\n"
+        "Write operations run one at a time while read-only requests run in parallel; intended for a GUI "
+        "client to spawn as a backend subprocess."
+    ),
+    "通过标准输入输出收发 NDJSON 消息": "Exchange NDJSON messages over stdin/stdout",
+    "仅支持标准输入输出模式": "Only stdin/stdout mode is supported",
 }

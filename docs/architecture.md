@@ -5,7 +5,7 @@ ww 是命令行工具：读取官方启动器 index，下载与校验游戏资�
 
 依赖方向：
 
-    base ← ui / game / incremental ← commands ← core.py / cli.py
+    base ← ui / game / incremental ← commands ← core.py / cli.py / serve.py
 
 模块职责与调用链见 AGENTS.md。
 
@@ -27,8 +27,9 @@ ui
 commands
     用例层，一个模块对应用户的一个动作。首参是依赖协议，不 import core。
 
-core.py / cli.py
-    装配点：构造 WGameManager、注册 typer 命令、把结果转成输出与退出码。
+core.py / cli.py / serve.py
+    装配点：构造 WGameManager、注册 typer 命令、把结果转成输出与退出码；
+    serve.py 提供 ww serve --stdio 的 NDJSON 协议服务。
 
 config.py
     游戏侧数据表（服务器入口、CDN、资源路径），不 import 任何内部模块。
@@ -41,6 +42,7 @@ commands 下只有 checkout 是子包，其余用例各占一个模块。
     src/ww_manager/
         cli.py
         core.py
+        serve.py
         config.py
         base/
             appconfig.py

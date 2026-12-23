@@ -12,6 +12,9 @@ from ww_manager.base.i18n import t
 logger = logging.getLogger("WW_Manager")
 
 REPO_SLUG = "wutheringwaves-cli-manager"
+AUR_MANUAL_UPDATE_COMMAND = "yay -Syu ww-manager"
+UV_UPDATE_ARGS = ("uv", "tool", "upgrade", "ww-manager")
+UV_MANUAL_UPDATE_COMMAND = " ".join(UV_UPDATE_ARGS)
 GIT_STATUS_TIMEOUT = 10
 GIT_PULL_TIMEOUT = 120
 UV_INSTALL_TIMEOUT = 600
@@ -126,6 +129,37 @@ def update_source(repo: Path) -> bool:
         return False
 
 
+def _log_stream_lines(stream: object) -> None:
+    if not isinstance(stream, str):
+        return
+    for line in stream.splitlines():
+        if line.strip():
+            logger.info(line)
+
+
+def log_command_output(result: subprocess.CompletedProcess[str]) -> None:
+    """把更新子进程的输出逐行写进日志，供终端与协议事件流查看。"""
+    _log_stream_lines(result.stdout)
+    _log_stream_lines(result.stderr)
+
+
+def _run_update_command(command: list[str]) -> subprocess.CompletedProcess[str]:
+    """运行更新子进程：捕获输出并关闭标准输入，避免占用调用方的终端或协议流。"""
+    return subprocess.run(
+        command,
+        check=True,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+    )
+
+
+def _log_failed_output(error: subprocess.CalledProcessError) -> None:
+    """把失败子进程已捕获的输出转成日志，供终端与协议事件流查看。"""
+    _log_stream_lines(error.stdout)
+    _log_stream_lines(error.stderr)
+
+
 def update_aur() -> Optional[bool]:
     """AUR 包：有 yay 就交给 yay，否则返回 None 让调用方提示手动更新。
 
@@ -134,10 +168,12 @@ def update_aur() -> Optional[bool]:
     if not shutil.which("yay"):
         return None
     try:
-        subprocess.run(["yay", "-Sy", "ww-manager", "--noconfirm", "--needed"], check=True)
+        result = _run_update_command(["yay", "-Sy", "ww-manager", "--noconfirm", "--needed"])
+        log_command_output(result)
         return True
     except subprocess.CalledProcessError as e:
         logger.error(t("yay 更新失败: {err}", err=e))
+        _log_failed_output(e)
         return False
 
 
@@ -146,10 +182,12 @@ def update_uv_tool() -> Optional[bool]:
     if not shutil.which("uv"):
         return None
     try:
-        subprocess.run(["uv", "tool", "upgrade", "ww-manager"], check=True)
+        result = _run_update_command(list(UV_UPDATE_ARGS))
+        log_command_output(result)
         return True
     except subprocess.CalledProcessError as e:
         logger.error(t("uv 更新失败: {err}", err=e))
+        _log_failed_output(e)
         return False
 
 
