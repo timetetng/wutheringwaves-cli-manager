@@ -20,6 +20,7 @@ import lang_default  # noqa: F401  固定界面语言，须在导入 cli 之前
 from typer.testing import CliRunner
 
 from ww_manager.base.download import download_single_file
+from ww_manager.base.errors import CodedError
 from ww_manager.base.paths import TIER_CONTENT_DIRS, tier_content_dir
 from ww_manager.base.verify import check_files
 from ww_manager.cli import app
@@ -89,6 +90,34 @@ class LocalCDN(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload) - offset))
         self.end_headers()
         self.wfile.write(payload[offset:])
+
+
+class UseResourceTierTests(unittest.TestCase):
+    def test_switches_only_to_fully_installed_tier(self):
+        state = {"active_tier": "hd", "incomplete": []}
+        writes = []
+
+        def write(relative, data):
+            writes.append((relative, dict(data)))
+            state.clear()
+            state.update(data)
+
+        deps = SimpleNamespace(
+            _validate_tier=lambda tier: tier.lower(),
+            resource_tier_status=lambda: [
+                {"tier": "sd", "state": "installed", "version": "3.8.0"},
+                {"tier": "hd", "state": "unfinished", "version": "3.8.0"},
+            ],
+            _read_resource_state=lambda: dict(state),
+            _write_local_json=write,
+        )
+        with self.assertRaises(CodedError) as caught:
+            resource_cmd.use_resource_tier(deps, "HD")
+        self.assertEqual(caught.exception.code, "tier_not_installed")
+        self.assertEqual(writes, [])
+        resource_cmd.use_resource_tier(deps, "SD")
+        self.assertEqual(state["active_tier"], "sd")
+        self.assertEqual(writes[-1][1]["active_tier"], "sd")
 
 
 class TierTableConsistencyTests(unittest.TestCase):

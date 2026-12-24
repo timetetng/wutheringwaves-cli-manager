@@ -324,6 +324,10 @@ class WGameManager:
         """只读获取官方清单与本地情况；不保存哈希缓存或改变安装记录。"""
         return resource_cmd.resource_menu_data(self)
 
+    def use_resource_tier(self, tier: str) -> None:
+        """把默认档位切到已完整安装的档位。"""
+        resource_cmd.use_resource_tier(self, tier)
+
     def select_resource_tier(self, tier: str, prepared: dict, force_space: bool = False) -> None:
         resource_cmd.select_resource_tier(self, tier, prepared, force_space)
 

@@ -19,7 +19,7 @@ from typing import IO, Any, Dict, List, Optional, Tuple
 from ww_manager.base import settings
 from ww_manager.base.appconfig import CONFIG_FILE, load_app_config
 from ww_manager.base.disk_usage import directory_usage, free_bytes
-from ww_manager.base.errors import ConfigError, DiskSpaceError, IncrementalError, NetworkError, WWError
+from ww_manager.base.errors import CodedError, ConfigError, DiskSpaceError, IncrementalError, NetworkError, WWError
 from ww_manager.base.i18n import t
 from ww_manager.base.paths import TOOL_DIR
 from ww_manager.base.paths import game_path as resolve_game_path
@@ -27,6 +27,7 @@ from ww_manager.base.versions import newer_version
 from ww_manager.commands import clean as clean_commands
 from ww_manager.commands import incremental_reminder
 from ww_manager.commands import log as log_commands
+from ww_manager.commands import runtime as runtime_commands
 from ww_manager.commands import update as update_commands
 from ww_manager.commands.checkout import CACHE_MODES, resolve_checkout_cache_mode
 from ww_manager.config import APPID_TO_SERVER, SERVER_NAMES
@@ -40,7 +41,7 @@ __version__ = metadata.version("ww-manager")
 PROTOCOL_VERSION = 1
 PROGRESS_THROTTLE_SECONDS = 0.1
 
-WRITE_METHODS = {"download", "sync", "checkout", "predownload", "incremental", "update"}
+WRITE_METHODS = {"download", "sync", "checkout", "predownload", "incremental", "update", "launch", "setup_linux"}
 
 
 class ProtocolError(Exception):
@@ -227,7 +228,7 @@ class ProtocolServer:
             return ("value" in params and params.get("value") is not None) or params.get("unset") is True
         if method == "resource":
             action = params.get("action")
-            return isinstance(action, str) and action in {"install", "remove"}
+            return isinstance(action, str) and action in {"install", "remove", "use"}
         if method == "clean":
             return params.get("action") == "delete"
         return False
@@ -240,6 +241,8 @@ class ProtocolServer:
         try:
             result = self._dispatch(method, params)
         except ProtocolError as e:
+            self._write({"id": request_id, "ok": False, "error": {"code": e.code, "message": e.message}})
+        except CodedError as e:
             self._write({"id": request_id, "ok": False, "error": {"code": e.code, "message": e.message}})
         except ConfigError as e:
             self._write({"id": request_id, "ok": False, "error": {"code": "config_error", "message": str(e)}})
@@ -278,6 +281,8 @@ class ProtocolServer:
             "clean": self._handle_clean,
             "update": self._handle_update,
             "log": self._handle_log,
+            "launch": self._handle_launch,
+            "setup_linux": self._handle_setup_linux,
         }
         handler = handlers.get(method)
         if handler is None:
@@ -397,8 +402,8 @@ class ProtocolServer:
 
     def _handle_resource(self, params: Dict[str, Any]) -> Dict[str, Any]:
         action = params.get("action", "list")
-        if not isinstance(action, str) or action not in {"list", "install", "remove"}:
-            raise ProtocolError("invalid_params", "action must be one of: list, install, remove")
+        if not isinstance(action, str) or action not in {"list", "install", "remove", "use"}:
+            raise ProtocolError("invalid_params", "action must be one of: list, install, remove, use")
         path = self._game_path(params)
         if action == "list":
             server = detect_server(path)
@@ -409,13 +414,20 @@ class ProtocolServer:
         tier = tier.lower()
         server = detect_server(path)
         manager = self._manager(path, server)
+        if action == "use":
+            manager.use_resource_tier(tier)
+            return {"tier": tier, "active": True}
         if action == "install":
             config_url = self._str_param(params, "config_url")
             force_md5 = self._bool_param(params, "force_md5")
             force = self._bool_param(params, "force")
             manager.download_resource_tier(tier, config_url=config_url, force_check_md5=force_md5, force_space=force)
-            state = next((row for row in manager.resource_tier_status() if row["tier"] == tier), None)
-            return {"tier": tier, "installed": True, "state": state}
+            installed_state: Optional[Dict[str, Any]] = None
+            for item in manager.resource_tier_status():
+                if item["tier"] == tier:
+                    installed_state = item
+                    break
+            return {"tier": tier, "installed": True, "state": installed_state}
         if not self._bool_param(params, "confirmed"):
             raise ProtocolError("confirmation_required", "resource removal requires confirmed=true")
         manager.remove_resource_tier(tier)
@@ -430,6 +442,36 @@ class ProtocolServer:
         if not url:
             return {"found": False, "url": None, "reason": "url_not_found"}
         return {"found": True, "url": url, "reason": None}
+
+    def _handle_launch(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        path = self._game_path(params)
+        return runtime_commands.launch_game(path)
+
+    def _handle_setup_linux(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        action = params.get("action", "check")
+        if not isinstance(action, str) or action not in {"check", "run"}:
+            raise ProtocolError("invalid_params", "action must be one of: check, run")
+        if action == "check":
+            raw = params.get("game_path")
+            if raw is None:
+                resolved = self.default_game_path
+            elif isinstance(raw, str) and raw.strip():
+                resolved = Path(raw).expanduser().resolve(strict=False)
+            else:
+                raise ProtocolError("invalid_params", "game_path must be a non-empty string")
+            return runtime_commands.setup_linux_status(
+                Path(resolved).expanduser().resolve(strict=False) if resolved is not None else None
+            )
+        path = self._game_path(params)
+        return runtime_commands.run_setup_linux(
+            path,
+            yes=self._bool_param(params, "yes"),
+            no_install=self._bool_param(params, "no_install"),
+            check_only=self._bool_param(params, "check_only"),
+            rebuild=self._bool_param(params, "rebuild"),
+            proton=self._str_param(params, "proton"),
+            on_log=lambda line: self.send_event({"event": "log", "level": "info", "message": line}),
+        )
 
     # --- 写命令 ---
 

@@ -15,6 +15,8 @@ from typer.testing import CliRunner
 
 from ww_manager import serve
 from ww_manager.base import appconfig, settings
+from ww_manager.base.errors import CodedError
+from ww_manager.commands import runtime as runtime_commands
 from ww_manager.config import APPID_TO_SERVER
 from ww_manager.ui import progress as progress_ui
 
@@ -188,15 +190,33 @@ class FakeManager:
         self.server_type = server
         self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
         self.tier_status = [{"tier": "hd", "version": "3.8.0", "state": "installed", "present": True, "active": True}]
+        self.resource_state: dict[str, Any] = {"active_tier": "hd", "incomplete": []}
+        self.written_json: list[tuple[Any, dict[str, Any]]] = []
 
     def _record(self, name: str, *args: Any, **kwargs: Any) -> None:
         self.calls.append((name, args, kwargs))
+
+    def _read_resource_state(self):
+        return dict(self.resource_state)
+
+    def _write_local_json(self, target: Any, data: dict[str, Any]) -> None:
+        self.resource_state = dict(data)
+        self.written_json.append((target, data))
 
     def resource_tier_status(self):
         return self.tier_status
 
     def download_resource_tier(self, *args, **kwargs):
         self._record("download_resource_tier", *args, **kwargs)
+
+    def use_resource_tier(self, tier):
+        self._record("use_resource_tier", tier)
+        row = next((item for item in self.tier_status if item["tier"] == tier), None)
+        if row is None or row.get("state") != "installed":
+            raise CodedError("tier_not_installed", f"tier is not fully installed: {tier}")
+        state = self._read_resource_state()
+        state["active_tier"] = tier
+        self._write_local_json(".ww_manager/state.json", state)
 
     def remove_resource_tier(self, *args, **kwargs):
         self._record("remove_resource_tier", *args, **kwargs)
@@ -293,6 +313,95 @@ class OperationTests(ServeTestBase):
             manager.calls,
         )
         self.assertIn(("remove_resource_tier", ("hd",), {}), manager.calls)
+
+    def test_resource_use_requires_installed_tier_and_persists_selection(self):
+        manager = self.use_fake_manager()
+        manager.tier_status.append(
+            {"tier": "sd", "version": "", "state": "unverified", "present": True, "active": False}
+        )
+        with patch.object(serve, "detect_server", return_value="cn"):
+            objects = _run(
+                [
+                    {
+                        "id": 1,
+                        "method": "resource",
+                        "params": {"game_path": str(self.game), "action": "use", "tier": "SD"},
+                    },
+                    {
+                        "id": 2,
+                        "method": "resource",
+                        "params": {"game_path": str(self.game), "action": "use", "tier": "HD"},
+                    },
+                ]
+            )
+        responses = _responses(objects)
+        self.assertEqual(responses[1]["error"]["code"], "tier_not_installed")
+        self.assertEqual(responses[2]["result"], {"tier": "hd", "active": True})
+        self.assertEqual(manager.resource_state["active_tier"], "hd")
+        self.assertEqual(manager.written_json[-1][1]["active_tier"], "hd")
+
+    def test_launch_uses_run_ww_and_reports_process(self):
+        script = self.root / "fake_run_ww"
+        script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        script.chmod(0o755)
+        env = {
+            "WW_RUN_WW": str(script),
+            "XDG_DATA_HOME": str(self.root / "data"),
+        }
+        with patch.dict(os.environ, env, clear=False):
+            objects = _run(
+                [{"id": 1, "method": "launch", "params": {"game_path": str(self.game)}}],
+                default_path=self.game,
+            )
+        response = _responses(objects)[1]
+        self.assertTrue(response["ok"], response)
+        self.assertTrue(response["result"]["started"])
+        self.assertIsInstance(response["result"]["pid"], int)
+        self.assertEqual(response["result"]["launcher"], str(script.resolve()))
+        self.assertTrue((self.root / "data" / "ww-linux" / "logs").is_dir())
+
+    def test_launch_reports_missing_run_ww(self):
+        with (
+            patch.dict(os.environ, {"WW_RUN_WW": "", "HOME": str(self.root)}, clear=False),
+            patch.object(runtime_commands.shutil, "which", return_value=None),
+        ):
+            objects = _run(
+                [{"id": 1, "method": "launch", "params": {"game_path": str(self.game)}}],
+                default_path=self.game,
+            )
+        self.assertEqual(_responses(objects)[1]["error"]["code"], "runtime_not_found")
+
+    def test_setup_linux_check_and_run(self):
+        setup_script = self.root / "setup-linux.sh"
+        setup_script.write_text("#!/bin/sh\necho setup line\n", encoding="utf-8")
+        fake_run_ww = self.root / "run_ww"
+        fake_run_ww.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_run_ww.chmod(0o755)
+        env = {
+            "WW_SETUP_LINUX_SCRIPT": str(setup_script),
+            "WW_RUN_WW": str(fake_run_ww),
+        }
+        requests = [
+            {"id": 1, "method": "setup_linux", "params": {"action": "check", "game_path": str(self.game)}},
+            {
+                "id": 2,
+                "method": "setup_linux",
+                "params": {"action": "run", "game_path": str(self.game), "yes": True, "check_only": True},
+            },
+        ]
+        with patch.dict(os.environ, env, clear=False):
+            objects = _run(requests, default_path=self.game)
+        responses = _responses(objects)
+        check = responses[1]["result"]
+        self.assertTrue(check["script_exists"])
+        self.assertTrue(check["run_ww_exists"])
+        self.assertTrue(check["game_exists"])
+        self.assertEqual(check["script"], str(setup_script.resolve()))
+        self.assertTrue(responses[2]["ok"], responses[2])
+        self.assertEqual(responses[2]["result"]["success"], True)
+        logs = [event for event in _events(objects, "log") if event["message"] == "setup line"]
+        self.assertEqual(len(logs), 1)
+        self.assertEqual(logs[0]["id"], 2)
 
     def test_unknown_handler_error_returns_internal_error(self):
         manager = self.use_fake_manager()

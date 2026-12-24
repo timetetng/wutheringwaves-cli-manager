@@ -13,6 +13,15 @@ class WWError(Exception):
     """可预期的失败基类：CLI 统一转成一行红字并退出。"""
 
 
+class CodedError(WWError):
+    """带稳定错误码的可预期失败；协议层原样透传 code 与 message。"""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
 class NetworkError(WWError):
     """HTTP、CDN、连接被拒等网络侧失败；换节点或重试通常有意义。"""
 
