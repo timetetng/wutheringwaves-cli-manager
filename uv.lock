@@ -613,7 +613,7 @@ wheels = [
 
 [[package]]
 name = "ww-manager"
-version = "2.5.6"
+version = "2.5.7"
 source = { editable = "." }
 dependencies = [
     { name = "prompt-toolkit" },
