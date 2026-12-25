@@ -487,6 +487,64 @@ def _refresh_schedule_cache(
     return window, notice
 
 
+def _plan_ready(game_folder: Path, tier: str, target_version: str) -> bool:
+    """读取本地待应用计划，判断目标版本的更新包是否已下载合并完成。"""
+    try:
+        plan_path = Workspace(Path(game_folder)).path(PACK_PLAN)
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return False
+    if not isinstance(plan, dict) or plan.get("ready") is not True or plan.get("tier") != tier:
+        return False
+    packs = plan.get("packs")
+    if not isinstance(packs, dict):
+        return False
+    entry = packs.get(tier)
+    return isinstance(entry, dict) and entry.get("to_version") == target_version
+
+
+def check_game_update(game_folder: Path, server: Optional[str] = None) -> Dict[str, Any]:
+    """联网检查是否有可用的游戏增量更新；只返回检测结果，不发送桌面通知。"""
+    set_language(settings.get("lang"))
+    result: Dict[str, Any] = {
+        "available": False,
+        "target_version": None,
+        "predownload": False,
+        "cached": False,
+        "maintenance_start": None,
+        "maintenance_end": None,
+    }
+    context = build_context(game_folder, server)
+    if context is None:
+        return result
+    hint = load_schedule_hint(Path(game_folder), context.server)
+    if hint is not None:
+        result["maintenance_start"] = hint.maintenance_start
+        result["maintenance_end"] = hint.maintenance_end
+    try:
+        bundle = _fetch_bundle_config(context.server)
+        versions: Dict[str, Optional[str]] = {
+            "common": context.common_version,
+            context.tier: context.tier_version,
+        }
+        selected = select_incremental_bundle(bundle, versions, context.tier)
+    except (WWError, OSError, ValueError, TypeError, KeyError):
+        return result
+    if selected is None:
+        return result
+    target_version = _target_version(selected)
+    _packs, predownload = _selected_bundle(selected)
+    result.update(
+        {
+            "available": True,
+            "target_version": target_version or None,
+            "predownload": predownload,
+            "cached": _plan_ready(Path(game_folder), context.tier, target_version),
+        }
+    )
+    return result
+
+
 def refresh_and_notify(game_folder: Path, server: Optional[str] = None) -> None:
     """后台刷新可下载状态，并在首次发现时发送可选的桌面通知。"""
     set_language(settings.get("lang"))

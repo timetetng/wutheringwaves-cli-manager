@@ -19,13 +19,14 @@ from typing import IO, Any, Dict, List, Optional, Tuple
 from ww_manager.base import settings
 from ww_manager.base.appconfig import CONFIG_FILE, load_app_config
 from ww_manager.base.disk_usage import directory_usage, free_bytes
+from ww_manager.base.download import cancel_all_download_sessions
 from ww_manager.base.errors import CodedError, ConfigError, DiskSpaceError, IncrementalError, NetworkError, WWError
 from ww_manager.base.i18n import t
 from ww_manager.base.paths import TOOL_DIR
 from ww_manager.base.paths import game_path as resolve_game_path
 from ww_manager.base.versions import newer_version
 from ww_manager.commands import clean as clean_commands
-from ww_manager.commands import incremental_reminder
+from ww_manager.commands import incremental_reminder, update_reminder
 from ww_manager.commands import log as log_commands
 from ww_manager.commands import runtime as runtime_commands
 from ww_manager.commands import update as update_commands
@@ -254,6 +255,10 @@ class ProtocolServer:
             self._write({"id": request_id, "ok": False, "error": {"code": "incremental_error", "message": str(e)}})
         except WWError as e:
             self._write({"id": request_id, "ok": False, "error": {"code": "failed", "message": str(e)}})
+        except KeyboardInterrupt:
+            self._write(
+                {"id": request_id, "ok": False, "error": {"code": "cancelled", "message": "operation cancelled"}}
+            )
         except OSError as e:
             self._write({"id": request_id, "ok": False, "error": {"code": "os_error", "message": str(e)}})
         except ValueError as e:
@@ -270,7 +275,9 @@ class ProtocolServer:
     def _dispatch(self, method: str, params: Dict[str, Any]) -> Dict[str, Any]:
         handlers = {
             "ping": self._handle_ping,
+            "cancel": self._handle_cancel,
             "status": self._handle_status,
+            "check_updates": self._handle_check_updates,
             "config": self._handle_config,
             "sync": self._handle_sync,
             "download": self._handle_download,
@@ -337,6 +344,14 @@ class ProtocolServer:
     def _handle_ping(self, params: Dict[str, Any]) -> Dict[str, Any]:
         return {"protocol": PROTOCOL_VERSION, "version": __version__}
 
+    def _handle_cancel(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        with self._active_lock:
+            active_id = self._active_mutation_id
+        if active_id is None:
+            return {"cancelled": False}
+        cancel_all_download_sessions()
+        return {"cancelled": True, "request_id": active_id}
+
     def _handle_status(self, params: Dict[str, Any]) -> Dict[str, Any]:
         path = self._game_path(params)
         launcher = parse_launcher_config(path)
@@ -375,6 +390,39 @@ class ProtocolServer:
         return {
             "config_file": str(CONFIG_FILE),
             "items": [self._config_item(option, value, source) for option, value, source in rows],
+        }
+
+    def _handle_check_updates(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        latest_tool = update_reminder.refresh_latest_version(__version__)
+        tool_available = newer_version(__version__, latest_tool) is not None
+        game: Dict[str, Any] = {
+            "available": False,
+            "target_version": None,
+            "predownload": False,
+            "cached": False,
+            "maintenance_start": None,
+            "maintenance_end": None,
+        }
+        try:
+            path = self._game_path(params, must_exist=False)
+        except ProtocolError:
+            path = None
+        if path is not None and path.is_dir():
+            try:
+                server = detect_server(path)
+            except WWError:
+                server = None
+            game = incremental_reminder.check_game_update(path, server)
+        return {
+            "tool_version": __version__,
+            "latest_tool_version": latest_tool,
+            "update_available": tool_available,
+            "game_update_available": bool(game.get("available")),
+            "game_latest_version": game.get("target_version"),
+            "game_update_predownload": bool(game.get("predownload")),
+            "game_update_cached": bool(game.get("cached")),
+            "maintenance_start": game.get("maintenance_start"),
+            "maintenance_end": game.get("maintenance_end"),
         }
 
     def _handle_config(self, params: Dict[str, Any]) -> Dict[str, Any]:
