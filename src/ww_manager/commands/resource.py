@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Protocol, Tuple
 from urllib.parse import quote, urljoin
 
 from ww_manager.base.disk_usage import free_bytes, human_size, subtree_sizes, sync_filesystem
-from ww_manager.base.errors import ConfigError, NetworkError, WWError, as_context
+from ww_manager.base.errors import CodedError, ConfigError, NetworkError, WWError, as_context
 from ww_manager.base.i18n import t
 from ww_manager.base.paths import (
     LAUNCHER_CONFIG,
@@ -207,6 +207,17 @@ def resource_menu_data(deps: ResourceDeps) -> List[dict]:
         except (WWError, OSError) as e:
             rows.append({**state, "installed": False, "prepared": None, "error": str(e)})
     return rows
+
+
+def use_resource_tier(deps: ResourceDeps, tier: str) -> None:
+    """把默认档位切到已完整安装的档位；只改默认选择，不重新校验文件。"""
+    tier = deps._validate_tier(tier)
+    row = next((item for item in deps.resource_tier_status() if item["tier"] == tier), None)
+    if row is None or row.get("state") != TIER_INSTALLED:
+        raise CodedError("tier_not_installed", f"tier is not fully installed: {tier}")
+    state = deps._read_resource_state()
+    state["active_tier"] = tier
+    deps._write_local_json(STATE, state)
 
 
 def select_resource_tier(deps: ResourceDeps, tier: str, prepared: dict, force_space: bool = False) -> None:

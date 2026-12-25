@@ -17,8 +17,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol, Tuple
 from urllib.parse import quote, urljoin
 
-from rich.progress import BarColumn, Progress, TextColumn, TimeRemainingColumn
-
 from ww_manager.base.errors import ConfigError, IncrementalError, NetworkError, WWError
 from ww_manager.base.i18n import t
 from ww_manager.base.paths import STATE
@@ -28,7 +26,7 @@ from ww_manager.base.verify import check_files
 from ww_manager.commands import resource as resource_cmd
 from ww_manager.game.hashes import MD5Cache
 from ww_manager.game.tiers import RESOURCE_TIERS
-from ww_manager.ui.console import console as shared_console
+from ww_manager.ui.progress import create_sync_progress
 
 logger = logging.getLogger("WW_Manager")
 
@@ -183,15 +181,7 @@ def sync_files(
     else:
         logger.info(t("清单与文件大小自上次校验后未变化，跳过哈希复核（--recheck 强制全量）"))
 
-    with Progress(
-        TextColumn("[progress.description]{task.description}", justify="left"),
-        BarColumn(bar_width=40),
-        "[progress.percentage]{task.percentage:>3.1f}%",
-        TimeRemainingColumn(),
-        expand=True,
-        transient=True,  # 进度条完成后自动消失
-        console=shared_console,
-    ) as progress:
+    with create_sync_progress() as progress:
         # 公共资源与档位文件放在同一轮校验和同一份下载清单里。
         if force_check_md5:
             for item in res_list:

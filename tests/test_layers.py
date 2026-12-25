@@ -3,11 +3,11 @@
 层与层的关系只写在文档里是不够的——搬代码时一次 from ww_manager.core import ...
 就能悄悄把环建起来。这里用 ast 静态扫一遍 imports，比引入 import-linter 更省事。
 
-五层 + 两个装配点：
+五层 + 三个装配点：
 
-    base   ←  ui / game / incremental  ←  commands  ←  core / cli
+    base   ←  ui / game / incremental  ←  commands  ←  core / cli / serve
 
-core.py 与 cli.py 是装配点，可以往下用任何东西；反过来谁都不许 import 它们。
+core.py、cli.py 与 serve.py 是装配点，可以往下用任何东西；反过来谁都不许 import 它们。
 config.py 是纯数据表，不 import 任何内部模块。
 
 if TYPE_CHECKING: 里的导入放行：那是类型标注用的，不进运行时依赖图。
@@ -40,13 +40,13 @@ RULES = {
     ),
 }
 
-# 顶层模块：config 是纯数据，不许依赖内部模块；core / cli 是装配点，不设上限。
+# 顶层模块：config 是纯数据，不许依赖内部模块；core / cli / serve 是装配点，不设上限。
 TOP_LEVEL_RULES = {
     "config": (),
 }
 
-# 只有这两个文件可以 import 装配点自己。
-COMPOSITION_ROOTS = {"core", "cli"}
+# 只有这些文件可以 import 装配点自己。
+COMPOSITION_ROOTS = {"core", "cli", "serve"}
 
 
 def module_name(path, src):
@@ -100,7 +100,7 @@ def package_violations(root, allowed, src):
 
 
 def composition_violations(pkg, src):
-    """包内除装配点自身外，谁 import 了 core / cli。"""
+    """包内除装配点自身外，谁 import 了 core / cli / serve。"""
     bad = []
     for path in sorted(pkg.rglob("*.py")):
         if path.stem in COMPOSITION_ROOTS and path.parent == pkg:

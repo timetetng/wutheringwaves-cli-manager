@@ -4,8 +4,10 @@ import logging
 import time
 from pathlib import Path
 from queue import Empty, Queue
-from typing import Any, Dict, Iterable, NamedTuple, Optional
+from threading import Lock
+from typing import Any, Callable, Dict, Iterable, NamedTuple, Optional
 
+from rich.errors import MarkupError
 from rich.progress import (
     BarColumn,
     DownloadColumn,
@@ -61,13 +63,84 @@ class RainbowBarColumn(BarColumn):
         return super().render(task)
 
 
-class RainbowTaskProgress(Progress):
+ProgressSink = Callable[[Dict[str, Any]], None]
+
+_progress_sink: Optional[ProgressSink] = None
+_progress_sink_lock = Lock()
+
+
+def set_progress_sink(sink: Optional[ProgressSink]) -> None:
+    """注册进度事件的接收者；None 关闭事件推送。"""
+    global _progress_sink
+    with _progress_sink_lock:
+        _progress_sink = sink
+
+
+def _progress_event(task: Task, state: str) -> Dict[str, Any]:
+    description = str(task.description)
+    try:
+        label = Text.from_markup(description).plain
+    except MarkupError:
+        label = description
+    return {
+        "event": "progress",
+        "task_id": int(task.id),
+        "kind": task.fields.get("kind"),
+        "label": label,
+        "completed": float(task.completed or 0),
+        "total": None if task.total is None else float(task.total),
+        "speed": None if task.speed is None else float(task.speed),
+        "state": state,
+    }
+
+
+class EventProgress(Progress):
+    """把 add_task/update/remove_task 的生命周期转给进度事件接收者。"""
+
+    def _emit_progress(self, task: Task, state: str) -> None:
+        with _progress_sink_lock:
+            sink = _progress_sink
+        if sink is not None:
+            sink(_progress_event(task, state))
+
+    def _find_task(self, task_id: TaskID) -> Optional[Task]:
+        return next((task for task in self.tasks if task.id == task_id), None)
+
+    @staticmethod
+    def _sink_enabled() -> bool:
+        with _progress_sink_lock:
+            return _progress_sink is not None
+
+    def add_task(self, description: Any, *args: Any, **kwargs: Any) -> TaskID:
+        task_id = super().add_task(description, *args, **kwargs)
+        if self._sink_enabled():
+            task = self._find_task(task_id)
+            if task is not None:
+                self._emit_progress(task, "added")
+        return task_id
+
+    def update(self, task_id: TaskID, *args: Any, **kwargs: Any) -> None:
+        super().update(task_id, *args, **kwargs)
+        if self._sink_enabled():
+            task = self._find_task(task_id)
+            if task is not None:
+                self._emit_progress(task, "updated")
+
+    def remove_task(self, task_id: TaskID) -> None:
+        if self._sink_enabled():
+            task = self._find_task(task_id)
+            if task is not None:
+                self._emit_progress(task, "removed")
+        super().remove_task(task_id)
+
+
+class RainbowTaskProgress(EventProgress):
     """按任务号给描述上彩虹色，与 RainbowBarColumn 的配色对齐。
 
     下载引擎只把文件名交给 add_task；上色放在这里，引擎就不必认识终端配色。
     """
 
-    def add_task(self, description, *args, **kwargs):
+    def add_task(self, description: Any, *args: Any, **kwargs: Any) -> TaskID:
         if isinstance(description, str):
             color = RAINBOW_COLORS[len(self.tasks) % len(RAINBOW_COLORS)]
             description = f"[{color}]{description}[/{color}]"
@@ -377,7 +450,7 @@ class StageActivityTracker(_ActivityTracker):
 
 def create_apply_progress() -> Progress:
     """apply 阶段的统一进度条；多个包共用同一个实例。"""
-    return Progress(
+    return EventProgress(
         ApplySpinnerColumn("dots"),
         TextColumn("{task.description}"),
         ApplyRainbowBarColumn(bar_width=40),
@@ -386,6 +459,19 @@ def create_apply_progress() -> Progress:
         TimeElapsedColumn(),
         transient=False,
         expand=True,
+        console=shared_console,
+    )
+
+
+def create_sync_progress() -> Progress:
+    """同步校验阶段的总进度条。"""
+    return EventProgress(
+        TextColumn("[progress.description]{task.description}", justify="left"),
+        BarColumn(bar_width=40),
+        "[progress.percentage]{task.percentage:>3.1f}%",
+        TimeRemainingColumn(),
+        expand=True,
+        transient=True,
         console=shared_console,
     )
 

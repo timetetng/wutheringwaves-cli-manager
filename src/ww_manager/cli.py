@@ -136,8 +136,12 @@ def main(
         typer.Option("--version", callback=version_callback, is_eager=True, help=t("显示工具版本号")),
     ] = None,
 ):
-    _auto_install_completion()
     setup_logging(verbose)
+    ctx.ensure_object(dict)
+    if ctx.invoked_subcommand == "serve":
+        ctx.obj["game_path"] = path
+        return
+    _auto_install_completion()
     config = load_app_config()
     _ = version
     last_check_version = config.get("latest_available_version")
@@ -160,7 +164,6 @@ def main(
             logger.warning(t("默认路径未保存: {err}", err=e))
         logger.info(t("默认路径已更新为: {path}", path=path.resolve()))
 
-    ctx.ensure_object(dict)
     ctx.obj["game_path"] = final_path
     ctx.call_on_close(
         lambda: incremental_reminder.remind_after_command(ctx.obj.get("game_path"), ctx.invoked_subcommand)
@@ -234,7 +237,9 @@ def update():
         typer.secho(t("检测到通过 AUR 安装，尝试刷新索引并更新..."), fg="cyan")
         aur_result: Optional[bool] = update_commands.update_aur()
         if aur_result is None:
-            typer.secho(t("未找到 yay，请手动执行 {cmd} 更新。", cmd="yay -Syu ww-manager"), fg="yellow")
+            typer.secho(
+                t("未找到 yay，请手动执行 {cmd} 更新。", cmd=update_commands.AUR_MANUAL_UPDATE_COMMAND), fg="yellow"
+            )
         else:
             message = t("AUR 更新指令执行完成。") if aur_result else t("yay 更新失败，详见日志")
             typer.secho(message, fg="green" if aur_result else "red")
@@ -572,6 +577,27 @@ def clean(
     except (WWError, OSError) as e:
         typer.secho(t("清理失败: {err}", err=e), fg="red")
         raise typer.Exit(1) from None
+
+
+@app.command(
+    help=t(
+        """以 NDJSON 协议在标准输入输出上提供常驻服务
+
+读取一行一个 JSON 请求，向标准输出写响应与日志、进度事件。
+写操作串行执行，只读请求并行执行；适合图形客户端作为后端子进程启动。"""
+    )
+)
+def serve(
+    ctx: typer.Context,
+    stdio: Annotated[bool, typer.Option("--stdio", help=t("通过标准输入输出收发 NDJSON 消息"))] = True,
+):
+    if not stdio:
+        raise typer.BadParameter(t("仅支持标准输入输出模式"))
+    from ww_manager.serve import run_serve
+
+    code = run_serve(ctx.obj.get("game_path"))
+    if code:
+        raise typer.Exit(code)
 
 
 @app.command(

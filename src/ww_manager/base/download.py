@@ -9,6 +9,7 @@ import re
 import shutil
 import threading
 import time
+import weakref
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext, suppress
@@ -38,6 +39,9 @@ TEMP_SUFFIX = ".temp"
 SEGMENT_SUFFIX = ".segments"
 # 中间文件修改时间在这个秒数内的不清理：可能是别的进程正在写的下载。
 STALE_TEMP_AGE = 3600.0
+
+_sessions_lock = threading.Lock()
+_sessions: "weakref.WeakSet[DownloadSession]" = weakref.WeakSet()
 
 
 class DownloadSession:
@@ -75,6 +79,8 @@ class DownloadSession:
         self._segmented = 0
         self._bytes = 0
         self._epoch = 0
+        with _sessions_lock:
+            _sessions.add(self)
 
     @property
     def segments(self) -> int:
@@ -192,6 +198,14 @@ def download_cancelled() -> bool:
 def cancel_downloads() -> None:
     """请求中止所有进行中的下载（作用于默认 session）。"""
     default_session.cancel()
+
+
+def cancel_all_download_sessions() -> None:
+    """请求中止当前进程内所有活跃下载 session（供协议服务取消活动任务）。"""
+    with _sessions_lock:
+        sessions = list(_sessions)
+    for session in sessions:
+        session.cancel()
 
 
 def available_disk_space(target: Path) -> Optional[int]:
@@ -997,6 +1011,7 @@ __all__ = [
     "NetworkError",
     "available_disk_space",
     "batch_download",
+    "cancel_all_download_sessions",
     "cancel_downloads",
     "check_space_requirement",
     "clear_segment_state",

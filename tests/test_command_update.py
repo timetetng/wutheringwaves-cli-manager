@@ -114,6 +114,8 @@ class UpdatePathsTests(unittest.TestCase):
         ):
             self.assertTrue(update.update_aur())
         self.assertIn("-Sy", run.call_args.args[0])
+        self.assertTrue(run.call_args.kwargs.get("capture_output"))
+        self.assertEqual(run.call_args.kwargs.get("stdin"), subprocess.DEVNULL)
 
     def test_aur_failure_is_reported(self):
         with (
@@ -134,6 +136,8 @@ class UpdatePathsTests(unittest.TestCase):
         ):
             self.assertTrue(update.update_uv_tool())
         self.assertEqual(run.call_args.args[0], ["uv", "tool", "upgrade", "ww-manager"])
+        self.assertTrue(run.call_args.kwargs.get("capture_output"))
+        self.assertEqual(run.call_args.kwargs.get("stdin"), subprocess.DEVNULL)
 
     def test_uv_tool_failure_is_reported(self):
         with (

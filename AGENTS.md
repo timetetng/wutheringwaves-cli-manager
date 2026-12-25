@@ -24,13 +24,14 @@
 
 ## 分层与依赖方向
 
-base ← ui / game / incremental ← commands ← core.py / cli.py
+base ← ui / game / incremental ← commands ← core.py / cli.py / serve.py
 
 tests/test_layers.py 用 ast 检查 import，越界即失败。config.py 是纯数据表，不 import 内部模块。
 
 ## 模块地图
 
 - cli.py — typer 命令注册、参数解析、退出码
+- serve.py — 面向图形客户端的 NDJSON 协议服务（ww serve --stdio）
 - core.py — WGameManager：状态所有权与对 commands 的一行委托
 - config.py — 三服入口 URL、CDN、资源路径
 - base/errors.py — 异常层级与 as_context

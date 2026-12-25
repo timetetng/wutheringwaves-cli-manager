@@ -345,4 +345,16 @@ MESSAGES: dict[str, str] = {
     "{tier} 包版本 {version} 与基础版本 {base} 不一致，记为未完成": (
         "{tier} package version {version} does not match base version {base}; marked incomplete"
     ),
+    # --- commands/runtime.py ---
+    "未找到 run_ww，请先在安装引导中安装 Linux 运行环境": (
+        "run_ww not found; install the Linux runtime from the install guide first"
+    ),
+    "无法执行 run_ww --check: {e}": "Unable to run run_ww --check: {e}",
+    "run_ww --check 退出码 {code}": "run_ww --check exited with code {code}",
+    "无法启动游戏: {e}": "Unable to launch the game: {e}",
+    "未找到 ww-manager 的 scripts/setup-linux.sh；请确认源码仓库存在或设置 WW_SETUP_LINUX_SCRIPT": (
+        "scripts/setup-linux.sh was not found; keep a source checkout or set WW_SETUP_LINUX_SCRIPT"
+    ),
+    "无法启动安装脚本: {e}": "Unable to start the setup script: {e}",
+    "安装脚本退出码 {code}": "Setup script exited with code {code}",
 }
