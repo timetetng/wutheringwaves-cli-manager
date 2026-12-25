@@ -98,6 +98,7 @@ def launch_game(game_path: Path) -> Dict[str, Any]:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",
             errors="replace",
             timeout=60,
             check=False,
