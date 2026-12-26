@@ -177,6 +177,24 @@ class StatusTests(ServeTestBase):
         self.assertEqual(current["latest_tool_version"], serve.__version__)
         self.assertFalse(current["update_available"])
 
+    def test_status_detects_official_directory_without_launcher_fields(self):
+        sdk = self.game / "Client/Binaries/Win64/ThirdParty/KrPcSdk_Mainland/KRSDKRes/KRSDKConfig.json"
+        sdk.parent.mkdir(parents=True)
+        sdk.write_text(
+            json.dumps({"KR_GameVersion": "4.0.0", "KR_ChannelName": "official_PC"}),
+            encoding="utf-8",
+        )
+        (self.game / "launcherDownloadConfig.json").write_text(
+            json.dumps({"bundles": {"SD": {"version": "4.0.0"}}}),
+            encoding="utf-8",
+        )
+        (self.game / "Client/Content/SD").mkdir(parents=True)
+        (self.game / "Client/Content/SD/data.pak").write_bytes(b"x")
+        result = _responses(_run([{"id": 1, "method": "status", "params": {"game_path": str(self.game)}}]))[1]["result"]
+        self.assertEqual(result["game_version"], "4.0.0")
+        self.assertEqual(result["server"], "cn")
+        self.assertEqual(result["active_tier"], "sd")
+
     def test_missing_game_path(self):
         objects = _run([{"id": 1, "method": "status"}])
         self.assertEqual(_responses(objects)[1]["error"]["code"], "game_path_missing")

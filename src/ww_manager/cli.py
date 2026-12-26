@@ -29,6 +29,7 @@ from ww_manager.commands.checkout.policy import CACHE_MODES
 from ww_manager.config import APPID_TO_SERVER
 from ww_manager.core import WGameManager, WWError
 from ww_manager.game.launcher import detect_server, parse_launcher_config
+from ww_manager.game.local_state import app_id_for_server, detect_local_state
 from ww_manager.ui import config as config_ui
 from ww_manager.ui.logging import setup_logging
 
@@ -260,15 +261,22 @@ def status(ctx: typer.Context):
     path = get_game_path(ctx)
     try:
         data = parse_launcher_config(path)
-        # data 已在手，别为了 appId 再读文件；detect_server 是给「只有路径」的调用方用的。
-        server = APPID_TO_SERVER.get(str(data.get("appId", "")), "cn")
+        detected = detect_local_state(path)
+        server = detected.server or APPID_TO_SERVER.get(str(data.get("appId", "")), "cn")
         manager = WGameManager(path, server)
         state = manager._read_resource_state()
+        active_tier = state["active_tier"]
+        incomplete = state.get("incomplete", [])
+        display = dict(data)
+        if detected.version:
+            display["version"] = detected.version
+        if app_id := app_id_for_server(server):
+            display["appId"] = app_id
         status_commands.render_status(
             path,
-            launcher_data=data,
-            active_tier=state["active_tier"],
-            incomplete=state.get("incomplete", []),
+            launcher_data=display,
+            active_tier=active_tier,
+            incomplete=incomplete,
             tool_version=__version__,
             latest=load_app_config().get("latest_available_version"),
             schedule_hint=incremental_reminder.load_schedule_hint(path, server),

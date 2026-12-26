@@ -48,7 +48,6 @@ class MigrationTests(unittest.TestCase):
         self.write("wwm_server_diff_cache/manifest.json", json.dumps({"version": 1}))
         self.write(".ww_manager_cache/packs/plan.json", json.dumps({"schema": 1}))
         self.write(".incremental_download/packs/common/indexFile.json", "{}")
-        self.write("launcherDownloadConfig/uhd.json", json.dumps({"packName": "uhd", "version": "3.8.0"}))
 
         manager = WGameManager(self.root, "cn")
 
@@ -64,13 +63,17 @@ class MigrationTests(unittest.TestCase):
             f"{SERVER_DIFF_CACHE_DIR}/manifest.json",
             f"{CACHE_DIR}/packs/plan.json",
             f"{INCREMENTAL_DIR}/packs/common/indexFile.json",
-            f"{TIERS_DIR}/uhd.json",
         ):
             with self.subTest(relative=relative):
                 self.assertTrue((self.root / relative).is_file(), relative)
 
-        # 旧的档位标记目录已经搬空，应被删除
-        self.assertFalse((self.root / "launcherDownloadConfig").exists())
+    def test_official_pack_markers_are_not_moved(self):
+        marker = self.write("launcherDownloadConfig/uhd.json", json.dumps({"packName": "uhd", "version": "3.8.0"}))
+
+        WGameManager(self.root, "cn")
+
+        self.assertTrue(marker.is_file())
+        self.assertFalse((self.root / TIERS_DIR / "uhd.json").exists())
 
     def test_existing_target_wins_and_source_is_kept(self):
         self.write(STATE, json.dumps({"active_tier": "hd", "versions": {}}))
@@ -119,8 +122,7 @@ class MigrationTests(unittest.TestCase):
         WGameManager(self.root, "cn")
 
         self.assertTrue((self.root / "launcherDownloadConfig/user-note.txt").is_file())
-        self.assertFalse((self.root / "launcherDownloadConfig/uhd.json").exists())
-        self.assertTrue((self.root / f"{TIERS_DIR}/uhd.json").is_file())
+        self.assertTrue((self.root / "launcherDownloadConfig/uhd.json").is_file())
 
 
 if __name__ == "__main__":

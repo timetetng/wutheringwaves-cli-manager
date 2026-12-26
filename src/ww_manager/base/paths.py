@@ -17,6 +17,7 @@ TOOL_DIR = ".ww_manager"
 
 # --- 游戏原生配置（工具读写但不拥有，必须留在根目录） ---
 LAUNCHER_CONFIG = "launcherDownloadConfig.json"
+PACK_VERSION_DIR = "launcherDownloadConfig"
 
 # --- 状态与摘要缓存 ---
 STATE = f"{TOOL_DIR}/state.json"
@@ -51,6 +52,15 @@ TIER_CONTENT_DIRS = {
 # Client/Saved/Resources/Video/<tier>/。
 SAVED_RESOURCES_DIR = "Client/Saved/Resources"
 SAVED_RESOURCES_VIDEO_DIR = f"{SAVED_RESOURCES_DIR}/Video"
+
+# 官方启动器写入的渠道 SDK 配置；只读，用于识别版本与服务器。
+SDK_ROOT = "Client/Binaries/Win64/ThirdParty"
+SDK_MAINLAND_DIR = f"{SDK_ROOT}/KrPcSdk_Mainland"
+SDK_GLOBAL_DIR = f"{SDK_ROOT}/KrPcSdk_Global"
+SDK_CONFIG_PATHS = (
+    ("cn", f"{SDK_MAINLAND_DIR}/KRSDKRes/KRSDKConfig.json"),
+    ("global", f"{SDK_GLOBAL_DIR}/KRSDKRes/KRSDKConfig.json"),
+)
 
 
 def is_saved_video_tier_path(rel: Path, tier: str) -> bool:
@@ -95,12 +105,13 @@ def md5_cache_for_tier(tier: str) -> str:
 
 
 def tier_marker(pack: str) -> str:
-    """档位安装标记：内容与游戏原生配置里的 bundles 记录交叉验证。
-
-    旧版写在 launcherDownloadConfig/<pack>.json（游戏根目录下的小目录），
-    那个目录由本工具创建，不是游戏文件。
-    """
+    """档位安装标记：内容与游戏原生配置里的 bundles 记录交叉验证。"""
     return f"{TIERS_DIR}/{pack}.json"
+
+
+def tier_marker_candidates(pack: str) -> tuple[str, ...]:
+    """档位安装标记的只读候选路径：新布局优先，官方启动器旧标记兜底。"""
+    return (tier_marker(pack), f"{PACK_VERSION_DIR}/{pack}.json")
 
 
 def is_diff_resource(dest: str) -> bool:
@@ -149,11 +160,7 @@ LEGACY_PATHS = (
     ("wwm_server_diff_cache", SERVER_DIFF_CACHE_DIR),
     (".ww_manager_cache", CACHE_DIR),
     (".incremental_download", INCREMENTAL_DIR),
-    ("launcherDownloadConfig/common.json", tier_marker("common")),
-    ("launcherDownloadConfig/hd.json", tier_marker("hd")),
-    ("launcherDownloadConfig/sd.json", tier_marker("sd")),
-    ("launcherDownloadConfig/uhd.json", tier_marker("uhd")),
 )
 
 # 迁移后可能变空的旧目录，顺手删掉（只删空目录）。
-LEGACY_DIRS = ("launcherDownloadConfig",)
+LEGACY_DIRS: tuple[str, ...] = ()

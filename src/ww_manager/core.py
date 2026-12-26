@@ -33,7 +33,7 @@ from ww_manager.base.paths import (
     SERVER_DIFF_CACHE_MANIFEST,
     STATE,
     md5_cache_for_tier,
-    tier_marker,
+    tier_marker_candidates,
 )
 from ww_manager.commands import incremental as incremental_cmd
 from ww_manager.commands import resource as resource_cmd
@@ -485,7 +485,7 @@ class WGameManager:
             )
             self._record_resource_pack(tier, tier_version, incomplete=True)
             return
-        if self._managed_path(tier_marker(tier)).is_file():
+        if any(self._managed_path(relative).is_file() for relative in tier_marker_candidates(tier)):
             self._register_installed_tier(tier, tier_version, self.launcher_info)
         self._record_resource_pack(tier, tier_version)
 

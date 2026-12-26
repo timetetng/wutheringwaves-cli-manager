@@ -552,7 +552,7 @@ class CliHookTests(ReminderTestBase):
         from ww_manager.core import WWError
 
         manager = Mock()
-        manager._read_resource_state.side_effect = WWError("坏状态")
+        manager.sync_files.side_effect = WWError("坏状态")
         with (
             patch("ww_manager.cli._auto_install_completion"),
             patch("ww_manager.cli.setup_logging"),
@@ -567,10 +567,10 @@ class CliHookTests(ReminderTestBase):
         return result, remind, update_remind
 
     def test_close_hook_runs_after_failed_command(self):
-        result, remind, update_remind = self.invoke("status")
+        result, remind, update_remind = self.invoke("sync")
         self.assertEqual(result.exit_code, 1)
-        remind.assert_called_once_with(self.game, "status")
-        self.assertEqual(update_remind.call_args.args[1], "status")
+        remind.assert_called_once_with(self.game, "sync")
+        self.assertEqual(update_remind.call_args.args[1], "sync")
 
     def test_help_without_command_does_not_remind(self):
         with (

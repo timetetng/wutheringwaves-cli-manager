@@ -25,6 +25,7 @@ from ww_manager.base.paths import (
     md5_cache_for_tier,
     tier_content_dir,
     tier_marker,
+    tier_marker_candidates,
 )
 from ww_manager.base.verify import check_files
 from ww_manager.game.hashes import MD5Cache
@@ -401,14 +402,19 @@ def resource_tier_status(deps: ResourceDeps) -> List[dict]:
     states = []
     for tier in RESOURCE_TIERS:
         record = cfg.get("bundles", {}).get(tier.upper(), {})
-        marker = deps._managed_path(tier_marker(tier))
         directory = deps._managed_path(tier_content_dir(tier))
-        try:
-            data = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
-            if not isinstance(data, dict):
-                data = {}
-        except (OSError, ValueError):
-            data = {}
+        data: Dict[str, Any] = {}
+        for relative in tier_marker_candidates(tier):
+            marker = deps._managed_path(relative)
+            if not marker.is_file():
+                continue
+            try:
+                candidate = json.loads(marker.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(candidate, dict):
+                data = candidate
+                break
         version = record.get("version", "") if isinstance(record, dict) else ""
         registered = bool(version and data.get("version") == version and data.get("packName") == tier)
         present = directory.is_dir() and any(directory.iterdir())

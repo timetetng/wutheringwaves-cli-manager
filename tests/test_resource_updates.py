@@ -769,9 +769,9 @@ class ResourceUpdateTests(unittest.TestCase):
             self.owner.current_resource_tier()
         self.assertTrue((self.root / destination("hd")).is_file())
 
-    def test_legacy_state_defaults_hd_but_does_not_guess_installed_uhd(self):
+    def test_missing_state_uses_detected_bundle_tier(self):
         (self.root / ".ww_manager/state.json").unlink()
-        self.assertEqual(self.owner.current_resource_tier(), "hd")
+        self.assertEqual(self.owner.current_resource_tier(), "uhd")
 
     def test_state_without_active_tier_key_is_treated_as_no_selection(self):
         # 旧版本写过的文件没有这个键。以前校验用 .get() 放行、返回的 dict 却不补键，

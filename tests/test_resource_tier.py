@@ -542,6 +542,21 @@ class ResourceTierTests(unittest.TestCase):
         states = self.manager.resource_tier_status()
         self.assertEqual(states[-1]["state"], TIER_UNVERIFIED)
 
+    def test_record_tier_version_refreshes_legacy_marker(self):
+        self.put(DEST, GOOD)
+        self.put("launcherDownloadConfig.json", b'{"bundles":{"UHD":{"version":"3.9.0"}}}')
+        self.put("launcherDownloadConfig/uhd.json", b'{"packName":"uhd","version":"3.9.0"}')
+        self.manager._launcher_info = {"resourcePacks": {"uhd": {"version": "4.0.0"}}}
+        self.manager._record_tier_version("uhd", "4.0.0")
+        self.assertEqual(self.read_json("launcherDownloadConfig.json")["bundles"]["UHD"]["version"], "4.0.0")
+
+    def test_status_accepts_legacy_launcher_tier_marker(self):
+        self.put(DEST, GOOD)
+        self.put("launcherDownloadConfig.json", b'{"bundles":{"UHD":{"version":"4.0.0"}}}')
+        self.put("launcherDownloadConfig/uhd.json", b'{"packName":"uhd","version":"4.0.0"}')
+        states = self.manager.resource_tier_status()
+        self.assertEqual(states[-1]["state"], TIER_INSTALLED)
+
     def test_active_tier_version_follows_base_version(self):
         """切服只覆盖当前档位的文件，其它档位的版本记录必须留在源服。"""
         for tier in ("sd", "uhd"):

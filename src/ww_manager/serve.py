@@ -34,6 +34,7 @@ from ww_manager.commands.checkout import CACHE_MODES, resolve_checkout_cache_mod
 from ww_manager.config import APPID_TO_SERVER, SERVER_NAMES
 from ww_manager.core import WGameManager
 from ww_manager.game.launcher import detect_server, parse_launcher_config
+from ww_manager.game.local_state import detect_local_state
 from ww_manager.ui.console import console as shared_console
 from ww_manager.ui.progress import set_progress_sink
 
@@ -355,11 +356,12 @@ class ProtocolServer:
     def _handle_status(self, params: Dict[str, Any]) -> Dict[str, Any]:
         path = self._game_path(params)
         launcher = parse_launcher_config(path)
+        detected = detect_local_state(path)
         app_id = str(launcher.get("appId", ""))
-        server = APPID_TO_SERVER.get(app_id)
-        manager = WGameManager(path, server or "cn")
+        server = detected.server or APPID_TO_SERVER.get(app_id) or "cn"
+        manager = WGameManager(path, server)
         state = manager._read_resource_state()
-        game_version = launcher.get("version")
+        game_version = detected.version or launcher.get("version")
         if not isinstance(game_version, str) or not game_version:
             game_version = None
         raw_latest = load_app_config().get("latest_available_version")
@@ -367,7 +369,7 @@ class ProtocolServer:
         available = newer_version(__version__, latest)
         free = free_bytes(path)
         _files, _logical, cache_bytes = directory_usage(resolve_game_path(path, TOOL_DIR))
-        hint = incremental_reminder.load_schedule_hint(path, server or "cn")
+        hint = incremental_reminder.load_schedule_hint(path, server)
         schedule = dict(incremental_reminder.schedule_hint_fields(hint))
         return {
             "game_dir": str(path),

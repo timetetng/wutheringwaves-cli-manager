@@ -187,6 +187,19 @@ class StatusCommandTests(CommandTestBase):
         self.assertNotIn("预下载", result.output)
         self.assertIn("维护时间", result.output)
 
+    def test_status_reads_legacy_state_and_migrates(self):
+        self.write_launcher_config({"appId": "10003", "version": "3.0.1"})
+        (self.root / "Client/Content/SD").mkdir(parents=True)
+        (self.root / "Client/Content/SD/data.pak").write_bytes(b"x")
+        (self.root / "wwm_resource_state.json").write_text(
+            json.dumps({"active_tier": "sd", "versions": {"common": "3.0.1", "sd": "3.0.1"}, "incomplete": []}),
+            encoding="utf-8",
+        )
+        result = self.runner.invoke(app, ["status"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("SD · 流畅", result.output)
+        self.assertTrue((self.root / ".ww_manager/state.json").is_file())
+
     def test_non_object_launcher_config_fails_cleanly(self):
         (self.root / "launcherDownloadConfig.json").write_text("[1, 2]", encoding="utf-8")
         result = self.runner.invoke(app, ["status"])
