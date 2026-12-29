@@ -55,12 +55,15 @@ def render_status(
         t("可用 {free} / .ww_manager {cache}", free=free_text, cache=human_size(cache_bytes)),
     )
     table.add_row(t("工具版本"), version_note)
+    target = schedule_hint.target_version if schedule_hint is not None else ""
     for kind, value in schedule_hint_fields(schedule_hint):
         if kind == "target":
             table.add_row(t("下一版本"), value)
         elif kind == "predownload":
             table.add_row(t("预下载"), value)
         else:
+            if target and target not in value:
+                value = f"{target} · {value}"
             table.add_row(t("维护时间"), value)
     (console or shared_console).print(table, markup=False)
 

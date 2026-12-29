@@ -161,6 +161,7 @@ class StatusCommandTests(CommandTestBase):
         self.assertIn("3.8", result.output)
         self.assertIn("预下载", result.output)
         self.assertIn("维护时间", result.output)
+        self.assertIn("3.8 · ", result.output)
 
     def test_status_without_schedule_hint_omits_schedule_rows(self):
         self.write_launcher_config({"appId": "10003", "version": "3.0.1"})
@@ -186,6 +187,7 @@ class StatusCommandTests(CommandTestBase):
         self.assertNotIn("下一版本", result.output)
         self.assertNotIn("预下载", result.output)
         self.assertIn("维护时间", result.output)
+        self.assertRegex(result.output, r"维护时间\s+\d{4}-\d{2}-\d{2}")
 
     def test_status_reads_legacy_state_and_migrates(self):
         self.write_launcher_config({"appId": "10003", "version": "3.0.1"})
