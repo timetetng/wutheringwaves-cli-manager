@@ -361,9 +361,7 @@ class ProtocolServer:
         server = detected.server or APPID_TO_SERVER.get(app_id) or "cn"
         manager = WGameManager(path, server)
         state = manager._read_resource_state()
-        game_version = detected.version or launcher.get("version")
-        if not isinstance(game_version, str) or not game_version:
-            game_version = None
+        game_version = self._extract_game_version(launcher, detected)
         raw_latest = load_app_config().get("latest_available_version")
         latest = raw_latest if isinstance(raw_latest, str) and raw_latest else None
         available = newer_version(__version__, latest)
@@ -384,6 +382,17 @@ class ProtocolServer:
             "cache_bytes": cache_bytes,
             "schedule": schedule,
         }
+
+    @staticmethod
+    def _extract_game_version(launcher: Dict[str, Any], detected: Any) -> Optional[str]:
+        game_version = detected.version or launcher.get("version")
+        if not isinstance(game_version, str) or not game_version:
+            return None
+        return game_version
+
+    @classmethod
+    def _local_game_version(cls, path: Path) -> Optional[str]:
+        return cls._extract_game_version(parse_launcher_config(path), detect_local_state(path))
 
     def _config_item(self, option: settings.Option, value: Any, source: str) -> Dict[str, Any]:
         return {"key": option.key, "value": value, "source": source, "description": t(option.description)}
@@ -415,12 +424,15 @@ class ProtocolServer:
             except WWError:
                 server = None
             game = incremental_reminder.check_game_update(path, server)
+        latest_game = game.get("target_version")
+        if not game.get("available") and not latest_game and path is not None and path.is_dir():
+            latest_game = self._local_game_version(path)
         return {
             "tool_version": __version__,
             "latest_tool_version": latest_tool,
             "update_available": tool_available,
             "game_update_available": bool(game.get("available")),
-            "game_latest_version": game.get("target_version"),
+            "game_latest_version": latest_game,
             "game_update_predownload": bool(game.get("predownload")),
             "game_update_cached": bool(game.get("cached")),
             "maintenance_start": game.get("maintenance_start"),

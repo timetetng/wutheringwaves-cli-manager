@@ -195,6 +195,44 @@ class StatusTests(ServeTestBase):
         self.assertEqual(result["server"], "cn")
         self.assertEqual(result["active_tier"], "sd")
 
+    def test_check_updates_uses_current_version_without_update(self):
+        app_id = next(iter(APPID_TO_SERVER))
+        (self.game / "launcherDownloadConfig.json").write_text(
+            json.dumps({"appId": app_id, "version": "4.0.0"}), encoding="utf-8"
+        )
+        with (
+            patch.object(
+                serve.incremental_reminder,
+                "check_game_update",
+                return_value={"available": False, "target_version": None},
+            ),
+            patch.object(serve.update_reminder, "refresh_latest_version", return_value=serve.__version__),
+        ):
+            result = _responses(_run([{"id": 1, "method": "check_updates", "params": {"game_path": str(self.game)}}]))[
+                1
+            ]["result"]
+        self.assertFalse(result["game_update_available"])
+        self.assertEqual(result["game_latest_version"], "4.0.0")
+
+    def test_check_updates_keeps_available_target_version(self):
+        app_id = next(iter(APPID_TO_SERVER))
+        (self.game / "launcherDownloadConfig.json").write_text(
+            json.dumps({"appId": app_id, "version": "4.0.0"}), encoding="utf-8"
+        )
+        with (
+            patch.object(
+                serve.incremental_reminder,
+                "check_game_update",
+                return_value={"available": True, "target_version": "4.1.0"},
+            ),
+            patch.object(serve.update_reminder, "refresh_latest_version", return_value=serve.__version__),
+        ):
+            result = _responses(_run([{"id": 1, "method": "check_updates", "params": {"game_path": str(self.game)}}]))[
+                1
+            ]["result"]
+        self.assertTrue(result["game_update_available"])
+        self.assertEqual(result["game_latest_version"], "4.1.0")
+
     def test_missing_game_path(self):
         objects = _run([{"id": 1, "method": "status"}])
         self.assertEqual(_responses(objects)[1]["error"]["code"], "game_path_missing")
