@@ -217,6 +217,8 @@ class ResourceUpdateTests(unittest.TestCase):
         plan = self.read_json(PLAN)
         self.assertTrue(plan["predownload"])
         self.assertTrue(plan["ready"])
+        self.assertEqual(plan["release_kind"], "minor")
+        self.assertEqual(plan["apply_policy"], "immediate")
         for name in ("common", "uhd"):
             self.assertEqual(plan["packs"][name]["from_version"], SOURCE)
             self.assertEqual(plan["packs"][name]["to_version"], TARGET)
@@ -234,6 +236,8 @@ class ResourceUpdateTests(unittest.TestCase):
         self.assertTrue(self.updater.download())
         plan = self.read_json(PLAN)
         self.assertFalse(plan["predownload"])
+        self.assertEqual(plan["release_kind"], "minor")
+        self.assertEqual(plan["apply_policy"], "immediate")
         self.assertFalse(any(u.startswith("/ppatch/") for u in self.server.requested))
 
     def test_tier_pack_may_write_versioned_saved_resources(self):

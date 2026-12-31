@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol, Set, Tuple
 
@@ -31,7 +32,13 @@ from ww_manager.base.paths import (
 )
 from ww_manager.base.paths import game_path as _game_path
 from ww_manager.base.verify import check_files
-from ww_manager.commands.incremental_reminder import load_schedule_hint, schedule_maintenance_text
+from ww_manager.commands.incremental_reminder import (
+    RELEASE_KIND_UNKNOWN,
+    classify_release_kind,
+    load_schedule_hint,
+    schedule_maintenance_text,
+    update_apply_policy,
+)
 from ww_manager.game.hashes import MD5Cache
 from ww_manager.game.official import select_incremental_bundle, version_is_downgrade
 from ww_manager.incremental import (
@@ -466,6 +473,19 @@ class ResourceUpdater:
             entry["index_sha256"] = _digest(index)
         if all(entry["from_version"] == entry["to_version"] for entry in plan["packs"].values()):
             raise ConfigError(t("没有可用的分包更新：预下载没开放，或者已经是最新版本"))
+        common_entry = plan["packs"].get("common")
+        if isinstance(common_entry, dict):
+            plan["release_kind"] = classify_release_kind(
+                common_entry.get("from_version"), common_entry.get("to_version")
+            )
+        else:
+            plan["release_kind"] = RELEASE_KIND_UNKNOWN
+        hint = load_schedule_hint(self.owner.game_folder, self.owner.server_type)
+        plan["apply_policy"] = update_apply_policy(
+            is_predownload,
+            hint.maintenance_end if hint is not None else None,
+            time.time(),
+        )
         return plan
 
     def _save_md5_cache(self) -> None:

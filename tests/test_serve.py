@@ -213,6 +213,8 @@ class StatusTests(ServeTestBase):
             ]["result"]
         self.assertFalse(result["game_update_available"])
         self.assertEqual(result["game_latest_version"], "4.0.0")
+        self.assertEqual(result["game_update_release_kind"], "unknown")
+        self.assertEqual(result["game_update_apply_policy"], "none")
 
     def test_check_updates_keeps_available_target_version(self):
         app_id = next(iter(APPID_TO_SERVER))
@@ -223,7 +225,14 @@ class StatusTests(ServeTestBase):
             patch.object(
                 serve.incremental_reminder,
                 "check_game_update",
-                return_value={"available": True, "target_version": "4.1.0"},
+                return_value={
+                    "available": True,
+                    "target_version": "4.1.0",
+                    "predownload": True,
+                    "cached": True,
+                    "release_kind": "patch",
+                    "apply_policy": "wait_until_maintenance",
+                },
             ),
             patch.object(serve.update_reminder, "refresh_latest_version", return_value=serve.__version__),
         ):
@@ -232,6 +241,10 @@ class StatusTests(ServeTestBase):
             ]["result"]
         self.assertTrue(result["game_update_available"])
         self.assertEqual(result["game_latest_version"], "4.1.0")
+        self.assertTrue(result["game_update_predownload"])
+        self.assertTrue(result["game_update_cached"])
+        self.assertEqual(result["game_update_release_kind"], "patch")
+        self.assertEqual(result["game_update_apply_policy"], "wait_until_maintenance")
 
     def test_missing_game_path(self):
         objects = _run([{"id": 1, "method": "status"}])

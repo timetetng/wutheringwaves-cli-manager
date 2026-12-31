@@ -3,6 +3,7 @@
 import contextlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -34,6 +35,10 @@ NOTICE_RETRY_COOLDOWN = 6 * 60 * 60
 NETWORK_TIMEOUT = 5.0
 MAX_NOTICE_CANDIDATES = 2
 SKIP_COMMANDS = frozenset({"predownload", "incremental"})
+APPLY_POLICY_IMMEDIATE = "immediate"
+APPLY_POLICY_WAIT = "wait_until_maintenance"
+APPLY_POLICY_NONE = "none"
+RELEASE_KIND_UNKNOWN = "unknown"
 CALENDAR_URLS = (
     "https://ww1.loping151.top/XutheringWavesUID/resource/calendar/versions.json",
     "https://ww2.loping151.top/XutheringWavesUID/resource/calendar/versions.json",
@@ -166,6 +171,38 @@ def _mark_notice_attempt(cache: Dict[str, Any], now: float) -> None:
     notice = dict(raw) if isinstance(raw, dict) else {}
     notice["last_attempt_at"] = now
     cache["notice"] = notice
+
+
+def classify_release_kind(current: Optional[str], target: Optional[str]) -> str:
+    """按数字版本号把更新分成 patch、minor、major；无法判断时返回 unknown。"""
+    if not isinstance(current, str) or not isinstance(target, str):
+        return RELEASE_KIND_UNKNOWN
+    current_text = current.strip()
+    target_text = target.strip()
+    if not re.fullmatch(r"\d+(?:\.\d+)*", current_text) or not re.fullmatch(r"\d+(?:\.\d+)*", target_text):
+        return RELEASE_KIND_UNKNOWN
+    left = tuple(int(part) for part in current_text.split("."))
+    right = tuple(int(part) for part in target_text.split("."))
+    width = max(3, len(left), len(right))
+    padded_left = left + (0,) * (width - len(left))
+    padded_right = right + (0,) * (width - len(right))
+    if padded_right <= padded_left:
+        return RELEASE_KIND_UNKNOWN
+    if padded_right[0] != padded_left[0]:
+        return "major"
+    if padded_right[1] != padded_left[1]:
+        return "minor"
+    return "patch"
+
+
+def update_apply_policy(predownload: bool, maintenance_end: Optional[float], now: Optional[float] = None) -> str:
+    """返回更新处理策略：正式更新或维护已结束可立即应用，否则等待维护结束。"""
+    if not predownload:
+        return APPLY_POLICY_IMMEDIATE
+    current = time.time() if now is None else now
+    if maintenance_end is not None and current >= maintenance_end:
+        return APPLY_POLICY_IMMEDIATE
+    return APPLY_POLICY_WAIT
 
 
 def _predownload_time(notice: Optional[schedule.Notice]) -> Optional[float]:
@@ -404,6 +441,23 @@ def _target_version(selected: Any) -> str:
     return ""
 
 
+def update_metadata(
+    context: ReminderContext,
+    selected: Any,
+    maintenance_end: Optional[float],
+    now: float,
+) -> Dict[str, Any]:
+    """把选中的更新包统一成前端可直接消费的状态字段。"""
+    _packs, predownload = _selected_bundle(selected)
+    target_version = _target_version(selected)
+    return {
+        "target_version": target_version,
+        "predownload": predownload,
+        "release_kind": classify_release_kind(context.common_version, target_version),
+        "apply_policy": update_apply_policy(predownload, maintenance_end, now),
+    }
+
+
 def _fetch_calendar_windows() -> Dict[str, schedule.VersionWindow]:
     for url in CALENDAR_URLS:
         data = request_json(url, timeout=NETWORK_TIMEOUT, retries=1, log_errors=False)
@@ -503,6 +557,43 @@ def _plan_ready(game_folder: Path, tier: str, target_version: str) -> bool:
     return isinstance(entry, dict) and entry.get("to_version") == target_version
 
 
+def plan_update_metadata(
+    game_folder: Path,
+    tier: str,
+    maintenance_end: Optional[float],
+    now: float,
+) -> Optional[Dict[str, Any]]:
+    """读取本地待处理计划，按当前时间计算发布类型与应用策略。"""
+    try:
+        plan_path = Workspace(Path(game_folder)).path(PACK_PLAN)
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(plan, dict) or plan.get("schema") != 1 or plan.get("tier") != tier:
+        return None
+    packs = plan.get("packs")
+    if not isinstance(packs, dict):
+        return None
+    common = packs.get("common")
+    if not isinstance(common, dict):
+        return None
+    from_version = common.get("from_version")
+    to_version = common.get("to_version")
+    if not isinstance(from_version, str) or not isinstance(to_version, str):
+        return None
+    if not from_version or not to_version:
+        return None
+    predownload = bool(plan.get("predownload"))
+    return {
+        "ready": bool(plan.get("ready")),
+        "target_version": to_version,
+        "from_version": from_version,
+        "predownload": predownload,
+        "release_kind": classify_release_kind(from_version, to_version),
+        "apply_policy": update_apply_policy(predownload, maintenance_end, now),
+    }
+
+
 def check_game_update(game_folder: Path, server: Optional[str] = None) -> Dict[str, Any]:
     """联网检查是否有可用的游戏增量更新；只返回检测结果，不发送桌面通知。"""
     set_language(settings.get("lang"))
@@ -511,6 +602,8 @@ def check_game_update(game_folder: Path, server: Optional[str] = None) -> Dict[s
         "target_version": None,
         "predownload": False,
         "cached": False,
+        "release_kind": RELEASE_KIND_UNKNOWN,
+        "apply_policy": APPLY_POLICY_NONE,
         "maintenance_start": None,
         "maintenance_end": None,
     }
@@ -532,14 +625,22 @@ def check_game_update(game_folder: Path, server: Optional[str] = None) -> Dict[s
         return result
     if selected is None:
         return result
-    target_version = _target_version(selected)
-    _packs, predownload = _selected_bundle(selected)
+    maintenance_end = result.get("maintenance_end")
+    metadata = update_metadata(
+        context,
+        selected,
+        maintenance_end if isinstance(maintenance_end, (int, float)) else None,
+        time.time(),
+    )
+    target_version = metadata["target_version"]
     result.update(
         {
             "available": True,
             "target_version": target_version or None,
-            "predownload": predownload,
+            "predownload": metadata["predownload"],
             "cached": _plan_ready(Path(game_folder), context.tier, target_version),
+            "release_kind": metadata["release_kind"],
+            "apply_policy": metadata["apply_policy"],
         }
     )
     return result
@@ -562,6 +663,9 @@ def refresh_and_notify(game_folder: Path, server: Optional[str] = None) -> None:
     entries = cache["entries"]
     entry = entries.get(context.key)
     updated = dict(entry) if isinstance(entry, dict) else {}
+    schedule_hint = _schedule_hint_from_cache(schedule_cache, context)
+    schedule_lines = schedule_hint_lines(schedule_hint)
+    maintenance_end = schedule_hint.maintenance_end if schedule_hint is not None else None
     try:
         bundle = _fetch_bundle_config(context.server)
         versions: Dict[str, Optional[str]] = {
@@ -577,18 +681,29 @@ def refresh_and_notify(game_folder: Path, server: Optional[str] = None) -> None:
         _save_cache(path, cache)
         return
 
-    target_version = _target_version(selected) if selected is not None else ""
+    if selected is not None:
+        metadata = update_metadata(context, selected, maintenance_end, now)
+    else:
+        metadata = {
+            "target_version": "",
+            "predownload": False,
+            "release_kind": RELEASE_KIND_UNKNOWN,
+            "apply_policy": APPLY_POLICY_NONE,
+        }
+    target_version = metadata["target_version"]
     updated["checked_at"] = now
     updated["attempted_at"] = now
     updated["available"] = available
     updated["signature"] = signature
     updated["target_version"] = target_version
+    updated["predownload"] = metadata["predownload"]
+    updated["release_kind"] = metadata["release_kind"]
+    updated["apply_policy"] = metadata["apply_policy"]
     if not available:
         updated.pop("notified_signature", None)
     else:
         should_notify = settings.get("remind.desktop") and updated.get("notified_signature") != signature
         if should_notify:
-            schedule_lines = schedule_hint_lines(_schedule_hint_from_cache(schedule_cache, context))
             title, body = incremental_reminder_text(target_version, schedule_lines)
             if send_desktop_notification(title, body):
                 updated["notified_signature"] = signature

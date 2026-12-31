@@ -87,6 +87,23 @@ class AvailabilityRuleTests(unittest.TestCase):
         self.assertIsNone(select_incremental_bundle(bundle, {"common": SOURCE, "uhd": SOURCE}, "uhd"))
 
 
+class ReleasePolicyTests(unittest.TestCase):
+    def test_release_kind_classifies_patch_minor_major(self):
+        self.assertEqual(reminder.classify_release_kind("4.0.0", "4.0.1"), "patch")
+        self.assertEqual(reminder.classify_release_kind("4.0.0", "4.1.0"), "minor")
+        self.assertEqual(reminder.classify_release_kind("4.0.0", "5.0.0"), "major")
+        self.assertEqual(reminder.classify_release_kind("4.0.0", "4.0.0"), "unknown")
+        self.assertEqual(reminder.classify_release_kind("3.8", "3.8.0"), "unknown")
+        self.assertEqual(reminder.classify_release_kind("next", "4.0.0"), "unknown")
+
+    def test_apply_policy_wait_only_for_future_predownload(self):
+        self.assertEqual(reminder.update_apply_policy(False, None, 10.0), "immediate")
+        self.assertEqual(reminder.update_apply_policy(True, None, 10.0), "wait_until_maintenance")
+        self.assertEqual(reminder.update_apply_policy(True, 20.0, 10.0), "wait_until_maintenance")
+        self.assertEqual(reminder.update_apply_policy(True, 10.0, 10.0), "immediate")
+        self.assertEqual(reminder.update_apply_policy(True, 5.0, 10.0), "immediate")
+
+
 class ReminderTestBase(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="ww-reminder-")
@@ -161,6 +178,80 @@ class ReminderTestBase(unittest.TestCase):
         ):
             reminder.remind_after_command(self.game, command)
         return spawn, render
+
+
+class PendingPlanMetadataTests(ReminderTestBase):
+    def test_plan_metadata_recomputes_policy_from_current_time(self):
+        plan = self.game / ".ww_manager/download/packs/plan.json"
+        plan.parent.mkdir(parents=True)
+        plan.write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "tier": "uhd",
+                    "ready": True,
+                    "predownload": True,
+                    "packs": {
+                        "common": {"from_version": SOURCE, "to_version": TARGET},
+                        "uhd": {"from_version": SOURCE, "to_version": TARGET},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        waiting = reminder.plan_update_metadata(self.game, "uhd", 200.0, 100.0)
+        self.assertIsNotNone(waiting)
+        assert waiting is not None
+        self.assertEqual(waiting["target_version"], TARGET)
+        self.assertEqual(waiting["release_kind"], "minor")
+        self.assertTrue(waiting["predownload"])
+        self.assertEqual(waiting["apply_policy"], "wait_until_maintenance")
+
+        ready = reminder.plan_update_metadata(self.game, "uhd", 200.0, 300.0)
+        assert ready is not None
+        self.assertEqual(ready["apply_policy"], "immediate")
+        self.assertIsNone(reminder.plan_update_metadata(self.game, "sd", 200.0, 100.0))
+
+
+class GameUpdateCheckTests(ReminderTestBase):
+    def test_check_game_update_reports_patch_and_immediate(self):
+        with (
+            stub_settings(**{"lang": "zh-CN"}),
+            patch.object(reminder, "_fetch_bundle_config", return_value=formal_bundle("3.7.2")),
+            patch.object(reminder, "load_schedule_hint", return_value=None),
+        ):
+            result = reminder.check_game_update(self.game, "cn")
+        self.assertTrue(result["available"])
+        self.assertEqual(result["release_kind"], "patch")
+        self.assertEqual(result["apply_policy"], "immediate")
+
+    def test_check_game_update_reports_predownload_wait_until_maintenance(self):
+        end = time.time() + 3600
+        with (
+            stub_settings(**{"lang": "zh-CN"}),
+            patch.object(reminder, "_fetch_bundle_config", return_value=predownload_bundle()),
+            patch.object(
+                reminder, "load_schedule_hint", return_value=schedule.ScheduleHint("3.8", end - 3600, end, None)
+            ),
+        ):
+            result = reminder.check_game_update(self.game, "cn")
+        self.assertTrue(result["available"])
+        self.assertTrue(result["predownload"])
+        self.assertEqual(result["release_kind"], "minor")
+        self.assertEqual(result["apply_policy"], "wait_until_maintenance")
+
+    def test_check_game_update_promotes_predownload_after_maintenance_end(self):
+        end = time.time() - 60
+        with (
+            stub_settings(**{"lang": "zh-CN"}),
+            patch.object(reminder, "_fetch_bundle_config", return_value=predownload_bundle()),
+            patch.object(
+                reminder, "load_schedule_hint", return_value=schedule.ScheduleHint("3.8", end - 3600, end, None)
+            ),
+        ):
+            result = reminder.check_game_update(self.game, "cn")
+        self.assertTrue(result["predownload"])
+        self.assertEqual(result["apply_policy"], "immediate")
 
 
 class CommandReminderTests(ReminderTestBase):
@@ -355,6 +446,9 @@ class WorkerTests(ReminderTestBase):
         self.assertTrue(entry["available"])
         self.assertIn(TARGET, entry["signature"])
         self.assertIn("checked_at", entry)
+        self.assertFalse(entry["predownload"])
+        self.assertEqual(entry["release_kind"], "minor")
+        self.assertEqual(entry["apply_policy"], "immediate")
 
     def test_refresh_failure_does_not_cache_unavailable(self):
         self.refresh(error=NetworkError("断网"))
@@ -365,7 +459,7 @@ class WorkerTests(ReminderTestBase):
 
     def test_desktop_notification_sent_once_per_signature(self):
         _, send, _calendar, _notice = self.refresh(formal_bundle(), desktop=True)
-        send.assert_called_once_with("[鸣潮] 3.8.0 可下载增量包！", "使用 ww predownload 下载")
+        send.assert_called_once_with("[鸣潮] 3.8.0 有可用更新！", "使用 ww predownload 下载")
         entry = next(iter(self.read_cache()["entries"].values()))
         self.assertEqual(entry["notified_signature"], entry["signature"])
         self.assertEqual(entry["target_version"], TARGET)
@@ -594,7 +688,7 @@ class RenderTests(unittest.TestCase):
         console = Console(file=buffer, force_terminal=True, color_system="standard", width=120)
         render_incremental_reminder(TARGET, console)
         output = buffer.getvalue()
-        self.assertIn("[鸣潮] 3.8.0 可下载增量包！", output)
+        self.assertIn("[鸣潮] 3.8.0 有可用更新！", output)
         self.assertIn("使用 ww predownload 下载", output)
         self.assertIn("╭", output)
         self.assertIn("╰", output)
@@ -607,7 +701,7 @@ class RenderTests(unittest.TestCase):
         console = Console(file=buffer, force_terminal=True, color_system="standard", width=120)
         render_incremental_reminder("", console)
         output = buffer.getvalue()
-        self.assertIn("鸣潮有可下载的增量包", output)
+        self.assertIn("鸣潮有可用更新", output)
         self.assertIn("使用 ww predownload 下载", output)
 
     def test_reminder_text_includes_schedule_lines(self):
@@ -700,10 +794,10 @@ class DesktopNotificationToolTests(unittest.TestCase):
             patch("ww_manager.base.notify.subprocess.run", return_value=completed) as run,
             patch("ww_manager.base.notify.time.time", return_value=1000.0),
         ):
-            self.assertTrue(send_desktop_notification("[鸣潮] 3.8.0 可下载增量包！", "使用 ww predownload 下载"))
+            self.assertTrue(send_desktop_notification("[鸣潮] 3.8.0 有可用更新！", "使用 ww predownload 下载"))
         args = run.call_args.args[0]
         self.assertEqual(args[0], "/usr/bin/notify-send")
-        self.assertIn("[鸣潮] 3.8.0 可下载增量包！", args)
+        self.assertIn("[鸣潮] 3.8.0 有可用更新！", args)
         self.assertIn("使用 ww predownload 下载", args)
 
     def test_desktop_notification_has_five_minute_cooldown(self):

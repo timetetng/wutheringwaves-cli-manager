@@ -26,8 +26,8 @@ def render_reminder(title: str, body: str, *, console: Optional[Console] = None)
 
 
 def incremental_reminder_text(version: str = "", schedule_lines: Optional[Sequence[str]] = None) -> tuple[str, str]:
-    """返回增量包提醒的标题与正文；可选附带日程文案行。"""
-    title = t("[鸣潮] {version} 可下载增量包！", version=version) if version else t("鸣潮有可下载的增量包")
+    """返回游戏更新提醒的标题与正文；可选附带日程文案行。"""
+    title = t("[鸣潮] {version} 有可用更新！", version=version) if version else t("鸣潮有可用更新")
     body = t("使用 ww predownload 下载")
     if schedule_lines:
         body += "\n" + "\n".join(schedule_lines)
@@ -42,7 +42,7 @@ def update_reminder_text(version: str) -> tuple[str, str]:
 def render_incremental_reminder(
     version: str = "", console: Optional[Console] = None, *, schedule_lines: Optional[Sequence[str]] = None
 ) -> None:
-    """提醒可下载的游戏增量包。"""
+    """提醒可下载的游戏更新。"""
     title, body = incremental_reminder_text(version, schedule_lines)
     render_reminder(title, body, console=console)
 

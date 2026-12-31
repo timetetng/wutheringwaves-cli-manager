@@ -312,8 +312,8 @@ MESSAGES: dict[str, str] = {
     "准备下载 {count} 个文件，总大小: {size}": "Preparing {count} files, total {size}",
     "资源档位配置地址为空": "Resource tier config URL is empty",
     # --- commands/incremental_reminder.py ---
-    "鸣潮有可下载的增量包": "Incremental package available for Wuthering Waves",
-    "[鸣潮] {version} 可下载增量包！": "[WuWa] {version} incremental package available!",
+    "鸣潮有可用更新": "Update available for Wuthering Waves",
+    "[鸣潮] {version} 有可用更新！": "[WuWa] {version} update available!",
     "使用 ww predownload 下载": "Download it with ww predownload",
     "{time}（UTC+8）": "{time} (UTC+8)",
     "下一版本": "Next version",

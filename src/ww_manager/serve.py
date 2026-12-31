@@ -411,6 +411,8 @@ class ProtocolServer:
             "target_version": None,
             "predownload": False,
             "cached": False,
+            "release_kind": incremental_reminder.RELEASE_KIND_UNKNOWN,
+            "apply_policy": incremental_reminder.APPLY_POLICY_NONE,
             "maintenance_start": None,
             "maintenance_end": None,
         }
@@ -435,6 +437,8 @@ class ProtocolServer:
             "game_latest_version": latest_game,
             "game_update_predownload": bool(game.get("predownload")),
             "game_update_cached": bool(game.get("cached")),
+            "game_update_release_kind": game.get("release_kind") or incremental_reminder.RELEASE_KIND_UNKNOWN,
+            "game_update_apply_policy": game.get("apply_policy") or incremental_reminder.APPLY_POLICY_NONE,
             "maintenance_start": game.get("maintenance_start"),
             "maintenance_end": game.get("maintenance_end"),
         }
