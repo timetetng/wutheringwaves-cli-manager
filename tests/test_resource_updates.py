@@ -241,7 +241,7 @@ class ResourceUpdateTests(unittest.TestCase):
         self.assertFalse(any(u.startswith("/ppatch/") for u in self.server.requested))
 
     def test_tier_pack_may_write_versioned_saved_resources(self):
-        # 3.7.0 起官方把版本化可选包放 Client/Saved/Resources/<版本>/；仅允许本包目标版本目录。
+        # 3.7.0 起官方把版本化可选包放 Client/Saved/Resources/<版本>/；不得超过本包目标版本。
         allowed = f"Client/Saved/Resources/{TARGET}/Option_Pack_DianDaoTa_UHD/Base/pakchunk50.pak"
         self.set_index("uhd", {"resource": [file_item(allowed)], "deleteFiles": []})
         self.server.payloads[f"/files/{allowed}"] = NEW
@@ -249,8 +249,16 @@ class ResourceUpdateTests(unittest.TestCase):
         self.assertTrue(self.updater.apply())
         self.assertEqual((self.root / allowed).read_bytes(), NEW)
 
-    def test_tier_saved_resources_other_version_rejected(self):
-        stale = f"Client/Saved/Resources/{SOURCE}/Option_Pack_X_UHD/Base/pakchunk1.pak"
+    def test_tier_pack_may_write_older_versioned_saved_resources(self):
+        allowed = f"Client/Saved/Resources/{SOURCE}/Option_Pack_DianDaoTa_UHD/Base/pakchunk50.pak"
+        self.set_index("uhd", {"resource": [file_item(allowed)], "deleteFiles": []})
+        self.server.payloads[f"/files/{allowed}"] = NEW
+        self.assertTrue(self.updater.download())
+        self.assertTrue(self.updater.apply())
+        self.assertEqual((self.root / allowed).read_bytes(), NEW)
+
+    def test_tier_saved_resources_newer_version_rejected(self):
+        stale = "Client/Saved/Resources/3.9.0/Option_Pack_X_UHD/Base/pakchunk1.pak"
         self.set_index("uhd", {"resource": [file_item(stale)], "deleteFiles": []})
         with self.assertRaisesRegex(ConfigError, "清单越界"):
             self.updater.download()
@@ -609,10 +617,10 @@ class ResourceUpdateTests(unittest.TestCase):
         self.assertIn("原因：", str(caught.exception))
         self.assertIn("解决办法：", str(caught.exception))
 
-    def test_tier_patch_output_cannot_use_source_version_saved_resources(self):
+    def test_tier_patch_output_cannot_use_newer_version_saved_resources(self):
         plan = self.updater._create_plan(None)
         engine = PackIncrementalManager(self.owner, "uhd", plan["packs"]["uhd"], plan)
-        stale = f"Client/Saved/Resources/{SOURCE}/Option_Pack_X_UHD/Base/pakchunk1.pak"
+        future = "Client/Saved/Resources/3.9.0/Option_Pack_X_UHD/Base/pakchunk1.pak"
         with self.assertRaisesRegex(ConfigError, "清单越界"):
             engine.validate_index(
                 {
@@ -620,8 +628,8 @@ class ResourceUpdateTests(unittest.TestCase):
                     "groupInfos": [
                         {
                             "dest": "group.krpdiff",
-                            "srcFiles": [file_item(stale, OLD)],
-                            "dstFiles": [file_item(stale)],
+                            "srcFiles": [file_item(future, OLD)],
+                            "dstFiles": [file_item(future)],
                         }
                     ],
                     "deleteFiles": [],
