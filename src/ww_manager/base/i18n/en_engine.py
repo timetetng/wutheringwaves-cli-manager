@@ -144,8 +144,8 @@ MESSAGES: dict[str, str] = {
     "基础资源清单未包含公共文件。{hint}": "Base resource manifest does not include common files.{hint}",
     "基础资源清单包含文件/目录路径冲突。{hint}": "Base manifest has a file/directory path conflict.{hint}",
     "档位清单为空或格式错误。{hint}": "Tier manifest is empty or malformed.{hint}",
-    "文件不在本版本 Saved/Resources 目录中（或不属于当前档位）。": (
-        "File is not under this version's Saved/Resources directory (or does not belong to the current tier)."
+    "文件不在合法的 Saved/Resources 版本目录中（或不属于当前档位）。": (
+        "File is not under a valid versioned Saved/Resources directory (or does not belong to the current tier)."
     ),
     "文件不在当前档位目录中。": "File is not in the current tier directory.",
     "存在重复文件路径。": "Duplicate file paths.",

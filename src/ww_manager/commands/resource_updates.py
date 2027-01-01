@@ -27,11 +27,12 @@ from ww_manager.base.paths import (
     PACKS_SUBDIR,
     TIER_CONTENT_DIRS,
     VERSION_INFO,
-    is_saved_versioned_tier_path,
     is_saved_video_tier_path,
+    saved_versioned_tier_version,
 )
 from ww_manager.base.paths import game_path as _game_path
 from ww_manager.base.verify import check_files
+from ww_manager.base.versions import strict_version_tuple
 from ww_manager.commands.incremental_reminder import (
     RELEASE_KIND_UNKNOWN,
     classify_release_kind,
@@ -218,13 +219,13 @@ class PackIncrementalManager(IncrementalManager):
                         raise fail(t("common 清单试图覆盖管理记录: {dest}。", dest=dest))
                 elif prefix == ("client", "saved", "resources"):
                     # 3.7.0+ 官方把版本化可选包放 Client/Saved/Resources/<版本>/；档位包只可访问
-                    # 本包源版本或目标版本目录下带 _<TIER> 的条目，以及 4.0 起的
+                    # 不超过源/目标版本且带 _<TIER> 的条目，以及 4.0 起的
                     # Client/Saved/Resources/Video/<档位>/。
                     allowed_video = is_saved_video_tier_path(rel, self.pack_name)
-                    allowed_versioned = (
-                        len(rel.parts) >= 5
-                        and rel.parts[3] in versions
-                        and is_saved_versioned_tier_path(rel, self.pack_name)
+                    limits = [strict_version_tuple(v) for v in versions if isinstance(v, str) and v]
+                    version = saved_versioned_tier_version(rel, self.pack_name)
+                    allowed_versioned = version is not None and any(
+                        limit is not None and version <= limit for limit in limits
                     )
                     if not allowed_video and not allowed_versioned:
                         raise out_of_bounds(dest)

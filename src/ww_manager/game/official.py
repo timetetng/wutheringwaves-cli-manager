@@ -12,10 +12,11 @@ from ww_manager.base.errors import ConfigError, IncrementalError, official_manif
 from ww_manager.base.i18n import t
 from ww_manager.base.paths import (
     SAVED_RESOURCES_VIDEO_DIR,
-    is_saved_versioned_tier_path,
     is_saved_video_tier_path,
+    saved_versioned_tier_version,
 )
 from ww_manager.base.paths import resource_rel_path as _resource_rel_path
+from ww_manager.base.versions import strict_version_tuple
 from ww_manager.game.tiers import RESOURCE_TIERS
 
 
@@ -47,16 +48,10 @@ def normalize_channel_index(data: Dict[str, Any]) -> Dict[str, Any]:
     return data
 
 
-def _version_tuple(version: str) -> Optional[tuple[int, ...]]:
-    if not re.fullmatch(r"\d+(?:\.\d+)*", version):
-        return None
-    return tuple(map(int, version.split(".")))
-
-
 def version_is_downgrade(current: str, target: str) -> bool:
     """两个版本号都是数字点时判断是否降级；其它版本号一律不按降级处理。"""
-    current_parts = _version_tuple(current)
-    target_parts = _version_tuple(target)
+    current_parts = strict_version_tuple(current)
+    target_parts = strict_version_tuple(target)
     if current_parts is None or target_parts is None:
         return False
     return target_parts < current_parts
@@ -214,9 +209,12 @@ def tier_manifest(tier: str, resources: Any, version: Optional[str], managed_pat
         if is_saved_video_tier_path(rel, tier):
             canonical = Path(*SAVED_RESOURCES_VIDEO_DIR.split("/"), tier, *rel.parts[5:]).as_posix()
         elif len(rel.parts) > 4 and prefix == ("client", "saved", "resources"):
-            # 3.8.0+ 官方把版本化可选包放 Client/Saved/Resources/<版本>/；只允许本档位目标版本目录。
-            if not version or rel.parts[3] != version or not is_saved_versioned_tier_path(rel, tier):
-                raise ValueError(t("文件不在本版本 Saved/Resources 目录中（或不属于当前档位）。"))
+            # 3.8.0+ 官方把版本化可选包放 Client/Saved/Resources/<版本>/；热修可沿用旧版本目录，
+            # 只允许本档位且目录版本不高于目标包版本的条目。
+            dir_version = saved_versioned_tier_version(rel, tier)
+            target_version = strict_version_tuple(version) if version else None
+            if not version or dir_version is None or (target_version is not None and dir_version > target_version):
+                raise ValueError(t("文件不在合法的 Saved/Resources 版本目录中（或不属于当前档位）。"))
             canonical = rel.as_posix()
         elif len(rel.parts) < 4 or prefix != ("client", "content", tier):
             raise ValueError(t("文件不在当前档位目录中。"))

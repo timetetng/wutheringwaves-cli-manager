@@ -8,9 +8,11 @@
 """
 
 from pathlib import Path, PurePosixPath
+from typing import Optional
 
 from ww_manager.base.errors import ConfigError, IncrementalError
 from ww_manager.base.i18n import t
+from ww_manager.base.versions import strict_version_tuple
 
 # 工具私有目录：游戏根目录下唯一属于本工具的条目。
 TOOL_DIR = ".ww_manager"
@@ -69,15 +71,17 @@ def is_saved_video_tier_path(rel: Path, tier: str) -> bool:
     return len(parts) > 5 and parts[:3] == ("client", "saved", "resources") and parts[3:5] == ("video", tier.lower())
 
 
-def is_saved_versioned_tier_path(rel: Path, tier: str) -> bool:
-    """判断相对路径是否位于 Client/Saved/Resources/<版本>/<..._TIER>/ 下。"""
+def saved_versioned_tier_version(rel: Path, tier: str) -> Optional[tuple[int, ...]]:
+    """匹配 Client/Saved/Resources/<数字版本>/<..._TIER>/，返回版本元组，不匹配返回 None。"""
     parts = rel.parts
-    return (
+    if (
         len(parts) >= 5
         and tuple(p.lower() for p in parts[:3]) == ("client", "saved", "resources")
         and parts[3].lower() != "video"
         and parts[4].upper().endswith(f"_{tier.upper()}")
-    )
+    ):
+        return strict_version_tuple(parts[3])
+    return None
 
 
 def tier_content_dir(tier: str) -> str:
