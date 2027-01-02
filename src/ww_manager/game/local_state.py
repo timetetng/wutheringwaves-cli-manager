@@ -177,7 +177,7 @@ def detect_local_state(game_folder: Path) -> LocalGameState:
     root = Path(game_folder)
     sdk_version, sdk_server = _read_sdk(root)
     config = _read_launcher_config(root)
-    version = sdk_version or _text(config.get("version")) or _latest_version(_version_dirs(root))
+    version = _text(config.get("version")) or sdk_version or _latest_version(_version_dirs(root))
     server = sdk_server or _server_from_config(config)
     if server is None:
         if (root / SDK_GLOBAL_DIR).is_dir():

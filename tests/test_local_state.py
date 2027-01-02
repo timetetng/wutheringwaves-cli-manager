@@ -98,6 +98,15 @@ class LocalStateTests(unittest.TestCase):
         self.assertEqual(state.version, "4.0.0")
         self.assertEqual(state.active_tier, "sd")
 
+    def test_launcher_config_version_precedes_sdk_version(self):
+        self.sdk("4.0.2", "official_PC", "com.kurogame.mingchao")
+        self.launcher_config("4.0.3", "10003", "hd")
+        self.write("Client/Content/HD/pakchunk1-HD-WindowsNoEditor.pak", b"x")
+
+        state = detect_local_state(self.root)
+
+        self.assertEqual(state.version, "4.0.3")
+
     def test_server_falls_back_to_app_id(self):
         self.write("launcherDownloadConfig.json", {"version": "4.0.0", "appId": "50004"})
 
